@@ -59,8 +59,44 @@ struct ConcealmentRecoveryTests {
     #expect(events.map(\.outcome) == [.completed, .deferred, .deferred, .completed])
     #expect(events.map(\.reason) == [nil, .scanIncomplete, .permissionDenied, nil])
     #expect(events.allSatisfy { $0.category == .inventory && $0.metrics != nil })
-    #expect(historyEvents.filter { $0.category == .concealment }.map(\.reason) == [.inventoryUnavailable])
+    let reveals = historyEvents.filter { $0.category == .concealment }
+    #expect(reveals.map(\.reason) == [.inventoryUnavailable])
+    #expect(reveals.first?.inventoryFailure?.rawValue == "permissionDenied")
     #expect(model.diagnosticsReport().diagnosticHistoryEnabled)
+  }
+
+  @Test("Incomplete scans record one reason and only clean up a revealed section when needed")
+  func repeatedIncompleteScansDuringRecovery() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-reveal-history-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl"))
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    let onReveal = model.native.onReveal
+    var reveals = 0
+    model.native.onReveal = {
+      reveals += 1
+      onReveal?()
+    }
+    let incomplete = fixture.snapshot(complete: false, windows: nil)
+    for _ in 0..<4 { #expect(!model.acceptScanStatus(incomplete)) }
+    let deadline = try #require(model.reapplyNotBefore)
+    #expect(!model.concealed && reveals == 1)
+
+    for _ in 0..<3 { #expect(!model.acceptScanStatus(incomplete)) }
+    #expect(reveals == 1)
+    #expect(model.reapplyNotBefore == deadline && !model.canEdit)
+
+    model.native.reveal(keepBoundaryVisible: true)
+    #expect(model.native.hasVisibleBoundary)
+    #expect(!model.acceptScanStatus(incomplete))
+    #expect(!model.native.hasVisibleBoundary && reveals == 3)
+    #expect(model.reapplyNotBefore == deadline)
+
+    let events = try await history.read().filter { $0.category == .concealment }
+    #expect(events.count == 1)
+    #expect(events.first?.inventoryFailure?.rawValue == "scanIncomplete")
   }
 
   @Test("Local history records actual reveals, not debounce polls or repeated cleanup",

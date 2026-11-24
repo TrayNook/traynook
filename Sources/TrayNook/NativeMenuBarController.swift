@@ -144,6 +144,9 @@ final class NativeMenuBarController: NSObject {
   }
 
   var hasVisibleBoundary: Bool { separator?.isVisible == true }
+  var needsRevealCleanup: Bool {
+    isConcealed || hasVisibleBoundary || isBusy || hasPendingActivation || pendingRelease != nil || cursorHidden
+  }
 
   /// Polling and presentation share one geometry read; native actions still query afresh.
   func inspect(_ items: [ClassifiedSourceItem]) -> Inspection {
