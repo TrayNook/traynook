@@ -20,7 +20,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     case userReveal, environmentChange, geometryUnavailable, identityReview, operationFailure
   }
   enum InventoryFailure: String, Codable, Sendable {
-    case discoveryDeadline, staleSnapshot, nativeInspectionUnavailable, permissionDenied
+    case discoveryDeadline, staleSnapshot, nativeInspectionUnavailable, permissionDenied, scanIncomplete
   }
   enum StorageError: Error { case unavailable, malformed, newerSchema, oversized }
 

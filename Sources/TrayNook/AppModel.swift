@@ -455,6 +455,7 @@ final class AppModel: ObservableObject {
     case .staleSnapshot: "inventory snapshot older than 3 s"
     case .nativeInspectionUnavailable: "native window inspection unavailable"
     case .permissionDenied: "accessibility permission denied"
+    case .scanIncomplete: "accessibility scan incomplete"
     }
     if granted, Self.canRetainConcealment(lastVerified: baseline, current: current, unsafeScans: unsafeScans) {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
@@ -728,6 +729,9 @@ final class AppModel: ObservableObject {
     }
     incompleteScans = 0
     guard permissionGranted, complete else {
+      // Once recovery is waiting on AX, further incomplete polls have no native work to cancel.
+      let alreadyWaiting = granted && !wasConcealed && !wasComplete
+        && reapplyNotBefore != nil && !native.needsRevealCleanup
       // A preparation error must reach the operation's completion UI. Only an
       // external reveal cancels that task; failing its own scan is an error.
       if busy {
@@ -735,11 +739,12 @@ final class AppModel: ObservableObject {
           recordReveal(.inventoryUnavailable, failure: granted ? nil : "accessibilityDenied")
         }
         native.reveal(); concealed = false
+      } else if !alreadyWaiting {
+        revealForInventoryRecovery(inventoryFailure: granted ? .scanIncomplete : .permissionDenied)
       }
-      else { revealForInventoryRecovery() }
       if wasConcealed || !granted {
         modelLog.error("revealed: scan permission=\(snapshot.permission.rawValue, privacy: .public) completeness=\(snapshot.completeness.rawValue, privacy: .public) warnings=\(snapshot.warnings.joined(separator: " | "), privacy: .public)")
-      } else {
+      } else if !alreadyWaiting {
         modelLog.notice("inventory unavailable while already revealed; waiting for a complete scan")
       }
       guard !recoveryRequired else { return false }
