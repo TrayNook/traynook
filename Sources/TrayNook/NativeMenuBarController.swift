@@ -750,6 +750,7 @@ final class NativeMenuBarController: NSObject {
   }
 
   private var pendingActivation: PendingActivation?
+  private(set) var lastSelectedReturnRefusal: DiagnosticHistory.SelectedReturnRefusal?
   private var pendingReleasePID: Int32?
   private var activeEventRelay: TargetedMenuBarEventRelay?
   var hasPendingActivation: Bool { pendingActivation != nil }
@@ -1174,6 +1175,7 @@ final class NativeMenuBarController: NSObject {
   func restoreActivation() async throws {
     guard let pending = pendingActivation else { return }
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
+    lastSelectedReturnRefusal = nil
     let bundle = pending.source.observation.bundleIdentifier
     var outcome = DiagnosticHistory.Outcome.deferred
     var reason: DiagnosticHistory.Reason? = .unknown
@@ -1181,7 +1183,8 @@ final class NativeMenuBarController: NSObject {
       bundleIdentifier: bundle, operationID: pending.operationID)
     defer {
       DiagnosticHistory.shared.record(.selectedReturn, outcome: Task.isCancelled ? .cancelled : outcome,
-        reason: Task.isCancelled ? nil : reason, bundleIdentifier: bundle, operationID: pending.operationID)
+        reason: Task.isCancelled ? nil : reason, bundleIdentifier: bundle, operationID: pending.operationID,
+        selectedReturnRefusal: Task.isCancelled ? nil : lastSelectedReturnRefusal)
     }
     isBusy = true
     defer {
@@ -1192,8 +1195,11 @@ final class NativeMenuBarController: NSObject {
     }
     let token = generation
     for attempt in 0..<3 {
+      var stage = DiagnosticHistory.SelectedReturnRefusal.operationState
       do {
+        if attempt > 0 { try await pause(0.3, token: token) }
         try checkOperation(token)
+        stage = .windowBindings
         let initialBindings = try restorationBindings()
         if !initialBindings.contains(where: { $0.id == pending.sourceWindow.id }) {
           pendingActivation = nil
@@ -1203,12 +1209,15 @@ final class NativeMenuBarController: NSObject {
         guard initialBindings.contains(pending.sourceWindow) else {
           throw NativeMenuActionError.inventoryUnavailable
         }
-        let environment = try stableRestorationTarget(pending.source, binding: pending.sourceWindow, token: token)
+        let environment = try stableRestorationTarget(pending.source, binding: pending.sourceWindow,
+          token: token, markStage: { stage = $0 })
         let boundary = isConcealed
           ? StatusWindowBinding(id: environment.boundaryWindowID,
             pid: ProcessInfo.processInfo.processIdentifier, bundle: Bundle.main.bundleIdentifier)
           : nil
+        stage = .windowBindings
         let bindings = try restorationBindings()
+        stage = .returnAnchor
         let preferredIsHidden: Bool
         if isConcealed, pending.returnWindow != boundary, bindings.contains(pending.returnWindow) {
           preferredIsHidden = Self.hiddenSide(try statusWindowFrame(pending.returnWindow),
@@ -1233,6 +1242,7 @@ final class NativeMenuBarController: NSObject {
         let originalGap = returningAfterNeighbor ? pending.alternateReturn?.gap
           : (anchor == pending.returnWindow ? pending.originalGap : nil)
         func restored() throws -> Bool {
+          stage = .returnPosition
           let source = try statusWindowFrame(pending.sourceWindow)
           let destination = try statusWindowFrame(anchor)
           let currentBoundary = isConcealed || returningAfterNeighbor
@@ -1248,26 +1258,36 @@ final class NativeMenuBarController: NSObject {
             afterDestination: returningAfterNeighbor)
         }
         if try !restored() {
-          try await waitForIdleInput(token: token)
-          guard try stableRestorationTarget(pending.source, binding: pending.sourceWindow, token: token) == environment else {
-            throw NativeMenuActionError.inventoryUnavailable
-          }
-          if returningAfterNeighbor {
-            guard alternateIsInSection(try statusWindowFrame(anchor), boundary: environment.boundary) else {
-              throw NativeMenuActionError.inventoryUnavailable
+          try await Self.moveSelectedReturn(from: environment, waitForIdle: {
+            stage = .operationState
+            try await self.waitForIdleInput(token: token)
+          }, revalidate: {
+            let current = try self.stableRestorationTarget(pending.source, binding: pending.sourceWindow,
+              token: token, markStage: { stage = $0 })
+            stage = .nativeStateChanged
+            return current
+          }, move: {
+            stage = .returnAnchor
+            if returningAfterNeighbor {
+              guard alternateIsInSection(try self.statusWindowFrame(anchor), boundary: environment.boundary) else {
+                throw NativeMenuActionError.inventoryUnavailable
+              }
+            } else if self.isConcealed, anchor != boundary {
+              guard Self.hiddenSide(try self.statusWindowFrame(anchor), boundary: environment.boundary) == true else {
+                throw NativeMenuActionError.inventoryUnavailable
+              }
             }
-          } else if isConcealed, anchor != boundary {
-            guard Self.hiddenSide(try statusWindowFrame(anchor), boundary: environment.boundary) == true else {
-              throw NativeMenuActionError.inventoryUnavailable
-            }
-          }
-          try await moveTargeted(source: pending.sourceWindow, anchor: anchor,
-            fallback: returningAfterNeighbor ? boundary ?? anchor : anchor,
-            token: token, rightEdgeInHiddenSection: returningAfterNeighbor ? pending.alternateReturn?.hidden : nil)
+            stage = .targetedMove
+            try await self.moveTargeted(source: pending.sourceWindow, anchor: anchor,
+              fallback: returningAfterNeighbor ? boundary ?? anchor : anchor,
+              token: token, rightEdgeInHiddenSection: returningAfterNeighbor ? pending.alternateReturn?.hidden : nil)
+          })
           let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
           while ContinuousClock.now < deadline {
+            stage = .operationState
             try checkOperation(token)
             if try restored() { break }
+            stage = .operationState
             try await pause(0.02, token: token)
           }
         }
@@ -1282,11 +1302,14 @@ final class NativeMenuBarController: NSObject {
         guard attempt < 2 else { throw error }
         // The click dismissing a menu can overlap its return; retry only the move.
         nativeLog.notice("return interrupted; waiting for idle input")
-        try await pause(0.3, token: token)
       } catch {
         outcome = error is CancellationError ? .cancelled
           : (Self.shouldRetrySelectedReturn(after: error) ? .deferred : .failed)
         reason = Self.diagnosticReason(error)
+        if reason == .inventoryUnavailable {
+          lastSelectedReturnRefusal = stage
+          nativeLog.notice("selected return inventory refused: \(stage.rawValue, privacy: .public)")
+        }
         throw error
       }
     }
@@ -1306,11 +1329,14 @@ final class NativeMenuBarController: NSObject {
 
   // Returning an already-bound window needs fresh selected AX identity, not unrelated apps' AX trees.
   private func stableRestorationTarget(_ source: ClassifiedSourceItem, binding: StatusWindowBinding,
-    token: Int) throws -> MenuBarEnvironment {
+    token: Int, markStage: (DiagnosticHistory.SelectedReturnRefusal) -> Void) throws -> MenuBarEnvironment {
     let restored = try Self.readSelectedRestoration(readState: {
+      markStage(.operationState)
       try self.checkOperation(token)
       try self.requirePermission()
+      markStage(.controlGeometry)
       let environment = try self.checkedEnvironment(allowingExpanded: true)
+      markStage(.sourceWindowState)
       guard let windows = AccessibilityInventoryScanner.sourceStatusSnapshot() else {
         throw NativeMenuActionError.inventoryUnavailable
       }
@@ -1320,7 +1346,9 @@ final class NativeMenuBarController: NSObject {
       }
       return RestorationState(environment: environment, windows: windows)
     }, rebindSelected: {
+      markStage(.sourceWindowState)
       let windowFrame = try self.statusWindowFrame(binding)
+      markStage(.selectedAccessibility)
       let selected: ItemFrame
       do {
         (_, selected) = try self.accessibilityTarget(source.observation, token: token, expectedFrame: windowFrame)
@@ -1330,18 +1358,29 @@ final class NativeMenuBarController: NSObject {
         throw NativeMenuActionError.inventoryUnavailable
       }
       return selected
-    })
+    }, onStateChanged: { markStage(.nativeStateChanged) })
     return restored.state.environment
   }
 
   static func readSelectedRestoration<State: Equatable>(readState: () throws -> State,
-    rebindSelected: () throws -> ItemFrame) throws -> (state: State, frame: ItemFrame) {
+    rebindSelected: () throws -> ItemFrame, onStateChanged: () -> Void = {})
+    throws -> (state: State, frame: ItemFrame) {
     let before = try readState()
     let frame = try rebindSelected()
-    guard frame.isUsable, try readState() == before else {
+    guard frame.isUsable else { throw NativeMenuActionError.inventoryUnavailable }
+    guard try readState() == before else {
+      onStateChanged()
       throw NativeMenuActionError.inventoryUnavailable
     }
     return (before, frame)
+  }
+
+  static func moveSelectedReturn<Geometry: Equatable>(from expected: Geometry,
+    waitForIdle: () async throws -> Void, revalidate: () throws -> Geometry,
+    move: () async throws -> Void) async throws {
+    try await waitForIdle()
+    guard try revalidate() == expected else { throw NativeMenuActionError.inventoryUnavailable }
+    try await move()
   }
 
   static func selectedReturnFrameMatches(_ selected: ItemFrame, window: ItemFrame) -> Bool {

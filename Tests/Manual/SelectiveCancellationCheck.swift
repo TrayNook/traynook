@@ -162,8 +162,18 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
         }
         stage = "\(phase): prepare"
         let task = Task {
-          if returning { try await native.restoreActivation() }
-          else { _ = try await native.prepareActivation(source) }
+          if returning {
+            do { try await native.restoreActivation() }
+            catch NativeMenuActionError.inventoryUnavailable where !reached && native.hasPendingActivation
+              && SelectiveCancellationHooks.downPosts == 0 && SelectiveCancellationHooks.upPosts == 0
+              && SelectiveCancellationHooks.emergencyReleases == 0 {
+              // Give preflight the production retry interval before testing an input interruption.
+              let refusal = native.lastSelectedReturnRefusal?.rawValue ?? "unknown"
+              print("RETRY: \(phase) preflight [\(refusal)] before any return input")
+              try await Task.sleep(for: .seconds(3))
+              try await native.restoreActivation()
+            }
+          } else { _ = try await native.prepareActivation(source) }
         }
         operation = task
         do {
@@ -175,7 +185,12 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
         catch is CancellationError { }
         catch {
           guard !returning else {
-            throw Failure("The interrupted return did not recover automatically: \(error.localizedDescription)")
+            let result = reached ? "The interrupted return did not recover automatically"
+              : "The return stopped before the requested interruption"
+            let refusalStage = (error as? NativeMenuActionError) == .inventoryUnavailable
+              ? native.lastSelectedReturnRefusal : nil
+            let refusal = refusalStage.map { " [\($0.rawValue)]" } ?? ""
+            throw Failure("\(result)\(refusal): \(error.localizedDescription)")
           }
           guard phase.hasSuffix("motion-down") && error.localizedDescription.hasPrefix("Physical input interrupted")
             || phase.hasPrefix("queued-") && motion

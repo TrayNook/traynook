@@ -148,6 +148,37 @@ struct DiagnosticHistoryTests {
     #expect(try Data(contentsOf: url).starts(with: original))
   }
 
+  @Test("Selected return refusal details are optional in schema-one history")
+  func preservesSelectedReturnRefusal() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("history.jsonl")
+    let old = DiagnosticHistory(url: url, now: { now })
+    old.record(.selectedReturn, outcome: .started)
+    _ = try await old.read()
+    let original = try Data(contentsOf: url)
+
+    let history = DiagnosticHistory(url: url, now: { now })
+    history.record(.selectedReturn, outcome: .deferred, reason: .inventoryUnavailable,
+      selectedReturnRefusal: .nativeStateChanged)
+    _ = try await history.read()
+    let records = try await DiagnosticHistory(url: url, now: { now }).read()
+    #expect(records.map(\.selectedReturnRefusal) == [nil, .nativeStateChanged])
+
+    let data = try Data(contentsOf: url)
+    #expect(data.starts(with: original))
+    struct LegacyEvent: Decodable {
+      let category: DiagnosticHistory.Category
+      let outcome: DiagnosticHistory.Outcome
+      let reason: DiagnosticHistory.Reason?
+    }
+    let appended = try #require(data.dropFirst(original.count).split(separator: 10).first)
+    let legacyEvent = try JSONDecoder().decode(LegacyEvent.self, from: Data(appended))
+    #expect(legacyEvent.category == .selectedReturn)
+    #expect(legacyEvent.outcome == .deferred)
+    #expect(legacyEvent.reason == .inventoryUnavailable)
+  }
+
   @Test("Rotation expires seven-day-old records and enforces a byte cap")
   func boundsRetention() async throws {
     let directory = temporaryDirectory()
