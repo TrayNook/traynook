@@ -2,7 +2,7 @@ import Foundation
 
 struct DiagnosticsReport: Equatable {
   enum Reason: String {
-    case userReveal, environmentChange, inventoryUnavailable, geometryUnavailable, identityReview, operationFailure
+    case userReveal, environmentChange, inventoryUnavailable, identityChanged, geometryUnavailable, identityReview, operationFailure
   }
 
   struct Event: Equatable {

@@ -99,6 +99,44 @@ struct ConcealmentRecoveryTests {
     #expect(events.first?.inventoryFailure?.rawValue == "scanIncomplete")
   }
 
+  @Test("Only an unverified new source reveals the layout and records an identity change",
+    arguments: [false, true])
+  func sourceAdditionRevealHistory(verifiedVisible: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-source-history-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl"))
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    let original = model.items
+    let observed = IdentityAssessor().classify(original.map(\.observation) + [
+      RawSourceItemObservation(runtimeID: "fixture:new", processIdentifier: 102,
+        bundleIdentifier: "example.new", applicationName: "Fixture", role: "AXMenuBarItem",
+        frame: ItemFrame(x: 1228, y: 6, width: 24, height: 24), actions: ["AXPress"],
+        metadata: LiveAccessibilityMetadata(), observedOrder: 2, isOnscreen: verifiedVisible,
+        statusWindowIdentifier: 102),
+    ])
+    let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: fixture.windows,
+      watchingLayout: true, changes: AppModel.keyedChanges(from: original, to: observed),
+      known: Set(model.layout.items.map(\.id)), hidden: [Fixture.hidden])
+    let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
+      "fixture:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
+      "fixture:1": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: true),
+      "fixture:new": .init(behindBoundary: verifiedVisible ? false : nil, isClipped: false,
+        isVerifiedVisible: verifiedVisible),
+    ])
+
+    model.applyInventory(prepared, inspection: inspection)
+
+    #expect(model.concealed == verifiedVisible)
+    #expect((model.reapplyNotBefore != nil) == !verifiedVisible)
+    #expect(model.layout.items.first { $0.id == Fixture.hidden }?.placement == .dropdown)
+    #expect(model.layout.items.first { $0.id == "example.new" }?.placement == .menuBar)
+    let events = try await history.read().filter { $0.category == .concealment }
+    #expect(events.map(\.reason) == (verifiedVisible ? [] : [.identityChanged]))
+    #expect(events.allSatisfy { $0.inventoryFailure == nil && $0.bundleIdentifier == nil })
+  }
+
   @Test("Local history records actual reveals, not debounce polls or repeated cleanup",
     arguments: ["geometryUnavailable", "identityReview", "userReveal"])
   func revealHistoryTransitions(_ reason: String) async throws {
