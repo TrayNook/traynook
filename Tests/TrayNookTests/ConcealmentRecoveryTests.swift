@@ -82,6 +82,7 @@ struct ConcealmentRecoveryTests {
     let incomplete = fixture.snapshot(complete: false, windows: nil)
     for _ in 0..<4 { #expect(!model.acceptScanStatus(incomplete)) }
     let deadline = try #require(model.reapplyNotBefore)
+    let firstReveal = try #require(model.lastReveal)
     #expect(!model.concealed && reveals == 1)
 
     for _ in 0..<3 { #expect(!model.acceptScanStatus(incomplete)) }
@@ -93,10 +94,34 @@ struct ConcealmentRecoveryTests {
     #expect(!model.acceptScanStatus(incomplete))
     #expect(!model.native.hasVisibleBoundary && reveals == 3)
     #expect(model.reapplyNotBefore == deadline)
+    #expect(model.lastReveal == firstReveal)
 
     let events = try await history.read().filter { $0.category == .concealment }
     #expect(events.count == 1)
     #expect(events.first?.inventoryFailure?.rawValue == "scanIncomplete")
+  }
+
+  @Test("An operation's own failed scan records the actual reveal without scheduling recovery",
+    arguments: [false, true])
+  func operationScanRevealHistory(permissionDenied: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-operation-history-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl"))
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    model.busy = true
+    let snapshot = fixture.snapshot(complete: false, windows: nil,
+      permission: permissionDenied ? .denied : .granted)
+
+    #expect(!model.acceptScanStatus(snapshot))
+    #expect(!model.acceptScanStatus(snapshot))
+
+    #expect(model.busy && !model.concealed)
+    #expect(model.reapplyNotBefore == nil)
+    let events = try await history.read().filter { $0.category == .concealment }
+    #expect(events.map(\.reason) == [.inventoryUnavailable])
+    #expect(events.map(\.inventoryFailure) == [permissionDenied ? .permissionDenied : .scanIncomplete])
   }
 
   @Test("Only an unverified new source reveals the layout and records an identity change",

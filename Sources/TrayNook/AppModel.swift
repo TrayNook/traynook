@@ -462,7 +462,7 @@ final class AppModel: ObservableObject {
       modelLog.notice("\(description, privacy: .public) with unchanged native sources; keeping items concealed")
       return
     }
-    revealForInventoryRecovery(inventoryFailure: cause)
+    revealForInventoryRecovery(.inventoryUnavailable(cause))
     if !granted {
       message = L("Grant Accessibility to discover and organize menu-bar items.")
     } else if failure == .discoveryDeadline {
@@ -595,10 +595,10 @@ final class AppModel: ObservableObject {
           Self.inventoryRequiresReveal([$0], known: known, hidden: hidden, verifiedVisible: verifiedVisible)
         }.compactMap { $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier }
         if needsReview {
-          reveal(reason: .identityReview, affectedBundles: affected)
+          reveal(cause: .identityReview, affectedBundles: affected)
           message = L("Menu-bar items changed. Review the layout before hiding again.")
         } else if !recoveringLayout {
-          revealForInventoryRecovery(reason: .identityChanged, affectedBundles: affected)
+          revealForInventoryRecovery(.identityChanged, affectedBundles: affected)
         }
         // Log each actual trigger separately: order changes used to fill the
         // log entry and truncate the source that caused the reveal.
@@ -682,10 +682,10 @@ final class AppModel: ObservableObject {
     }
     modelLog.error("revealed: unsafe items: \(unsafe.joined(separator: " ; "), privacy: .public)")
     if needsReview {
-      reveal(reason: .identityReview, affectedBundles: affected)
+      reveal(cause: .identityReview, affectedBundles: affected)
       message = L("An unassigned or protected item is behind the separator. Items have been revealed.")
     } else {
-      revealForInventoryRecovery(reason: .geometryUnavailable, affectedBundles: affected)
+      revealForInventoryRecovery(.geometryUnavailable, affectedBundles: affected)
       if reapplyNotBefore != nil { reapplyNotBefore = Date().addingTimeInterval(3) }
       message = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
     }
@@ -729,18 +729,20 @@ final class AppModel: ObservableObject {
     }
     incompleteScans = 0
     guard permissionGranted, complete else {
+      let failure: DiagnosticHistory.InventoryFailure = granted ? .scanIncomplete : .permissionDenied
       // Once recovery is waiting on AX, further incomplete polls have no native work to cancel.
       let alreadyWaiting = granted && !wasConcealed && !wasComplete
         && reapplyNotBefore != nil && !native.needsRevealCleanup
       // A preparation error must reach the operation's completion UI. Only an
       // external reveal cancels that task; failing its own scan is an error.
       if busy {
+        let reason = recordConcealmentReveal(.inventoryUnavailable(failure))
         if lastReveal == operationInitialReveal {
-          recordReveal(.inventoryUnavailable, failure: granted ? nil : "accessibilityDenied")
+          recordReveal(reason, failure: granted ? nil : "accessibilityDenied")
         }
         native.reveal(); concealed = false
       } else if !alreadyWaiting {
-        revealForInventoryRecovery(inventoryFailure: granted ? .scanIncomplete : .permissionDenied)
+        revealForInventoryRecovery(.inventoryUnavailable(failure))
       }
       if wasConcealed || !granted {
         modelLog.error("revealed: scan permission=\(snapshot.permission.rawValue, privacy: .public) completeness=\(snapshot.completeness.rawValue, privacy: .public) warnings=\(snapshot.warnings.joined(separator: " | "), privacy: .public)")
@@ -905,7 +907,7 @@ final class AppModel: ObservableObject {
         && (concealed || native.isConcealed || reapplyNotBefore != nil || !attemptedLaunchRestore
           || ((applyingFullLayout || placementOperationRunning) && operationTask?.isCancelled == false))
       cancelScan()
-      reveal(reason: .environmentChange)
+      reveal(cause: .environmentChange)
       restoreAfterResume = shouldRestore
       scanComplete = false
       queuedDropdown = nil
@@ -931,7 +933,7 @@ final class AppModel: ObservableObject {
       return
     }
     modelLog.notice("environment changed: \(reason, privacy: .public); revealing, re-applying in 10 s")
-    reveal(reason: .environmentChange)
+    reveal(cause: .environmentChange)
     message = L("Display or session changed. Items are revealed; the saved layout is applied again shortly.")
     if layout.items.contains(where: { $0.placement != .menuBar }) {
       reapplyNotBefore = Date().addingTimeInterval(10)
@@ -970,35 +972,49 @@ final class AppModel: ObservableObject {
     return true
   }
 
-  private func revealForInventoryRecovery(reason: DiagnosticsReport.Reason = .inventoryUnavailable,
-    affectedBundles: [String] = [], inventoryFailure: DiagnosticHistory.InventoryFailure? = nil) {
+  private enum RevealCause {
+    case userReveal, environmentChange, identityChanged, geometryUnavailable, identityReview, operationFailure
+    case inventoryUnavailable(DiagnosticHistory.InventoryFailure)
+  }
+
+  private func revealForInventoryRecovery(_ cause: RevealCause, affectedBundles: [String] = []) {
     let shouldRecover = concealed && layout.items.contains { $0.placement != .menuBar }
     // Repeated incomplete polls must not replace the event that started recovery.
     if concealed || lastReveal == nil {
-      reveal(cancelLaunchRestore: false, reason: reason, affectedBundles: affectedBundles,
-        inventoryFailure: inventoryFailure)
+      reveal(cause: cause, affectedBundles: affectedBundles, cancelLaunchRestore: false)
     } else {
-      preservingRevealReason { reveal(cancelLaunchRestore: false) }
+      finishReveal(cancelLaunchRestore: false)
     }
     // A transient scan failure must not permanently turn off the saved layout.
     if shouldRecover { reapplyNotBefore = Date() }
   }
 
-  func reveal(cancelLaunchRestore: Bool = true, reason: DiagnosticsReport.Reason = .userReveal,
-    affectedBundles: [String] = [], inventoryFailure: DiagnosticHistory.InventoryFailure? = nil) {
+  func reveal() { reveal(cause: .userReveal) }
+
+  private func reveal(cause: RevealCause, affectedBundles: [String] = [], cancelLaunchRestore: Bool = true) {
+    let reason = recordConcealmentReveal(cause)
+    recordReveal(reason, affectedBundles: affectedBundles)
+    finishReveal(cancelLaunchRestore: cancelLaunchRestore)
+  }
+
+  private func recordConcealmentReveal(_ cause: RevealCause) -> DiagnosticsReport.Reason {
+    let (reason, code, inventoryFailure): (DiagnosticsReport.Reason, DiagnosticHistory.Reason,
+      DiagnosticHistory.InventoryFailure?) = switch cause {
+    case .userReveal: (.userReveal, .userReveal, nil)
+    case .environmentChange: (.environmentChange, .environmentChange, nil)
+    case .inventoryUnavailable(let failure): (.inventoryUnavailable, .inventoryUnavailable, failure)
+    case .identityChanged: (.identityChanged, .identityChanged, nil)
+    case .geometryUnavailable: (.geometryUnavailable, .geometryUnavailable, nil)
+    case .identityReview: (.identityReview, .identityReview, nil)
+    case .operationFailure: (.operationFailure, .operationFailure, nil)
+    }
     if concealed {
-      let code: DiagnosticHistory.Reason = switch reason {
-      case .userReveal: .userReveal
-      case .environmentChange: .environmentChange
-      case .inventoryUnavailable: .inventoryUnavailable
-      case .identityChanged: .identityChanged
-      case .geometryUnavailable: .geometryUnavailable
-      case .identityReview: .identityReview
-      case .operationFailure: .operationFailure
-      }
       diagnosticHistory.record(.concealment, outcome: .changed, reason: code, inventoryFailure: inventoryFailure)
     }
-    recordReveal(reason, affectedBundles: affectedBundles)
+    return reason
+  }
+
+  private func finishReveal(cancelLaunchRestore: Bool) {
     pendingMenuBarOrder = nil
     cancelPanelWatch()
     if cancelLaunchRestore {
@@ -1810,7 +1826,7 @@ final class AppModel: ObservableObject {
     guard !recoveryRequired else { return false }
     do { try store?.save(layout); return true }
     catch {
-      reveal(reason: .operationFailure)
+      reveal(cause: .operationFailure)
       recordReveal(.operationFailure, failure: "layoutSaveFailed")
       recoveryRequired = true
       message = L("Could not save layout. Check available disk space and folder permissions.")
