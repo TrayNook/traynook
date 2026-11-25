@@ -22,6 +22,10 @@ final class DiagnosticHistory: @unchecked Sendable {
   enum InventoryFailure: String, Codable, Sendable {
     case discoveryDeadline, staleSnapshot, nativeInspectionUnavailable, permissionDenied, scanIncomplete
   }
+  enum SelectedReturnRefusal: String, Codable, Sendable {
+    case operationState, windowBindings, controlGeometry, sourceWindowState, selectedAccessibility
+    case nativeStateChanged, returnAnchor, targetedMove, returnPosition
+  }
   enum StorageError: Error { case unavailable, malformed, newerSchema, oversized }
 
   struct Event: Codable, Equatable, Sendable {
@@ -35,6 +39,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let metrics: ScanMetrics?
     let scanAgeMilliseconds: Double?
     let inventoryFailure: InventoryFailure?
+    let selectedReturnRefusal: SelectedReturnRefusal?
   }
 
   static let shared: DiagnosticHistory = {
@@ -83,13 +88,14 @@ final class DiagnosticHistory: @unchecked Sendable {
 
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
-    scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil) {
+    scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil,
+    selectedReturnRefusal: SelectedReturnRefusal? = nil) {
     guard url != nil else { return }
     let event = Event(timestamp: now(), category: category, outcome: outcome, reason: reason, operation: operation,
       bundleIdentifier: Self.bundleIdentifier(bundleIdentifier), operationID: operationID,
       metrics: metrics.map(Self.sanitized), scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
-      }, inventoryFailure: inventoryFailure)
+      }, inventoryFailure: inventoryFailure, selectedReturnRefusal: selectedReturnRefusal)
     queue.async { self.append(event) }
   }
 
