@@ -480,7 +480,7 @@ final class AppModel: ObservableObject {
     return current.allSatisfy { $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable }
   }
 
-  private struct PreparedInventory {
+  struct PreparedInventory {
     let observed: [ClassifiedSourceItem]
     let statusWindows: [StatusWindowState]?
     let watchingLayout: Bool
@@ -564,7 +564,7 @@ final class AppModel: ObservableObject {
       changes: changes, known: known, hidden: hidden)
   }
 
-  private func applyInventory(_ prepared: PreparedInventory, inspection: NativeMenuBarController.Inspection) {
+  func applyInventory(_ prepared: PreparedInventory, inspection: NativeMenuBarController.Inspection) {
     let observed = prepared.observed
     let changes = prepared.changes
     let known = prepared.known
@@ -598,7 +598,7 @@ final class AppModel: ObservableObject {
           reveal(reason: .identityReview, affectedBundles: affected)
           message = L("Menu-bar items changed. Review the layout before hiding again.")
         } else if !recoveringLayout {
-          revealForInventoryRecovery(affectedBundles: affected)
+          revealForInventoryRecovery(reason: .identityChanged, affectedBundles: affected)
         }
         // Log each actual trigger separately: order changes used to fill the
         // log entry and truncate the source that caused the reveal.
@@ -991,6 +991,7 @@ final class AppModel: ObservableObject {
       case .userReveal: .userReveal
       case .environmentChange: .environmentChange
       case .inventoryUnavailable: .inventoryUnavailable
+      case .identityChanged: .identityChanged
       case .geometryUnavailable: .geometryUnavailable
       case .identityReview: .identityReview
       case .operationFailure: .operationFailure
