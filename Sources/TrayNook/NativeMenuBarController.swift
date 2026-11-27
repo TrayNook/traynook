@@ -91,6 +91,7 @@ private struct MenuBarEnvironmentSeed: Equatable, Sendable {
 /// sections; growing it pushes items on its left out of the menu bar.
 @MainActor
 final class NativeMenuBarController: NSObject {
+  private typealias GeometryRefusal = DiagnosticHistory.ControlGeometryRefusal
   private static let boundaryName = "TrayNook.HiddenBoundary"
   private let launcher: NSStatusItem
   private let metadataReader: WindowMetadataReader
@@ -484,19 +485,25 @@ final class NativeMenuBarController: NSObject {
   /// Establish our controls without asking the user to drag an offscreen item.
   /// Preserve the launcher slot while looking for a safe place for the separator.
   func prepareLayout(keepingVisible: Set<String> = [],
-    inventoryRefused: (DiagnosticHistory.SavedLayoutRefusal) -> Void = { _ in }) async throws {
+    inventoryRefused: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
     var token = generation
     var didReveal = false
     var refusal = DiagnosticHistory.SavedLayoutRefusal.controlPlacement
+    var compactRefusal: GeometryRefusal?
     defer { isBusy = false }
     try await boundaryPosition.prepare(cleanup: { error in
       if (token == generation || !isConcealed),
         didReveal || !isConcealed || (error as? NativeMenuActionError) != .inputNotIdle { reveal() }
       if (error as? NativeMenuActionError) == .inventoryUnavailable {
-        nativeLog.notice("prepare layout inventory refused: \(refusal.rawValue, privacy: .public)")
-        inventoryRefused(refusal)
+        let geometry = refusal == .compactControlGeometry ? compactRefusal : nil
+        var detail = refusal.rawValue
+        if let geometry {
+          detail += " \(geometry.control?.rawValue ?? "display").\(geometry.check.rawValue)"
+        }
+        nativeLog.notice("prepare layout inventory refused: \(detail, privacy: .public)")
+        inventoryRefused(.init(refusal, controlGeometry: geometry))
       }
     }) { preservePosition in
       try await waitForIdleInput(token: token, checkingKeys: false)
@@ -508,6 +515,7 @@ final class NativeMenuBarController: NSObject {
       try await pause(0.25, token: token)
       guard let separator else {
         refusal = .compactControlGeometry
+        compactRefusal = .init(check: .appKitWindowUnavailable, control: .separator)
         throw NativeMenuActionError.inventoryUnavailable
       }
       @MainActor func scan(_ stage: DiagnosticHistory.SavedLayoutRefusal) async throws -> InventorySnapshot {
@@ -526,8 +534,16 @@ final class NativeMenuBarController: NSObject {
         try await pause(0.25, token: token)
       }
       @MainActor func compactEnvironment() -> MenuBarEnvironment? {
-        guard let current = environment(), current.safeFrame.contains(current.boundary),
-          current.safeFrame.contains(current.launcher) else { return nil }
+        compactRefusal = nil
+        guard let current = environment(reportRefusal: { compactRefusal = $0 }) else { return nil }
+        guard current.safeFrame.contains(current.boundary) else {
+          compactRefusal = .init(check: .outsideSafeArea, control: .separator)
+          return nil
+        }
+        guard current.safeFrame.contains(current.launcher) else {
+          compactRefusal = .init(check: .outsideSafeArea, control: .launcher)
+          return nil
+        }
         return current
       }
       var position = (UserDefaults.standard.object(forKey: Self.preferredPositionKey(boundaryName)) as? NSNumber)?
@@ -620,7 +636,10 @@ final class NativeMenuBarController: NSObject {
         let names = Set(blocking).sorted().joined(separator: ", ")
         throw MenuBarFailure(String(format: L("macOS could not keep %@ visible. Command-drag these items to the right of TrayNook's tray icon, then choose Apply Saved Layout."), names), reason: .controlPlacementRefused)
       }
-      if let current = environment() {
+      if let current = environment(reportRefusal: {
+        // Prefer the compact sample that stopped placement over this final reread.
+        if compactRefusal == nil { compactRefusal = $0 }
+      }) {
         if let message = setupMessage(in: current) {
           throw MenuBarFailure(message, reason: .unsafeControlGeometry)
         }
@@ -2388,26 +2407,41 @@ final class NativeMenuBarController: NSObject {
   /// use the same display's control that was used for safe-area validation.
   /// Expanded separators can report offscreen while their recovery edge remains visible.
   static func controlGeometry(home: ControlWindow, button: CGRect, on display: UInt32,
-    statusWindows: [ControlWindow], allowingOffscreen: Bool = false) -> (windowID: UInt32, button: CGRect)? {
+    statusWindows: [ControlWindow], allowingOffscreen: Bool = false,
+    reportRefusal: (DiagnosticHistory.ControlGeometryRefusal.Check) -> Void = { _ in })
+    -> (windowID: UInt32, button: CGRect)? {
     if home.display == display {
-      guard home.isVisible || allowingOffscreen else { return nil }
+      guard home.isVisible || allowingOffscreen else {
+        reportRefusal(.homeOffscreen)
+        return nil
+      }
       return (home.id, button)
     }
     let mirrors = statusWindows.filter {
       $0.id != home.id && $0.display == display && ($0.isVisible || allowingOffscreen)
         && abs($0.frame.width - home.frame.width) < 0.5
     }
-    guard mirrors.count == 1, let mirror = mirrors.first else { return nil }
+    guard mirrors.count == 1, let mirror = mirrors.first else {
+      reportRefusal(mirrors.isEmpty ? .mirrorUnavailable : .mirrorAmbiguous)
+      return nil
+    }
     // A 24 pt external bar is shorter than the home bar's button; clamp.
     let height = min(button.height, mirror.frame.height)
     return (mirror.id, CGRect(x: mirror.frame.minX + (button.minX - home.frame.minX),
       y: mirror.frame.midY - height / 2, width: button.width, height: height))
   }
 
-  private func environment() -> MenuBarEnvironment? {
-    guard let seed = environmentSeed(), seed.boundaryID != nil else { return nil }
+  private func environment(reportRefusal: (GeometryRefusal) -> Void = { _ in }) -> MenuBarEnvironment? {
+    guard let seed = environmentSeed() else {
+      reportRefusal(.init(check: .appKitWindowUnavailable, control: .launcher))
+      return nil
+    }
+    guard seed.boundaryID != nil else {
+      reportRefusal(.init(check: .appKitWindowUnavailable, control: .separator))
+      return nil
+    }
     let controls = controlWindows(seed: seed, metadata: WindowMetadata.read(ids: seed.windowIDs))
-    return environment(seed: seed, controls: controls)
+    return environment(seed: seed, controls: controls, reportRefusal: reportRefusal)
   }
 
   private func environmentSeed() -> MenuBarEnvironmentSeed? {
@@ -2456,28 +2490,51 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
-  private func launcherInRow(seed: MenuBarEnvironmentSeed, controls: [ControlWindow])
+  private func launcherInRow(seed: MenuBarEnvironmentSeed, controls: [ControlWindow],
+    reportRefusal: (GeometryRefusal) -> Void = { _ in })
     -> (screen: MenuBarEnvironmentSeed.Screen, windowID: UInt32, button: ItemFrame, safeFrame: ItemFrame)? {
     guard let launcherHome = controls.first(where: { $0.id == seed.launcherID }),
       let target = seed.screens.first(where: { $0.display == seed.activeDisplay })
-        ?? seed.screens.first(where: { $0.display == launcherHome.display }),
-      let launcherFrame = Self.controlButtonFrame(in: launcherHome.frame,
-        width: seed.launcherSize.width, height: seed.launcherSize.height),
-      let launcher = Self.controlGeometry(home: launcherHome, button: launcherFrame,
-        on: target.display, statusWindows: controls),
-      let rowWindow = controls.first(where: { $0.id == launcher.windowID }) else { return nil }
+        ?? seed.screens.first(where: { $0.display == launcherHome.display }) else {
+      reportRefusal(.init(check: .nativeWindowUnbound, control: .launcher))
+      return nil
+    }
+    guard let launcherFrame = Self.controlButtonFrame(in: launcherHome.frame,
+      width: seed.launcherSize.width, height: seed.launcherSize.height) else {
+      reportRefusal(.init(check: .buttonFrameInvalid, control: .launcher))
+      return nil
+    }
+    guard let launcher = Self.controlGeometry(home: launcherHome, button: launcherFrame,
+      on: target.display, statusWindows: controls,
+      reportRefusal: { reportRefusal(.init(check: $0, control: .launcher)) }) else { return nil }
+    guard let rowWindow = controls.first(where: { $0.id == launcher.windowID }) else {
+      reportRefusal(.init(check: .nativeWindowUnbound, control: .launcher))
+      return nil
+    }
     let button = launcher.button
     return (target, launcher.windowID, ItemFrame(x: button.minX, y: button.minY, width: button.width, height: button.height),
       Self.menuBarSafeFrame(horizontalArea: target.safeFrame, controlWindow: rowWindow.frame))
   }
 
-  private func environment(seed: MenuBarEnvironmentSeed, controls: [ControlWindow]) -> MenuBarEnvironment? {
-    guard let boundaryHome = controls.first(where: { $0.id == seed.boundaryID }),
-      let size = seed.boundarySize,
-      let boundaryFrame = Self.controlButtonFrame(in: boundaryHome.frame, width: size.width, height: size.height),
-      let launcher = launcherInRow(seed: seed, controls: controls),
+  private func environment(seed: MenuBarEnvironmentSeed, controls: [ControlWindow],
+    reportRefusal: (GeometryRefusal) -> Void = { _ in }) -> MenuBarEnvironment? {
+    guard !seed.screens.isEmpty else {
+      reportRefusal(.init(check: .displayRowsUnavailable))
+      return nil
+    }
+    guard let boundaryHome = controls.first(where: { $0.id == seed.boundaryID }) else {
+      reportRefusal(.init(check: .nativeWindowUnbound, control: .separator))
+      return nil
+    }
+    guard let size = seed.boundarySize,
+      let boundaryFrame = Self.controlButtonFrame(in: boundaryHome.frame, width: size.width, height: size.height) else {
+      reportRefusal(.init(check: .buttonFrameInvalid, control: .separator))
+      return nil
+    }
+    guard let launcher = launcherInRow(seed: seed, controls: controls, reportRefusal: reportRefusal),
       let boundaryGeometry = Self.controlGeometry(home: boundaryHome, button: boundaryFrame,
-        on: launcher.screen.display, statusWindows: controls, allowingOffscreen: seed.isConcealed) else { return nil }
+        on: launcher.screen.display, statusWindows: controls, allowingOffscreen: seed.isConcealed,
+        reportRefusal: { reportRefusal(.init(check: $0, control: .separator)) }) else { return nil }
     let target = launcher.screen
     let bounds = target.bounds
     return MenuBarEnvironment(display: target.display, displayWidth: bounds.width,

@@ -279,7 +279,7 @@ struct NativeGeometryTests {
     #expect(geometry.button == button)
   }
 
-  @Test("Missing, invisible, wrong-display, and ambiguous control mirrors are rejected")
+  @Test("Control geometry distinguishes an unavailable mirror from ambiguous mirrors")
   func rejectsUnreliableControlMirrors() {
     let home = NativeMenuBarController.ControlWindow(id: 10, display: 1,
       frame: CGRect(x: 1400, y: 860, width: 28, height: 40), isVisible: true)
@@ -289,10 +289,16 @@ struct NativeGeometryTests {
       .init(id: id, display: display,
         frame: CGRect(x: 2500, y: 876, width: width, height: 24), isVisible: visible)
     }
-    for candidates in [[], [home], [mirror(20, display: 3)], [mirror(20, width: 18)],
-      [mirror(20, visible: false)], [mirror(20), mirror(21)]] {
+    let cases: [([NativeMenuBarController.ControlWindow], DiagnosticHistory.ControlGeometryRefusal.Check)] = [
+      ([], .mirrorUnavailable), ([home], .mirrorUnavailable), ([mirror(20, display: 3)], .mirrorUnavailable),
+      ([mirror(20, width: 18)], .mirrorUnavailable), ([mirror(20, visible: false)], .mirrorUnavailable),
+      ([mirror(20), mirror(21)], .mirrorAmbiguous),
+    ]
+    for (candidates, expected) in cases {
+      var refusals: [DiagnosticHistory.ControlGeometryRefusal.Check] = []
       #expect(NativeMenuBarController.controlGeometry(
-        home: home, button: button, on: 2, statusWindows: candidates) == nil)
+        home: home, button: button, on: 2, statusWindows: candidates, reportRefusal: { refusals.append($0) }) == nil)
+      #expect(refusals == [expected])
     }
   }
 
@@ -304,13 +310,16 @@ struct NativeGeometryTests {
     #expect(button == CGRect(x: 1129, y: 7.5, width: 2, height: 22))
     let hidden = NativeMenuBarController.ControlWindow(id: 37020, display: 1,
       frame: frame, isVisible: false)
+    var refusals: [DiagnosticHistory.ControlGeometryRefusal.Check] = []
     #expect(NativeMenuBarController.controlGeometry(home: hidden, button: button,
-      on: 1, statusWindows: [hidden]) == nil)
+      on: 1, statusWindows: [hidden], reportRefusal: { refusals.append($0) }) == nil)
+    #expect(refusals == [.homeOffscreen])
 
     let visible = NativeMenuBarController.ControlWindow(id: hidden.id, display: 1,
       frame: frame, isVisible: true)
     #expect(NativeMenuBarController.controlGeometry(home: visible, button: button,
-      on: 1, statusWindows: [visible])?.windowID == visible.id)
+      on: 1, statusWindows: [visible], reportRefusal: { refusals.append($0) })?.windowID == visible.id)
+    #expect(refusals == [.homeOffscreen])
 
     let mirror = NativeMenuBarController.ControlWindow(id: 37021, display: 2,
       frame: CGRect(x: 1400, y: -1440, width: 18, height: 24), isVisible: true)
