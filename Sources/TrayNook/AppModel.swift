@@ -1069,11 +1069,11 @@ final class AppModel: ObservableObject {
       return
     }
     guard !concealed, canEdit else { dropdownShown = true; show(); return }
-    var stage: DiagnosticHistory.SavedLayoutRefusal?
+    var failure: DiagnosticHistory.SavedLayoutFailure?
     runOperation(restoreSettingsFocus: false, deactivateApp: false,
-      diagnosticContext: "layout", savedLayoutStage: { stage },
+      diagnosticContext: "layout", savedLayoutFailure: { failure },
       completion: { self.dropdownShown = true; show() }) {
-      try await self.applyAndConceal(restoringToMenuBar: [], markStage: { stage = $0 })
+      try await self.applyAndConceal(restoringToMenuBar: [], markFailure: { failure = $0 })
     }
   }
 
@@ -1262,25 +1262,25 @@ final class AppModel: ObservableObject {
   }
 
   func applySavedLayout(restoringToMenuBar key: String? = nil, recovering: Bool = false) {
-    runLayoutOperation(recovering: recovering) { markStage in
-      try await self.applyAndConceal(restoringToMenuBar: Set(key.map { [$0] } ?? []), markStage: markStage)
+    runLayoutOperation(recovering: recovering) { markFailure in
+      try await self.applyAndConceal(restoringToMenuBar: Set(key.map { [$0] } ?? []), markFailure: markFailure)
     }
   }
 
   func runLayoutOperation(recovering: Bool,
-    operation: @escaping @MainActor ((DiagnosticHistory.SavedLayoutRefusal) -> Void) async throws -> Void) {
+    operation: @escaping @MainActor ((DiagnosticHistory.SavedLayoutFailure) -> Void) async throws -> Void) {
     guard canEdit else { return }
     let shouldRecover = recovering || launchRestoreRunning
     attemptedLaunchRestore = true
     message = L("Applying placements…")
     applyingFullLayout = true
     recoveringLayout = shouldRecover
-    var stage: DiagnosticHistory.SavedLayoutRefusal?
-    runOperation(revealOnFailure: false, diagnosticContext: "layout", savedLayoutStage: { stage }, cleanup: {
+    var failure: DiagnosticHistory.SavedLayoutFailure?
+    runOperation(revealOnFailure: false, diagnosticContext: "layout", savedLayoutFailure: { failure }, cleanup: {
       self.applyingFullLayout = false
       self.recoveringLayout = false
     }) {
-      do { try await operation { stage = $0 } }
+      do { try await operation { failure = $0 } }
       catch {
         self.retryLayoutRecovery(after: error, recovering: shouldRecover)
         throw error
@@ -1321,14 +1321,14 @@ final class AppModel: ObservableObject {
   }
 
   private func applyAndConceal(restoringToMenuBar keys: Set<String>, layout requested: SavedLayout? = nil,
-    markStage: (DiagnosticHistory.SavedLayoutRefusal) -> Void = { _ in }) async throws {
+    markFailure: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     applyingFullLayout = true
     defer { applyingFullLayout = false }
     let layout = requested ?? self.layout
     reapplyNotBefore = nil
     let keepingVisible = Set(layout.items.filter { $0.placement == .menuBar }.map(\.id))
-    try await native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markStage)
-    markStage(.operationInventory)
+    try await native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markFailure)
+    markFailure(.init(.operationInventory))
     try await freshOperationInventory()
     for key in keys {
       if let item = liveItem(key), native.isClipped(item.observation) {
@@ -1349,7 +1349,7 @@ final class AppModel: ObservableObject {
         // Already-clipped, unassigned items cannot be dragged. The native guard
         // still rejects any visible protected/unassigned item in the hidden section.
         if hidden ? behind == true : behind != true { return false }
-        markStage(.sourcePlacement)
+        markFailure(.init(.sourcePlacement))
         do { try await self.native.move(item, toHidden: hidden) }
         catch is CancellationError { throw CancellationError() }
         catch let error as NativeMenuActionError {
@@ -1365,7 +1365,7 @@ final class AppModel: ObservableObject {
         }
         return true
     }, refresh: {
-      markStage(.operationInventory)
+      markFailure(.init(.operationInventory))
       try await self.freshOperationInventory()
       if let original = failedSource, let key = original.identity.persistentKey {
         let identityChanged: Bool
@@ -1385,9 +1385,9 @@ final class AppModel: ObservableObject {
         }
       }
     }, repairBoundary: {
-      try await self.native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markStage)
+      try await self.native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markFailure)
     }, conceal: {
-      markStage(.finalConcealment)
+      markFailure(.init(.finalConcealment))
       let hidden = Set(layout.items.filter { $0.placement != .menuBar }.map(\.id))
       if !hidden.isEmpty { try await self.native.conceal(allowedKeys: hidden) }
       else { self.native.reveal() }
@@ -1594,7 +1594,7 @@ final class AppModel: ObservableObject {
   private func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
     showSettingsOnFailure: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
-    savedLayoutStage: (@MainActor () -> DiagnosticHistory.SavedLayoutRefusal?)? = nil,
+    savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
     cleanup: (@MainActor () -> Void)? = nil,
     completion: (@MainActor () -> Void)? = nil,
     _ operation: @escaping @MainActor () async throws -> Void) {
@@ -1669,9 +1669,10 @@ final class AppModel: ObservableObject {
         }
       }
       if let diagnosticCategory {
+        let failure = diagnosticReason == .inventoryUnavailable ? savedLayoutFailure?() : nil
         diagnosticHistory.record(diagnosticCategory, outcome: diagnosticOutcome, reason: diagnosticReason,
           operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID,
-          savedLayoutRefusal: diagnosticReason == .inventoryUnavailable ? savedLayoutStage?() : nil)
+          savedLayoutRefusal: failure?.stage, controlGeometryRefusal: failure?.controlGeometry)
       }
       cleanup?()
       launchRestoreRunning = false

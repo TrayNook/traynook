@@ -179,6 +179,38 @@ struct DiagnosticHistoryTests {
     #expect(legacyEvent.reason == .inventoryUnavailable)
   }
 
+  @Test("Control geometry detail can be read by schema-one readers before and after the change")
+  func preservesControlGeometryRefusal() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("history.jsonl")
+    let history = DiagnosticHistory(url: url, now: { now })
+    history.record(.layout, outcome: .deferred, reason: .inventoryUnavailable, operation: .savedLayout,
+      savedLayoutRefusal: .compactControlGeometry)
+    _ = try await history.read()
+    let original = try Data(contentsOf: url)
+
+    let geometry = DiagnosticHistory.ControlGeometryRefusal(check: .mirrorUnavailable, control: .separator)
+    history.record(.layout, outcome: .deferred, reason: .inventoryUnavailable, operation: .savedLayout,
+      savedLayoutRefusal: .compactControlGeometry, controlGeometryRefusal: geometry)
+    _ = try await history.read()
+    let records = try await DiagnosticHistory(url: url, now: { now }).read()
+    #expect(records.map(\.controlGeometryRefusal) == [nil, geometry])
+
+    let data = try Data(contentsOf: url)
+    #expect(data.starts(with: original))
+    struct PriorEvent: Decodable {
+      let operation: DiagnosticHistory.Operation?
+      let reason: DiagnosticHistory.Reason?
+      let savedLayoutRefusal: DiagnosticHistory.SavedLayoutRefusal?
+    }
+    let appended = try #require(data.dropFirst(original.count).split(separator: 10).first)
+    let priorEvent = try JSONDecoder().decode(PriorEvent.self, from: Data(appended))
+    #expect(priorEvent.operation == .savedLayout)
+    #expect(priorEvent.reason == .inventoryUnavailable)
+    #expect(priorEvent.savedLayoutRefusal == .compactControlGeometry)
+  }
+
   @Test("Rotation expires seven-day-old records and enforces a byte cap")
   func boundsRetention() async throws {
     let directory = temporaryDirectory()

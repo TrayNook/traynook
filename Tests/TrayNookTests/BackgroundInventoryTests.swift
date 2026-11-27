@@ -177,7 +177,7 @@ struct BackgroundInventoryTests {
     #expect(!fixture.model.layout.items.contains { $0.id == "example.old" })
   }
 
-  @Test("Saved-layout history records only the inventory refusal stage and retains the retry")
+  @Test("Saved-layout history records the failed geometry check only on the deferred attempt")
   func recordsSavedLayoutRefusal() async throws {
     let fixture = try await InventoryFixture()
     defer { fixture.close() }
@@ -186,9 +186,10 @@ struct BackgroundInventoryTests {
     let url = try #require(fixture.history.url)
     let original = try Data(contentsOf: url)
 
-    model.runLayoutOperation(recovering: true) { markStage in
-      markStage(.fallbackNativeInventory)
-      markStage(.compactControlGeometry)
+    let geometry = DiagnosticHistory.ControlGeometryRefusal(check: .mirrorAmbiguous, control: .separator)
+    model.runLayoutOperation(recovering: true) { markFailure in
+      markFailure(.init(.fallbackNativeInventory))
+      markFailure(.init(.compactControlGeometry, controlGeometry: geometry))
       throw NativeMenuActionError.inventoryUnavailable
     }
     try await waitUntil { !model.busy }
@@ -203,6 +204,7 @@ struct BackgroundInventoryTests {
     #expect(events.map(\.outcome) == [.started, .deferred, .started, .completed])
     #expect(events.map(\.reason) == [nil, .inventoryUnavailable, nil, nil])
     #expect(events.map(\.savedLayoutRefusal) == [nil, .compactControlGeometry, nil, nil])
+    #expect(events.map(\.controlGeometryRefusal) == [nil, geometry, nil, nil])
     #expect(events[0].operationID == events[1].operationID)
     #expect(try Data(contentsOf: url).starts(with: original))
   }

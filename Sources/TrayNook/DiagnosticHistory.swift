@@ -31,6 +31,31 @@ final class DiagnosticHistory: @unchecked Sendable {
     case controlPlacement, repositionedNativeInventory
     case operationInventory, sourcePlacement, finalConcealment
   }
+  struct ControlGeometryRefusal: Codable, Equatable, Sendable {
+    enum Control: String, Codable, Sendable { case launcher, separator }
+    enum Check: String, Codable, Sendable {
+      case appKitWindowUnavailable, displayRowsUnavailable, nativeWindowUnbound, buttonFrameInvalid
+      case homeOffscreen, mirrorUnavailable, mirrorAmbiguous, outsideSafeArea
+    }
+
+    let check: Check
+    let control: Control?
+
+    init(check: Check, control: Control? = nil) {
+      self.check = check
+      self.control = control
+    }
+  }
+
+  struct SavedLayoutFailure {
+    let stage: SavedLayoutRefusal
+    let controlGeometry: ControlGeometryRefusal?
+
+    init(_ stage: SavedLayoutRefusal, controlGeometry: ControlGeometryRefusal? = nil) {
+      self.stage = stage
+      self.controlGeometry = controlGeometry
+    }
+  }
   enum StorageError: Error { case unavailable, malformed, newerSchema, oversized }
 
   struct Event: Codable, Equatable, Sendable {
@@ -46,6 +71,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let inventoryFailure: InventoryFailure?
     let selectedReturnRefusal: SelectedReturnRefusal?
     let savedLayoutRefusal: SavedLayoutRefusal?
+    let controlGeometryRefusal: ControlGeometryRefusal?
   }
 
   static let shared: DiagnosticHistory = {
@@ -95,14 +121,15 @@ final class DiagnosticHistory: @unchecked Sendable {
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
     scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil,
-    selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil) {
+    selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
+    controlGeometryRefusal: ControlGeometryRefusal? = nil) {
     guard url != nil else { return }
     let event = Event(timestamp: now(), category: category, outcome: outcome, reason: reason, operation: operation,
       bundleIdentifier: Self.bundleIdentifier(bundleIdentifier), operationID: operationID,
       metrics: metrics.map(Self.sanitized), scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
       }, inventoryFailure: inventoryFailure, selectedReturnRefusal: selectedReturnRefusal,
-      savedLayoutRefusal: savedLayoutRefusal)
+      savedLayoutRefusal: savedLayoutRefusal, controlGeometryRefusal: controlGeometryRefusal)
     queue.async { self.append(event) }
   }
 
