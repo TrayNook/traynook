@@ -91,8 +91,10 @@ private struct MenuBarEnvironmentSeed: Equatable, Sendable {
 /// sections; growing it pushes items on its left out of the menu bar.
 @MainActor
 final class NativeMenuBarController: NSObject {
+  private static let boundaryName = "TrayNook.HiddenBoundary"
   private let launcher: NSStatusItem
   private let metadataReader: WindowMetadataReader
+  private let boundaryPosition = BoundaryPositionRollback()
   private var separator: NSStatusItem?
   // Two points keep the drag target and safety edge usable without an empty icon slot.
   private let compactWidth: CGFloat = 2
@@ -244,7 +246,7 @@ final class NativeMenuBarController: NSObject {
     let separator = NSStatusBar.system.statusItem(withLength: compactWidth)
     separator.isVisible = false
     if !smokeTest {
-      Self.restorePosition(of: separator, name: "TrayNook.HiddenBoundary", fallback: initialBoundaryPosition,
+      Self.restorePosition(of: separator, name: Self.boundaryName, fallback: initialBoundaryPosition,
         visible: false)
     }
     // Allocate the boundary's native slot only while arranging or concealing items.
@@ -379,6 +381,7 @@ final class NativeMenuBarController: NSObject {
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     if let separator { Self.removePreservingPosition(separator) }
     separator = nil
+    boundaryPosition.restore()
   }
 
   /// AppKit restores this position when autosave visibility is attached. Keep
@@ -442,29 +445,87 @@ final class NativeMenuBarController: NSObject {
     return savedPosition > widestDisplay
   }
 
+  @MainActor
+  final class BoundaryPositionRollback {
+    private let defaults: UserDefaults
+    private var restorePosition: (() -> Void)?
+
+    init(in defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    private func preserve() {
+      let key = preferredPositionKey(boundaryName)
+      let original = defaults.object(forKey: key)
+      restorePosition = { [defaults] in
+        if let original { defaults.set(original, forKey: key) }
+        else { defaults.removeObject(forKey: key) }
+      }
+    }
+
+    func restore() {
+      let restore = restorePosition
+      restorePosition = nil
+      restore?()
+    }
+
+    func prepare(cleanup: (Error) -> Void,
+      _ prepare: @MainActor (_ preservePosition: () -> Void) async throws -> Void) async throws {
+      do {
+        try await prepare(preserve)
+        restorePosition = nil
+      } catch {
+        cleanup(error)
+        // Hiding the separator can also write its preference.
+        restore()
+        throw error
+      }
+    }
+  }
+
   /// Establish our controls without asking the user to drag an offscreen item.
   /// Preserve the launcher slot while looking for a safe place for the separator.
-  func prepareLayout(keepingVisible: Set<String> = []) async throws {
+  func prepareLayout(keepingVisible: Set<String> = [],
+    inventoryRefused: (DiagnosticHistory.SavedLayoutRefusal) -> Void = { _ in }) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
     var token = generation
     var didReveal = false
+    var refusal = DiagnosticHistory.SavedLayoutRefusal.controlPlacement
     defer { isBusy = false }
-    do {
+    try await boundaryPosition.prepare(cleanup: { error in
+      if (token == generation || !isConcealed),
+        didReveal || !isConcealed || (error as? NativeMenuActionError) != .inputNotIdle { reveal() }
+      if (error as? NativeMenuActionError) == .inventoryUnavailable {
+        nativeLog.notice("prepare layout inventory refused: \(refusal.rawValue, privacy: .public)")
+        inventoryRefused(refusal)
+      }
+    }) { preservePosition in
       try await waitForIdleInput(token: token, checkingKeys: false)
+      try checkOperation(token)
+      preservePosition()
       reveal(keepBoundaryVisible: true)
       didReveal = true
       token = generation
       try await pause(0.25, token: token)
-      guard let separator else { throw NativeMenuActionError.inventoryUnavailable }
-      var snapshot = try await freshInventory(token: token)
-      let boundaryName = "TrayNook.HiddenBoundary"
-      func positionBoundary(_ position: Double) async throws {
+      guard let separator else {
+        refusal = .compactControlGeometry
+        throw NativeMenuActionError.inventoryUnavailable
+      }
+      @MainActor func scan(_ stage: DiagnosticHistory.SavedLayoutRefusal) async throws -> InventorySnapshot {
+        refusal = stage
+        let snapshot = try await freshInventory(token: token)
+        refusal = .controlPlacement
+        // Accepting the scan can switch menu-bar rows and invalidate this operation.
+        try checkOperation(token)
+        return snapshot
+      }
+      var snapshot = try await scan(.initialNativeInventory)
+      let boundaryName = Self.boundaryName
+      @MainActor func positionBoundary(_ position: Double) async throws {
         try requireIdleInput(checkingKeys: false)
         Self.restorePosition(of: separator, name: boundaryName, fallback: position, force: true)
         try await pause(0.25, token: token)
       }
-      func compactEnvironment() -> MenuBarEnvironment? {
+      @MainActor func compactEnvironment() -> MenuBarEnvironment? {
         guard let current = environment(), current.safeFrame.contains(current.boundary),
           current.safeFrame.contains(current.launcher) else { return nil }
         return current
@@ -488,7 +549,7 @@ final class NativeMenuBarController: NSObject {
         }
         position = 0
         try await positionBoundary(position)
-        snapshot = try await freshInventory(token: token)
+        snapshot = try await scan(.fallbackNativeInventory)
       }
       var clippedAt: Double?
       var lastMeasured: (position: Double, shortfall: Double)?
@@ -539,7 +600,7 @@ final class NativeMenuBarController: NSObject {
             guard environment() == current else { throw NativeMenuActionError.inventoryUnavailable }
             try await moveTargeted(source: control, anchor: anchor, fallback: control, token: token)
             try await pause(0.25, token: token)
-            snapshot = try await freshInventory(token: token)
+            snapshot = try await scan(.repositionedNativeInventory)
             continue
           }
           lastMeasured = (position, current.boundary.maxX - target)
@@ -553,7 +614,7 @@ final class NativeMenuBarController: NSObject {
         // If only an optional move clipped, return to the known usable slot.
         position = clippedAt == nil ? next : usableBeforePreferredMove ?? next
         try await positionBoundary(position)
-        snapshot = try await freshInventory(token: token)
+        snapshot = try await scan(.repositionedNativeInventory)
       }
       if !blocking.isEmpty {
         let names = Set(blocking).sorted().joined(separator: ", ")
@@ -564,11 +625,8 @@ final class NativeMenuBarController: NSObject {
           throw MenuBarFailure(message, reason: .unsafeControlGeometry)
         }
       }
+      refusal = .compactControlGeometry
       throw NativeMenuActionError.inventoryUnavailable
-    } catch {
-      if (token == generation || !isConcealed),
-        didReveal || !isConcealed || (error as? NativeMenuActionError) != .inputNotIdle { reveal() }
-      throw error
     }
   }
 

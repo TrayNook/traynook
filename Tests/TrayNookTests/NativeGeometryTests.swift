@@ -49,6 +49,81 @@ struct NativeGeometryTests {
       savedPosition: 6000, displayWidths: [1728, 2560]))
   }
 
+  @Test("Refused separator placement restores its previous preferred slot after cleanup",
+    arguments: [600, nil] as [Int?])
+  func preparedSeparatorRollsBackRefusal(previous: Int?) async throws {
+    let domain = "TrayNookTests.separator.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let boundary = "NSStatusItem Preferred Position TrayNook.HiddenBoundary"
+    let launcher = "NSStatusItem Preferred Position TrayNookLauncher"
+    defaults.set(previous, forKey: boundary)
+    defaults.set(341, forKey: launcher)
+    let position = NativeMenuBarController.BoundaryPositionRollback(in: defaults)
+    var cleaned = false
+    await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try await position.prepare(cleanup: { _ in
+        cleaned = true
+        #expect(defaults.object(forKey: boundary) as? Int == 0)
+      }) { preservePosition in
+        preservePosition()
+        defaults.set(0, forKey: boundary)
+        throw NativeMenuActionError.inventoryUnavailable
+      }
+    }
+    #expect(cleaned)
+    #expect(defaults.object(forKey: boundary) as? Int == previous)
+    #expect(defaults.integer(forKey: launcher) == 341)
+  }
+
+  @Test("Cancelled separator placement restores probes and keeps successful requests")
+  func preparedSeparatorKeepsSuccessfulRequest() async throws {
+    let domain = "TrayNookTests.separator.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let boundary = "NSStatusItem Preferred Position TrayNook.HiddenBoundary"
+    let position = NativeMenuBarController.BoundaryPositionRollback(in: defaults)
+    defaults.set(600, forKey: boundary)
+    await #expect(throws: CancellationError.self) {
+      try await position.prepare(cleanup: { _ in }) { preservePosition in
+        preservePosition()
+        defaults.set(0, forKey: boundary)
+        throw CancellationError()
+      }
+    }
+    #expect(defaults.integer(forKey: boundary) == 600)
+    try await position.prepare(cleanup: { _ in
+      Issue.record("Successful preparation should leave its native slot in place")
+    }) { preservePosition in
+      preservePosition()
+      defaults.set(515, forKey: boundary)
+    }
+    #expect(defaults.integer(forKey: boundary) == 515)
+  }
+
+  @Test("Synchronous separator removal consumes its active rollback before delayed cancellation")
+  func preparedSeparatorRestoresOnRemoval() async throws {
+    let domain = "TrayNookTests.separator.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: domain))
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let boundary = "NSStatusItem Preferred Position TrayNook.HiddenBoundary"
+    let position = NativeMenuBarController.BoundaryPositionRollback(in: defaults)
+    defaults.set(600, forKey: boundary)
+    position.restore()
+    #expect(defaults.integer(forKey: boundary) == 600)
+    await #expect(throws: CancellationError.self) {
+      try await position.prepare(cleanup: { _ in }) { preservePosition in
+        preservePosition()
+        defaults.set(0, forKey: boundary)
+        position.restore()
+        #expect(defaults.integer(forKey: boundary) == 600)
+        defaults.set(515, forKey: boundary)
+        throw CancellationError()
+      }
+    }
+    #expect(defaults.integer(forKey: boundary) == 515)
+  }
+
   @Test("Display attachment grows concealment and removal never shrinks it")
   func concealmentLengthRetainsDisplayCoverage() {
     let initial = NativeMenuBarController.concealmentLength(current: 2, displayWidths: [1728])

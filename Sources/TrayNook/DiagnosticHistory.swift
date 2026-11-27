@@ -26,6 +26,11 @@ final class DiagnosticHistory: @unchecked Sendable {
     case operationState, windowBindings, controlGeometry, sourceWindowState, selectedAccessibility
     case nativeStateChanged, returnAnchor, targetedMove, returnPosition
   }
+  enum SavedLayoutRefusal: String, Codable, Sendable {
+    case initialNativeInventory, fallbackNativeInventory, compactControlGeometry
+    case controlPlacement, repositionedNativeInventory
+    case operationInventory, sourcePlacement, finalConcealment
+  }
   enum StorageError: Error { case unavailable, malformed, newerSchema, oversized }
 
   struct Event: Codable, Equatable, Sendable {
@@ -40,6 +45,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let scanAgeMilliseconds: Double?
     let inventoryFailure: InventoryFailure?
     let selectedReturnRefusal: SelectedReturnRefusal?
+    let savedLayoutRefusal: SavedLayoutRefusal?
   }
 
   static let shared: DiagnosticHistory = {
@@ -89,13 +95,14 @@ final class DiagnosticHistory: @unchecked Sendable {
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
     scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil,
-    selectedReturnRefusal: SelectedReturnRefusal? = nil) {
+    selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil) {
     guard url != nil else { return }
     let event = Event(timestamp: now(), category: category, outcome: outcome, reason: reason, operation: operation,
       bundleIdentifier: Self.bundleIdentifier(bundleIdentifier), operationID: operationID,
       metrics: metrics.map(Self.sanitized), scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
-      }, inventoryFailure: inventoryFailure, selectedReturnRefusal: selectedReturnRefusal)
+      }, inventoryFailure: inventoryFailure, selectedReturnRefusal: selectedReturnRefusal,
+      savedLayoutRefusal: savedLayoutRefusal)
     queue.async { self.append(event) }
   }
 
