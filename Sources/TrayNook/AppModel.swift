@@ -1069,10 +1069,11 @@ final class AppModel: ObservableObject {
       return
     }
     guard !concealed, canEdit else { dropdownShown = true; show(); return }
+    var stage: DiagnosticHistory.SavedLayoutRefusal?
     runOperation(restoreSettingsFocus: false, deactivateApp: false,
-      diagnosticContext: "layout",
+      diagnosticContext: "layout", savedLayoutStage: { stage },
       completion: { self.dropdownShown = true; show() }) {
-      try await self.applyAndConceal(restoringToMenuBar: [])
+      try await self.applyAndConceal(restoringToMenuBar: [], markStage: { stage = $0 })
     }
   }
 
@@ -1261,24 +1262,25 @@ final class AppModel: ObservableObject {
   }
 
   func applySavedLayout(restoringToMenuBar key: String? = nil, recovering: Bool = false) {
-    runLayoutOperation(recovering: recovering) {
-      try await self.applyAndConceal(restoringToMenuBar: Set(key.map { [$0] } ?? []))
+    runLayoutOperation(recovering: recovering) { markStage in
+      try await self.applyAndConceal(restoringToMenuBar: Set(key.map { [$0] } ?? []), markStage: markStage)
     }
   }
 
-  private func runLayoutOperation(recovering: Bool,
-    operation: @escaping @MainActor () async throws -> Void) {
+  func runLayoutOperation(recovering: Bool,
+    operation: @escaping @MainActor ((DiagnosticHistory.SavedLayoutRefusal) -> Void) async throws -> Void) {
     guard canEdit else { return }
     let shouldRecover = recovering || launchRestoreRunning
     attemptedLaunchRestore = true
     message = L("Applying placements…")
     applyingFullLayout = true
     recoveringLayout = shouldRecover
-    runOperation(revealOnFailure: false, diagnosticContext: "layout", cleanup: {
+    var stage: DiagnosticHistory.SavedLayoutRefusal?
+    runOperation(revealOnFailure: false, diagnosticContext: "layout", savedLayoutStage: { stage }, cleanup: {
       self.applyingFullLayout = false
       self.recoveringLayout = false
     }) {
-      do { try await operation() }
+      do { try await operation { stage = $0 } }
       catch {
         self.retryLayoutRecovery(after: error, recovering: shouldRecover)
         throw error
@@ -1318,12 +1320,15 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func applyAndConceal(restoringToMenuBar keys: Set<String>, layout requested: SavedLayout? = nil) async throws {
+  private func applyAndConceal(restoringToMenuBar keys: Set<String>, layout requested: SavedLayout? = nil,
+    markStage: (DiagnosticHistory.SavedLayoutRefusal) -> Void = { _ in }) async throws {
     applyingFullLayout = true
     defer { applyingFullLayout = false }
     let layout = requested ?? self.layout
     reapplyNotBefore = nil
-    try await native.prepareLayout(keepingVisible: Set(layout.items.filter { $0.placement == .menuBar }.map(\.id)))
+    let keepingVisible = Set(layout.items.filter { $0.placement == .menuBar }.map(\.id))
+    try await native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markStage)
+    markStage(.operationInventory)
     try await freshOperationInventory()
     for key in keys {
       if let item = liveItem(key), native.isClipped(item.observation) {
@@ -1344,6 +1349,7 @@ final class AppModel: ObservableObject {
         // Already-clipped, unassigned items cannot be dragged. The native guard
         // still rejects any visible protected/unassigned item in the hidden section.
         if hidden ? behind == true : behind != true { return false }
+        markStage(.sourcePlacement)
         do { try await self.native.move(item, toHidden: hidden) }
         catch is CancellationError { throw CancellationError() }
         catch let error as NativeMenuActionError {
@@ -1359,6 +1365,7 @@ final class AppModel: ObservableObject {
         }
         return true
     }, refresh: {
+      markStage(.operationInventory)
       try await self.freshOperationInventory()
       if let original = failedSource, let key = original.identity.persistentKey {
         let identityChanged: Bool
@@ -1378,8 +1385,9 @@ final class AppModel: ObservableObject {
         }
       }
     }, repairBoundary: {
-      try await self.native.prepareLayout(keepingVisible: Set(layout.items.filter { $0.placement == .menuBar }.map(\.id)))
+      try await self.native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markStage)
     }, conceal: {
+      markStage(.finalConcealment)
       let hidden = Set(layout.items.filter { $0.placement != .menuBar }.map(\.id))
       if !hidden.isEmpty { try await self.native.conceal(allowedKeys: hidden) }
       else { self.native.reveal() }
@@ -1586,6 +1594,7 @@ final class AppModel: ObservableObject {
   private func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
     showSettingsOnFailure: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
+    savedLayoutStage: (@MainActor () -> DiagnosticHistory.SavedLayoutRefusal?)? = nil,
     cleanup: (@MainActor () -> Void)? = nil,
     completion: (@MainActor () -> Void)? = nil,
     _ operation: @escaping @MainActor () async throws -> Void) {
@@ -1661,7 +1670,8 @@ final class AppModel: ObservableObject {
       }
       if let diagnosticCategory {
         diagnosticHistory.record(diagnosticCategory, outcome: diagnosticOutcome, reason: diagnosticReason,
-          operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID)
+          operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID,
+          savedLayoutRefusal: diagnosticReason == .inventoryUnavailable ? savedLayoutStage?() : nil)
       }
       cleanup?()
       launchRestoreRunning = false
@@ -2015,7 +2025,7 @@ final class AppModel: ObservableObject {
         settingsOpened = true
         if model?.busy == true { model?.reveal() }
       }
-      model.runLayoutOperation(recovering: false) {
+      model.runLayoutOperation(recovering: false) { _ in
         if error == .inventoryUnavailable {
           try Task.checkCancellation()
           model.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
@@ -2045,7 +2055,7 @@ final class AppModel: ObservableObject {
         return false
       }
       var retried = false
-      model.runLayoutOperation(recovering: true) { retried = true }
+      model.runLayoutOperation(recovering: true) { _ in retried = true }
       guard await finish(model), retried, model.reapplyNotBefore == nil, !settingsOpened else {
         fputs("TRAYNOOK_LAUNCH_RECOVERY_DID_NOT_COMPLETE\n", stderr)
         return false
@@ -2054,7 +2064,7 @@ final class AppModel: ObservableObject {
 
     for finalConcealment in [false, true] {
       let overlapping = launchModel()
-      overlapping.runLayoutOperation(recovering: true) {
+      overlapping.runLayoutOperation(recovering: true) { _ in
         let frame = ItemFrame(x: 1108, y: 6.5, width: 24, height: 24)
         let boundary = ItemFrame(x: 1129, y: 7.5, width: 2, height: 22)
         if finalConcealment {
@@ -2076,7 +2086,7 @@ final class AppModel: ObservableObject {
     }
 
     let cancelled = launchModel()
-    cancelled.runLayoutOperation(recovering: false) {
+    cancelled.runLayoutOperation(recovering: false) { _ in
       cancelled.reveal()
       throw NativeMenuActionError.inventoryUnavailable
     }
@@ -2131,7 +2141,7 @@ final class AppModel: ObservableObject {
     ] {
       let arranging = launchModel()
       arranging.launchRestoreRunning = false
-      arranging.runLayoutOperation(recovering: false) {
+      arranging.runLayoutOperation(recovering: false) { _ in
         arranging.applyingFullLayout = true
         defer { arranging.applyingFullLayout = false }
         native.reveal()
@@ -2163,7 +2173,7 @@ final class AppModel: ObservableObject {
       originalFailure = failed?.lastReveal
       if failed?.busy == true { failed?.reveal() }
     }
-    failed.runLayoutOperation(recovering: false) { throw NativeMenuActionError.responseTimedOut }
+    failed.runLayoutOperation(recovering: false) { _ in throw NativeMenuActionError.responseTimedOut }
     guard await finish(failed), failed.reapplyNotBefore == nil, settingsOpened,
       failed.lastReveal == originalFailure, originalFailure?.reason == .operationFailure,
       originalFailure?.failure == "layout.responseTimedOut" else {
