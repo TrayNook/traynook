@@ -735,6 +735,52 @@ struct NativeGeometryTests {
     }
   }
 
+  @Test("A concealment baseline incorporates a verified offscreen mirror",
+    arguments: [false, true])
+  func concealmentBaselineChecksMirror(mirrorRemainsVisible: Bool) {
+    let primary = statusWindow(id: 10, pid: 100)
+    let mirror = statusWindow(id: 11, pid: 100, y: 1600)
+    let other = statusWindow(id: 20, pid: 200)
+    let before = [primary, mirror, other]
+    let after = [statusWindow(id: 10, pid: 100, visible: false),
+      statusWindow(id: 11, pid: 100, y: 1600, visible: mirrorRemainsVisible), other]
+    let items = IdentityAssessor().classify([
+      observation(bundle: "example.hidden", x: primary.frame.x, window: 10),
+      observation(bundle: "example.shown", x: other.frame.x, window: 20, pid: 200),
+    ])
+
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: after,
+      items: items, concealedSources: ["example.hidden": 100]) == (mirrorRemainsVisible ? nil : after))
+  }
+
+  @Test("A mixed-placement owner cannot certify an unbound visible mirror")
+  func concealmentBaselineRejectsMixedOwnerMirror() {
+    let hidden = statusWindow(id: 10, pid: 100)
+    let shown = statusWindow(id: 11, pid: 100)
+    let unresolvedMirror = statusWindow(id: 12, pid: 100, y: 1600)
+    let before = [hidden, shown, unresolvedMirror]
+    let moved = statusWindow(id: 10, pid: 100, visible: false)
+    let items = IdentityAssessor().classify([
+      observation(bundle: "example.mixed", x: hidden.frame.x, window: 10, identifier: "hidden"),
+      observation(bundle: "example.mixed", x: shown.frame.x, window: 11, identifier: "shown"),
+    ])
+    let concealedSources = ["example.mixed#ax:hidden": Int32(100)]
+
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: [hidden, shown],
+      after: [moved, shown], items: items, concealedSources: concealedSources) == [moved, shown])
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before,
+      after: [moved, shown, unresolvedMirror], items: items, concealedSources: concealedSources) == nil)
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before,
+      after: [moved, shown, statusWindow(id: 12, pid: 100, y: 1600, visible: false)],
+      items: items, concealedSources: concealedSources) == nil)
+  }
+
+  private func statusWindow(id: UInt32, pid: Int32, y: Double = 0, visible: Bool = true) -> StatusWindowState {
+    StatusWindowState(processIdentifier: pid, windowIdentifier: id,
+      frame: ItemFrame(x: visible ? 1000 + Double(id) * 32 : -200, y: y, width: 24, height: 24),
+      isOnscreen: visible)
+  }
+
   private func observation(bundle: String, x: Double, y: Double = 0, width: Double = 24,
     role: String = "AXMenuBarItem",
     isOnscreen: Bool? = nil, window: UInt32? = nil, identifier: String? = nil,

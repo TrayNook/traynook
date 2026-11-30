@@ -716,6 +716,75 @@ struct ConcealmentRecoveryTests {
     #expect(model.concealed)
   }
 
+  @Test("Only visible windows from the single late AX owner preserve concealment",
+    arguments: ["visible", "offscreen", "unrelatedSibling"])
+  func lateUnresponsiveSourceDoesNotRevealExistingIcons(_ change: String) throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.layout.items.append(SavedItem(id: "example.late", placement: .dropdown))
+    model.accept(fixture.snapshot())
+    model.concealed = true
+    let saved = model.layout
+    let observed = model.items
+    let isOnscreen = change != "offscreen"
+    let retainConcealment = change == "visible"
+    let lateWindow = StatusWindowState(processIdentifier: 102, windowIdentifier: 102,
+      frame: ItemFrame(x: isOnscreen ? 1250 : -200, y: 6, width: 24, height: 24),
+      isOnscreen: isOnscreen)
+    var windows = fixture.windows + [lateWindow]
+    if change == "unrelatedSibling" {
+      let owner = try #require(fixture.windows.first).processIdentifier
+      windows.append(StatusWindowState(processIdentifier: owner, windowIdentifier: 103,
+        frame: ItemFrame(x: 1274, y: 6, width: 24, height: 24), isOnscreen: true))
+    }
+    let metrics = ScanMetrics(durationMilliseconds: 205, inspectedApplicationCount: 3,
+      sourceItemCount: observed.count, incompleteApplicationCount: 1, cannotCompleteApplicationCount: 1,
+      firstFailures: [AccessibilityScanFailure(processIdentifier: 102, bundleIdentifier: "example.late",
+        operation: .message, errorCode: -25204, elapsedMilliseconds: 205, budgetExceeded: false)])
+    let incomplete = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
+      items: [], statusWindows: windows, warnings: [], metrics: metrics)
+
+    for _ in 0..<5 { #expect(!model.acceptScanStatus(incomplete)) }
+
+    #expect(model.concealed == retainConcealment)
+    #expect(!model.canEdit)
+    #expect((model.reapplyNotBefore == nil) == retainConcealment)
+    #expect(model.layout == saved)
+    #expect(model.items == observed)
+  }
+
+  @Test("The startup baseline tracks the expanded separator and rejects unverified visibility changes")
+  func startupBaselineRequiresVerifiedWindowBindings() {
+    let hidden = StatusWindowState(processIdentifier: 100, windowIdentifier: 101,
+      frame: ItemFrame(x: 1100, y: 6, width: 24, height: 24), isOnscreen: true)
+    let visible = StatusWindowState(processIdentifier: 102, windowIdentifier: 103,
+      frame: ItemFrame(x: 1200, y: 6, width: 24, height: 24), isOnscreen: true)
+    let moved = StatusWindowState(processIdentifier: 100, windowIdentifier: 101,
+      frame: ItemFrame(x: -100, y: 6, width: 24, height: 24), isOnscreen: false)
+    let before = [hidden, visible]
+    let after = [moved, visible]
+    let items = IdentityAssessor().classify(before.map { window in
+      RawSourceItemObservation(runtimeID: "\(window.windowIdentifier)",
+        processIdentifier: window.processIdentifier, bundleIdentifier: "example.\(window.windowIdentifier)",
+        applicationName: "Fixture", role: "AXMenuBarItem", frame: window.frame, actions: ["AXPress"],
+        metadata: LiveAccessibilityMetadata(), observedOrder: 0,
+        isOnscreen: window.isOnscreen, statusWindowIdentifier: window.windowIdentifier)
+    })
+    let concealedSources = ["example.101": Int32(100)]
+
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: after,
+      items: items, concealedSources: concealedSources) == after)
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: after,
+      items: items, concealedSources: [:]) == nil)
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: [hidden, visible],
+      items: items, concealedSources: concealedSources) == nil)
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: [moved],
+      items: items, concealedSources: concealedSources) == nil)
+    #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: after,
+      items: items, concealedSources: ["example.101": 100, "example.missing": 100]) == nil)
+  }
+
   @Test("Changed or unavailable native windows still require scan recovery",
     arguments: ["added", "moved", "owner", "visibility", "missing", "permission", "stale"])
   func changedWindowsRecover(_ change: String) {
