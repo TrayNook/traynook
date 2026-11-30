@@ -426,6 +426,14 @@ final class AppModel: ObservableObject {
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
   }
 
+  private func readSourceStatusWindows() async -> [StatusWindowState]? {
+    await sourceStatusReader.read([])?.map { window in
+      StatusWindowState(processIdentifier: window.pid, windowIdentifier: window.id,
+        frame: ItemFrame(x: window.frame.minX, y: window.frame.minY,
+          width: window.frame.width, height: window.frame.height), isOnscreen: window.isVisible)
+    }
+  }
+
   private func verifyConcealmentDuringInventoryFailure(_ failure: DiagnosticHistory.InventoryFailure) async {
     let requiringScan = failure == .discoveryDeadline
     guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy else { return }
@@ -435,11 +443,7 @@ final class AppModel: ObservableObject {
     scanComplete = false
     var current: [StatusWindowState]?
     if permissionGranted, unsafeScans == 0, let baseline, !baseline.isEmpty {
-      current = await sourceStatusReader.read([])?.map { window in
-        StatusWindowState(processIdentifier: window.pid, windowIdentifier: window.id,
-          frame: ItemFrame(x: window.frame.minX, y: window.frame.minY,
-            width: window.frame.width, height: window.frame.height), isOnscreen: window.isVisible)
-      }
+      current = await readSourceStatusWindows()
     }
     guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy,
       generation == scanGeneration, revision == observationRevision else { return }
@@ -478,6 +482,35 @@ final class AppModel: ObservableObject {
     guard unsafeScans == 0, let lastVerified, !lastVerified.isEmpty, let current,
       current == lastVerified, Set(current.map(\.windowIdentifier)).count == current.count else { return false }
     return current.allSatisfy { $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable }
+  }
+
+  private static func canRetainConcealmentAfterLateSource(_ snapshot: InventorySnapshot,
+    lastVerified: [StatusWindowState]?, unsafeScans: Int) -> Bool {
+    guard unsafeScans == 0, let lastVerified, !lastVerified.isEmpty,
+      let current = snapshot.statusWindows, !snapshot.metrics.budgetExceeded,
+      snapshot.metrics.incompleteApplicationCount == 1, snapshot.metrics.cannotCompleteApplicationCount == 1,
+      let failure = snapshot.metrics.firstFailures.first, failure.errorCode == AXError.cannotComplete.rawValue,
+      !lastVerified.contains(where: { $0.processIdentifier == failure.processIdentifier }),
+      Set(current.map(\.windowIdentifier)).count == current.count else { return false }
+    let previousByID = Dictionary(grouping: lastVerified, by: \.windowIdentifier)
+    let lateWindows = current.filter { previousByID[$0.windowIdentifier] == nil }
+    // The new owner may stay visible until AX can identify it. Even a partial
+    // scan must prove that all previous windows retained ownership and visibility.
+    guard !lateWindows.isEmpty,
+      lateWindows.allSatisfy({ $0.isOnscreen && $0.processIdentifier == failure.processIdentifier }),
+      current.count == lastVerified.count + lateWindows.count else { return false }
+    return current.allSatisfy { window in
+      guard window.processIdentifier > 0, window.windowIdentifier > 0, window.frame.isUsable else { return false }
+      guard let previous = previousByID[window.windowIdentifier] else { return true }
+      guard previous.count == 1 else { return false }
+      let original = previous[0]
+      // An arriving icon can shift the row. Offscreen windows may only shift
+      // farther left, away from the visible menu bar.
+      return original.processIdentifier == window.processIdentifier && original.isOnscreen == window.isOnscreen
+        && (original.isOnscreen || window.frame.x <= original.frame.x)
+        && original.frame.y == window.frame.y && original.frame.width == window.frame.width
+        && original.frame.height == window.frame.height
+    }
   }
 
   struct PreparedInventory {
@@ -708,14 +741,16 @@ final class AppModel: ObservableObject {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return false
     }
-    // An AX read failure cannot undo a verified layout when WindowServer still
-    // reports the same owners, windows, geometry, and visibility.
+    // Keep the verified section while AX is unavailable if WindowServer proves
+    // that its sources are unchanged or a late arrival only added visible windows.
     if permissionGranted, !complete, concealed, !busy,
       Date().timeIntervalSince(snapshot.capturedAt) <= 3,
-      Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows,
-        current: snapshot.statusWindows, unsafeScans: unsafeScans) {
+      (Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows,
+        current: snapshot.statusWindows, unsafeScans: unsafeScans)
+        || Self.canRetainConcealmentAfterLateSource(snapshot, lastVerified: lastCompleteStatusWindows,
+          unsafeScans: unsafeScans)) {
       incompleteScans = 0
-      if wasComplete { modelLog.notice("incomplete scan with unchanged native windows; keeping items concealed") }
+      if wasComplete { modelLog.notice("incomplete scan with verified native visibility; keeping items concealed") }
       return false
     }
     // One app answering Accessibility late (a launching app, a busy main
@@ -1389,8 +1424,12 @@ final class AppModel: ObservableObject {
     }, conceal: {
       markFailure(.init(.finalConcealment))
       let hidden = Set(layout.items.filter { $0.placement != .menuBar }.map(\.id))
-      if !hidden.isEmpty { try await self.native.conceal(allowedKeys: hidden) }
-      else { self.native.reveal() }
+      if hidden.isEmpty {
+        self.native.reveal()
+      } else {
+        self.lastCompleteStatusWindows = try await self.native.conceal(allowedKeys: hidden,
+          readSourceStatusWindows: self.readSourceStatusWindows)
+      }
       self.concealed = self.native.isConcealed
     }, reorder: { try await self.synchronizeMenuBarOrder(self.menuBarItems(in: layout)) })
     concealed = native.isConcealed

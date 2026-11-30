@@ -732,7 +732,8 @@ final class NativeMenuBarController: NSObject {
     return Self.isClipped(item, boundary: frame, displayFrame: displayFrame, occlusionFrame: cutout)
   }
 
-  func conceal(allowedKeys: Set<String>) async throws {
+  @discardableResult func conceal(allowedKeys: Set<String>,
+    readSourceStatusWindows: () async -> [StatusWindowState]? = { nil }) async throws -> [StatusWindowState]? {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
     reveal(keepBoundaryVisible: true)
@@ -742,6 +743,8 @@ final class NativeMenuBarController: NSObject {
       try await pause(0.25, token: token)
       try await waitForIdleInput(token: token, checkingKeys: false)
       let snapshot = try await freshInventory(token: token)
+      // Accepting inventory can change the active menu-bar row and invalidate the operation.
+      try checkOperation(token)
       let before = try checkedEnvironment()
       let items = snapshot.items.filter {
         $0.observation.processIdentifier != ProcessInfo.processInfo.processIdentifier
@@ -804,11 +807,61 @@ final class NativeMenuBarController: NSObject {
         nativeLog.error("conceal geometry did not settle: boundary=\(String(describing: afterConcealment?.boundary), privacy: .public) launcher=\(String(describing: afterConcealment?.launcher), privacy: .public)")
         throw NativeMenuActionError.inventoryUnavailable
       }
-      try requirePermission()
+      // The fresh AX inventory was taken with the separator compact. Establish
+      // an independent baseline after expansion without waiting for another AX scan.
+      let current = await readSourceStatusWindows()
+      try checkOperation(token)
+      return Self.verifiedConcealmentBaseline(before: snapshot.statusWindows, after: current,
+        items: items, concealedSources: concealedSourcePIDs)
     } catch {
       if token == generation || !isConcealed { reveal() }
       throw error
     }
+  }
+
+  static func verifiedConcealmentBaseline(before: [StatusWindowState]?, after: [StatusWindowState]?,
+    items: [ClassifiedSourceItem], concealedSources: [String: Int32]) -> [StatusWindowState]? {
+    guard let before, let after, !before.isEmpty, before.count == after.count else { return nil }
+    let previousByID = Dictionary(before.map { ($0.windowIdentifier, $0) },
+      uniquingKeysWith: { first, _ in first })
+    guard previousByID.count == before.count,
+      Set(after.map(\.windowIdentifier)).count == after.count else { return nil }
+
+    let concealedOwners = Set(concealedSources.values)
+    var boundWindows: [UInt32: Bool] = [:]
+    var boundHiddenKeys = Set<String>()
+    var mixedPlacementOwners = Set<Int32>()
+    for item in items where concealedOwners.contains(item.observation.processIdentifier) {
+      let observation = item.observation
+      let pid = observation.processIdentifier
+      guard let id = observation.statusWindowIdentifier, previousByID[id]?.processIdentifier == pid
+      else { return nil }
+      if let key = item.identity.persistentKey, concealedSources[key] == pid {
+        guard boundHiddenKeys.insert(key).inserted,
+          boundWindows.updateValue(true, forKey: id) == nil else { return nil }
+      } else {
+        guard boundWindows.updateValue(false, forKey: id) == nil else { return nil }
+        mixedPlacementOwners.insert(pid)
+      }
+    }
+    guard boundHiddenKeys.count == concealedSources.count else { return nil }
+
+    guard after.allSatisfy({ window in
+      guard window.processIdentifier > 0, window.windowIdentifier > 0, window.frame.isUsable,
+        let previous = previousByID[window.windowIdentifier],
+        previous.processIdentifier == window.processIdentifier else { return false }
+      if let hidden = boundWindows[window.windowIdentifier] {
+        return hidden ? !window.isOnscreen : window.isOnscreen == previous.isOnscreen
+      }
+      // AX binds only the active row. An extra native window from an owner
+      // with both placements cannot be assigned to either source safely.
+      if concealedOwners.contains(window.processIdentifier) {
+        return !window.isOnscreen
+          && (!mixedPlacementOwners.contains(window.processIdentifier) || !previous.isOnscreen)
+      }
+      return window.isOnscreen == previous.isOnscreen
+    }) else { return nil }
+    return after
   }
 
   struct StatusWindowBinding: Equatable {
