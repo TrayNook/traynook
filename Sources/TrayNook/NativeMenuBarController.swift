@@ -1436,13 +1436,19 @@ final class NativeMenuBarController: NSObject {
         outcome = error is CancellationError ? .cancelled
           : (Self.shouldRetrySelectedReturn(after: error) ? .deferred : .failed)
         reason = Self.diagnosticReason(error)
+        lastSelectedReturnRefusal = Self.selectedReturnRefusal(at: stage, outcome: outcome, reason: reason)
         if reason == .inventoryUnavailable {
-          lastSelectedReturnRefusal = stage
           nativeLog.notice("selected return inventory refused: \(stage.rawValue, privacy: .public)")
         }
         throw error
       }
     }
+  }
+
+  static func selectedReturnRefusal(at stage: DiagnosticHistory.SelectedReturnRefusal,
+    outcome: DiagnosticHistory.Outcome, reason: DiagnosticHistory.Reason?)
+    -> DiagnosticHistory.SelectedReturnRefusal? {
+    outcome == .failed || (outcome == .deferred && reason == .inventoryUnavailable) ? stage : nil
   }
 
   static func diagnosticReason(_ error: Error) -> DiagnosticHistory.Reason {
@@ -2733,7 +2739,7 @@ final class NativeMenuBarController: NSObject {
 /// Short-lived public event taps route only our tagged move events. Unrelated
 /// physical events pass unchanged and are never recorded or suppressed.
 @MainActor
-private final class TargetedMenuBarEventRelay {
+final class TargetedMenuBarEventRelay {
   let event: CGEvent
   let pid: Int32
   let tag = Int64.random(in: 1...Int64.max)
@@ -2817,17 +2823,29 @@ private final class TargetedMenuBarEventRelay {
     marker.type = .null
     marker.setIntegerValueField(.eventSourceUserData, value: tag)
     marker.postToPid(pid)
-    for _ in 0..<25 {
-      if delivered { return }
-      guard !cancelled else { throw CancellationError() }
+    guard try await Self.waitForDelivery(delivered: { self.delivered },
+      cancelled: { self.cancelled }, postingRejected: { self.postingRejected }) else { throw failure }
+  }
+
+  static func waitForDelivery(delivered: () -> Bool, cancelled: () -> Bool,
+    postingRejected: () -> Bool, sleep: () async throws -> Void = { try await Task.sleep(for: .milliseconds(10)) })
+    async throws -> Bool {
+    func checkDelivery() throws -> Bool {
+      if delivered() { return true }
+      guard !cancelled() else { throw CancellationError() }
       try Task.checkCancellation()
-      if postingRejected { throw NativeMenuActionError.inputInterrupted }
-      do { try await Task.sleep(for: .milliseconds(10)) }
+      if postingRejected() { throw NativeMenuActionError.inputInterrupted }
+      return false
+    }
+    for _ in 0..<25 {
+      if try checkDelivery() { return true }
+      do { try await sleep() }
       catch {
-        if delivered { return }
+        if delivered() { return true }
         throw error
       }
     }
-    throw failure
+    // The last sleep can also receive a relay callback before it resumes.
+    return try checkDelivery()
   }
 }

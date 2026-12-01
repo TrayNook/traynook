@@ -161,9 +161,11 @@ struct DiagnosticHistoryTests {
     let history = DiagnosticHistory(url: url, now: { now })
     history.record(.selectedReturn, outcome: .deferred, reason: .inventoryUnavailable,
       selectedReturnRefusal: .nativeStateChanged)
+    history.record(.selectedReturn, outcome: .failed, reason: .unknown,
+      selectedReturnRefusal: .returnPosition)
     _ = try await history.read()
     let records = try await DiagnosticHistory(url: url, now: { now }).read()
-    #expect(records.map(\.selectedReturnRefusal) == [nil, .nativeStateChanged])
+    #expect(records.map(\.selectedReturnRefusal) == [nil, .nativeStateChanged, .returnPosition])
 
     let data = try Data(contentsOf: url)
     #expect(data.starts(with: original))
