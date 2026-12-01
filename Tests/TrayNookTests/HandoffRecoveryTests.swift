@@ -72,6 +72,20 @@ struct HandoffRecoveryTests {
     }
   }
 
+  @Test("Selected return diagnostics keep the stage of a terminal refusal")
+  func terminalReturnRefusalKeepsStage() {
+    for stage: DiagnosticHistory.SelectedReturnRefusal in [.targetedMove, .returnPosition] {
+      #expect(NativeMenuBarController.selectedReturnRefusal(at: stage,
+        outcome: .failed, reason: .unknown) == stage)
+    }
+    #expect(NativeMenuBarController.selectedReturnRefusal(at: .controlGeometry,
+      outcome: .deferred, reason: .inventoryUnavailable) == .controlGeometry)
+    #expect(NativeMenuBarController.selectedReturnRefusal(at: .targetedMove,
+      outcome: .deferred, reason: .inputInterrupted) == nil)
+    #expect(NativeMenuBarController.selectedReturnRefusal(at: .targetedMove,
+      outcome: .cancelled, reason: nil) == nil)
+  }
+
   @Test("A completed return performs no further native work")
   func completedReturnDoesNotReplay() async throws {
     var attempts = 0
