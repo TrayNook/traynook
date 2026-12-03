@@ -26,6 +26,9 @@ final class DiagnosticHistory: @unchecked Sendable {
     case operationState, windowBindings, controlGeometry, sourceWindowState, selectedAccessibility
     case nativeStateChanged, returnAnchor, targetedMove, returnPosition
   }
+  enum ActivationRefusal: String, Codable, Sendable {
+    case previousReturn, readiness, preparation, delivery, response, selectedReturn
+  }
   enum SavedLayoutRefusal: String, Codable, Sendable {
     case initialNativeInventory, fallbackNativeInventory, compactControlGeometry
     case controlPlacement, repositionedNativeInventory
@@ -72,6 +75,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let selectedReturnRefusal: SelectedReturnRefusal?
     let savedLayoutRefusal: SavedLayoutRefusal?
     let controlGeometryRefusal: ControlGeometryRefusal?
+    let activationRefusal: ActivationRefusal?
   }
 
   static let shared: DiagnosticHistory = {
@@ -122,14 +126,15 @@ final class DiagnosticHistory: @unchecked Sendable {
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
     scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil,
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
-    controlGeometryRefusal: ControlGeometryRefusal? = nil) {
+    controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil) {
     guard url != nil else { return }
     let event = Event(timestamp: now(), category: category, outcome: outcome, reason: reason, operation: operation,
       bundleIdentifier: Self.bundleIdentifier(bundleIdentifier), operationID: operationID,
       metrics: metrics.map(Self.sanitized), scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
       }, inventoryFailure: inventoryFailure, selectedReturnRefusal: selectedReturnRefusal,
-      savedLayoutRefusal: savedLayoutRefusal, controlGeometryRefusal: controlGeometryRefusal)
+      savedLayoutRefusal: savedLayoutRefusal, controlGeometryRefusal: controlGeometryRefusal,
+      activationRefusal: activationRefusal)
     queue.async { self.append(event) }
   }
 
