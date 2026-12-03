@@ -484,32 +484,35 @@ final class AppModel: ObservableObject {
     return current.allSatisfy { $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable }
   }
 
-  private static func canRetainConcealmentAfterLateSource(_ snapshot: InventorySnapshot,
-    lastVerified: [StatusWindowState]?, unsafeScans: Int) -> Bool {
-    guard unsafeScans == 0, let lastVerified, !lastVerified.isEmpty,
-      let current = snapshot.statusWindows, !snapshot.metrics.budgetExceeded,
+  private func canRetainConcealmentDuringAXTimeout(_ snapshot: InventorySnapshot) -> Bool {
+    guard unsafeScans == 0, let lastVerified = lastCompleteStatusWindows, !lastVerified.isEmpty,
+      let current = snapshot.statusWindows, !current.isEmpty, !snapshot.metrics.budgetExceeded,
       snapshot.metrics.incompleteApplicationCount == 1, snapshot.metrics.cannotCompleteApplicationCount == 1,
       let failure = snapshot.metrics.firstFailures.first, failure.errorCode == AXError.cannotComplete.rawValue,
-      !lastVerified.contains(where: { $0.processIdentifier == failure.processIdentifier }),
+      Set(lastVerified.map(\.windowIdentifier)).count == lastVerified.count,
       Set(current.map(\.windowIdentifier)).count == current.count else { return false }
-    let previousByID = Dictionary(grouping: lastVerified, by: \.windowIdentifier)
-    let lateWindows = current.filter { previousByID[$0.windowIdentifier] == nil }
-    // The new owner may stay visible until AX can identify it. Even a partial
-    // scan must prove that all previous windows retained ownership and visibility.
-    guard !lateWindows.isEmpty,
-      lateWindows.allSatisfy({ $0.isOnscreen && $0.processIdentifier == failure.processIdentifier }),
-      current.count == lastVerified.count + lateWindows.count else { return false }
+    let timedOutWindows = lastVerified.filter { $0.processIdentifier == failure.processIdentifier }
+    let savedPlacements = layout.items.filter { Self.bundle(ofKey: $0.id) == failure.bundleIdentifier }
+    let allowsVisibleChanges = timedOutWindows.isEmpty
+      || (timedOutWindows.allSatisfy(\.isOnscreen) && !savedPlacements.isEmpty
+        && savedPlacements.allSatisfy { $0.placement == .menuBar })
+    func isAllowedVisibleChange(_ window: StatusWindowState) -> Bool {
+      allowsVisibleChanges && window.isOnscreen && window.processIdentifier == failure.processIdentifier
+    }
+
+    let previousByID = Dictionary(uniqueKeysWithValues: lastVerified.map { ($0.windowIdentifier, $0) })
+    let currentIDs = Set(current.map(\.windowIdentifier))
+    guard lastVerified.allSatisfy({ currentIDs.contains($0.windowIdentifier) || isAllowedVisibleChange($0) })
+    else { return false }
+    // Visible icons can shift the row during an AX timeout. Offscreen windows
+    // must keep their size and ownership and may only move farther left.
     return current.allSatisfy { window in
       guard window.processIdentifier > 0, window.windowIdentifier > 0, window.frame.isUsable else { return false }
-      guard let previous = previousByID[window.windowIdentifier] else { return true }
-      guard previous.count == 1 else { return false }
-      let original = previous[0]
-      // An arriving icon can shift the row. Offscreen windows may only shift
-      // farther left, away from the visible menu bar.
+      guard let original = previousByID[window.windowIdentifier] else { return isAllowedVisibleChange(window) }
       return original.processIdentifier == window.processIdentifier && original.isOnscreen == window.isOnscreen
+        && original.frame.y == window.frame.y && original.frame.height == window.frame.height
+        && (original.frame.width == window.frame.width || isAllowedVisibleChange(window))
         && (original.isOnscreen || window.frame.x <= original.frame.x)
-        && original.frame.y == window.frame.y && original.frame.width == window.frame.width
-        && original.frame.height == window.frame.height
     }
   }
 
@@ -741,14 +744,12 @@ final class AppModel: ObservableObject {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return false
     }
-    // Keep the verified section while AX is unavailable if WindowServer proves
-    // that its sources are unchanged or a late arrival only added visible windows.
+    // Keep the section concealed while WindowServer can verify native visibility.
     if permissionGranted, !complete, concealed, !busy,
       Date().timeIntervalSince(snapshot.capturedAt) <= 3,
       (Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows,
         current: snapshot.statusWindows, unsafeScans: unsafeScans)
-        || Self.canRetainConcealmentAfterLateSource(snapshot, lastVerified: lastCompleteStatusWindows,
-          unsafeScans: unsafeScans)) {
+        || canRetainConcealmentDuringAXTimeout(snapshot)) {
       incompleteScans = 0
       if wasComplete { modelLog.notice("incomplete scan with verified native visibility; keeping items concealed") }
       return false
