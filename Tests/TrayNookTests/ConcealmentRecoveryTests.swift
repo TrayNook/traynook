@@ -776,6 +776,50 @@ struct ConcealmentRecoveryTests {
     #expect(model.items == observed)
   }
 
+  @Test("A timed-out Menu Bar source can change while the hidden section stays verified",
+    arguments: ["resize", "replace", "hiddenBecomesVisible", "hiddenMovesRight",
+      "unverifiedOffscreenWindow", "hiddenSiblingResize", "hiddenSiblingReplace"])
+  func existingUnresponsiveMenuBarSource(_ change: String) {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let hidden = fixture.windows[0]
+    let visible = fixture.windows[1]
+    model.accept(fixture.snapshot())
+    model.concealed = true
+    if change == "hiddenSiblingResize" || change == "hiddenSiblingReplace" {
+      model.layout.items.append(SavedItem(id: "example.bar#w1", placement: .dropdown))
+    }
+    let saved = model.layout
+    let observed = model.items
+    let mustRetain = change == "resize" || change == "replace"
+    let keepsVisibleWindow = change == "resize" || change == "hiddenSiblingResize"
+    let currentHidden = StatusWindowState(processIdentifier: hidden.processIdentifier,
+      windowIdentifier: hidden.windowIdentifier,
+      frame: ItemFrame(x: change == "hiddenMovesRight" ? -90 : hidden.frame.x,
+        y: hidden.frame.y, width: hidden.frame.width, height: hidden.frame.height),
+      isOnscreen: change == "hiddenBecomesVisible")
+    let currentVisible = StatusWindowState(processIdentifier: visible.processIdentifier,
+      windowIdentifier: keepsVisibleWindow ? visible.windowIdentifier : 102,
+      frame: ItemFrame(x: 1190, y: 6, width: 34, height: 24),
+      isOnscreen: change != "unverifiedOffscreenWindow")
+    let metrics = ScanMetrics(durationMilliseconds: 205, inspectedApplicationCount: 2,
+      sourceItemCount: observed.count, incompleteApplicationCount: 1, cannotCompleteApplicationCount: 1,
+      firstFailures: [AccessibilityScanFailure(processIdentifier: visible.processIdentifier,
+        bundleIdentifier: "example.bar", operation: .message, errorCode: AXError.cannotComplete.rawValue,
+        elapsedMilliseconds: 205, budgetExceeded: false)])
+    let incomplete = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
+      items: [], statusWindows: [currentHidden, currentVisible], warnings: [], metrics: metrics)
+
+    for _ in 0..<5 { #expect(!model.acceptScanStatus(incomplete)) }
+
+    #expect(model.concealed == mustRetain)
+    #expect(!model.canEdit)
+    #expect((model.reapplyNotBefore == nil) == mustRetain)
+    #expect(model.layout == saved)
+    #expect(model.items == observed)
+  }
+
   @Test("The startup baseline tracks the expanded separator and rejects unverified visibility changes")
   func startupBaselineRequiresVerifiedWindowBindings() {
     let hidden = StatusWindowState(processIdentifier: 100, windowIdentifier: 101,
