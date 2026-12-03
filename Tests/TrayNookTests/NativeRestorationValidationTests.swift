@@ -72,7 +72,7 @@ struct NativeRestorationValidationTests {
     var returnPosts = 0
     var pending = true
 
-    try await AppModel.deliverActivationOnce(activate: { activationCount += 1 },
+    try await AppModel.deliverActivationOnce(activate: { _ in activationCount += 1 },
       cleanupUndelivered: { Issue.record("Successful activation should not schedule cleanup.") })
     try await NativeMenuBarController.retrySelectedReturn(isPending: { pending }, restore: {
       attempts += 1

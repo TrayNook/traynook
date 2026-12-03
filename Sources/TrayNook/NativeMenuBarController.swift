@@ -1251,7 +1251,8 @@ final class NativeMenuBarController: NSObject {
 
   /// Deliver one action to the prepared, visible source. Never reveal the
   /// section and never retry an AX action with uncertain delivery.
-  func activatePrepared(_ prepared: ClassifiedSourceItem, secondary: Bool) async throws {
+  func activatePrepared(_ prepared: ClassifiedSourceItem, secondary: Bool,
+    deliveryStarted: @MainActor () -> Void = {}) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     let original = prepared.observation
     if let pendingActivation {
@@ -1286,7 +1287,7 @@ final class NativeMenuBarController: NSObject {
       // Preparation already checked the full inventory. Rebind this exact AX
       // source, frame and action immediately before delivery instead of scanning
       // every other application twice again.
-      try performAccessibilityAction(original, secondary: secondary, token: token)
+      try performAccessibilityAction(original, secondary: secondary, token: token, deliveryStarted: deliveryStarted)
       return
     }
     let stable = try await stableTarget(prepared, token: token, allowingConcealed: true)
@@ -1299,7 +1300,8 @@ final class NativeMenuBarController: NSObject {
     let point = CGPoint(x: frame.midX, y: frame.midY)
     try await post([(.mouseMoved, point, false),
       (secondary ? .rightMouseDown : .leftMouseDown, point, false),
-      (secondary ? .rightMouseUp : .leftMouseUp, point, false)], secondary: secondary, token: token)
+      (secondary ? .rightMouseUp : .leftMouseUp, point, false)], secondary: secondary, token: token,
+      interruption: .inputInterrupted, deliveryStarted: deliveryStarted)
   }
 
   func restoreActivation() async throws {
@@ -2048,7 +2050,7 @@ final class NativeMenuBarController: NSObject {
           (secondary ? .rightMouseUp : .leftMouseUp, source, false)]
       }
       if let events {
-        try await post(events, secondary: secondary, token: token)
+        try await post(events, secondary: secondary, token: token, interruption: .placementInterrupted)
         nativeLog.notice("posted \(events.count) events for \(original.identity.persistentKey ?? "?", privacy: .public)")
       }
       if let toHidden = movingToHidden {
@@ -2211,7 +2213,8 @@ final class NativeMenuBarController: NSObject {
     return target
   }
 
-  private func performAccessibilityAction(_ item: RawSourceItemObservation, secondary: Bool, token: Int) throws {
+  private func performAccessibilityAction(_ item: RawSourceItemObservation, secondary: Bool, token: Int,
+    deliveryStarted: @MainActor () -> Void = {}) throws {
     // Built only when thrown: constructing a failure logs it.
     var failure: MenuBarFailure { MenuBarFailure(L("The clipped item's native Accessibility action is unavailable. Free menu-bar space and try again.")) }
     let (target, frame) = try accessibilityTarget(item, token: token)
@@ -2226,6 +2229,7 @@ final class NativeMenuBarController: NSObject {
     }
     try checkOperation(token)
     try requireIdleInput(checkingPointer: false)
+    deliveryStarted()
     let result = AXUIElementPerformAction(target, action as CFString)
     if result == .cannotComplete { throw NativeMenuActionError.responseTimedOut }
     guard result == .success else { throw failure }
@@ -2253,7 +2257,8 @@ final class NativeMenuBarController: NSObject {
     return snapshot
   }
 
-  private func post(_ specifications: [(CGEventType, CGPoint, Bool)], secondary: Bool, token: Int) async throws {
+  private func post(_ specifications: [(CGEventType, CGPoint, Bool)], secondary: Bool, token: Int,
+    interruption: NativeMenuActionError, deliveryStarted: @MainActor () -> Void = {}) async throws {
     guard let eventSource = CGEventSource(stateID: .privateState),
       let originalPointer = CGEvent(source: nil)?.location
     else { throw MenuBarFailure(L("macOS could not create a pointer event.")) }
@@ -2286,8 +2291,11 @@ final class NativeMenuBarController: NSObject {
       try checkOperation(token)
       guard Self.physicalInputIsIdle(recentMovement: false),
         let current = CGEvent(source: nil)?.location, Self.near(current, lastPoint)
-      else { throw NativeMenuActionError.placementInterrupted }
-      if event.type == .leftMouseDown || event.type == .rightMouseDown { pendingRelease = release }
+      else { throw interruption }
+      if event.type == .leftMouseDown || event.type == .rightMouseDown {
+        pendingRelease = release
+        deliveryStarted()
+      }
       event.post(tap: .cgSessionEventTap)
       if event.type == .leftMouseUp || event.type == .rightMouseUp { pendingRelease = nil }
       lastPoint = event.location

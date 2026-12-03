@@ -1483,13 +1483,15 @@ final class AppModel: ObservableObject {
     return warnings
   }
 
-  static func deliverActivationOnce(activate: () async throws -> Void,
+  static func deliverActivationOnce(
+    activate: @MainActor (_ deliveryStarted: @MainActor () -> Void) async throws -> Void,
     cleanupUndelivered: () -> Void) async throws {
     try Task.checkCancellation()
-    do { try await activate() }
+    var deliveryStarted = false
+    do { try await activate { deliveryStarted = true } }
     catch {
-      // These errors are emitted only by checks before the first AX/pointer delivery.
-      if !Task.isCancelled, let failure = error as? NativeMenuActionError,
+      // Inventory can become stale after a pointer button event was posted.
+      if !deliveryStarted, !Task.isCancelled, let failure = error as? NativeMenuActionError,
         [.inputNotIdle, .inventoryUnavailable].contains(failure) {
         cleanupUndelivered()
       }
@@ -1502,11 +1504,15 @@ final class AppModel: ObservableObject {
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
     // A previous panel's lifetime must never restore this new interaction.
     cancelPanelWatch()
+    var refusal = DiagnosticHistory.ActivationRefusal.previousReturn
     runOperation(restoreSettingsFocus: false, revealOnFailure: false, showSettingsOnFailure: true,
-      diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? []) {
+      diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
+      activationRefusal: { refusal }) {
       self.message = nil
       if self.native.hasPendingActivation { try await self.returnPromotedItem() }
+      refusal = .readiness
       try await self.native.waitForActivationReadiness(item, secondary: secondary)
+      refusal = .preparation
       let prepared: ClassifiedSourceItem
       do { prepared = try await self.native.prepareActivation(item) }
       catch {
@@ -1520,9 +1526,10 @@ final class AppModel: ObservableObject {
       defer { if !backgroundObservation { interaction?.cancel() } }
       var responseTimedOut = false
       var cleanupScheduled = false
+      refusal = .delivery
       do {
-        try await Self.deliverActivationOnce(activate: {
-          try await self.native.activatePrepared(prepared, secondary: secondary)
+        try await Self.deliverActivationOnce(activate: { deliveryStarted in
+          try await self.native.activatePrepared(prepared, secondary: secondary, deliveryStarted: deliveryStarted)
         }, cleanupUndelivered: {
           cleanupScheduled = self.watchPanel(of: 0, opened: [], dismissed: true)
         })
@@ -1535,6 +1542,7 @@ final class AppModel: ObservableObject {
         }
         throw error
       }
+      refusal = .response
       let dismissed = await interaction?.waitForDismissal(retainingObservationOnTimeout: true) == true
       try Task.checkCancellation()
       if responseTimedOut && !dismissed && interaction?.observedInterface != true {
@@ -1543,6 +1551,7 @@ final class AppModel: ObservableObject {
         throw NativeMenuActionError.responseTimedOut
       }
       if dismissed {
+        refusal = .selectedReturn
         try await self.returnPromotedItem()
       } else {
         self.message = L("This app stays visible while its panel is in use. Open TrayNook again to return it to the hidden section.")
@@ -1634,6 +1643,7 @@ final class AppModel: ObservableObject {
     showSettingsOnFailure: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
     savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
+    activationRefusal: (@MainActor () -> DiagnosticHistory.ActivationRefusal)? = nil,
     cleanup: (@MainActor () -> Void)? = nil,
     completion: (@MainActor () -> Void)? = nil,
     _ operation: @escaping @MainActor () async throws -> Void) {
@@ -1709,9 +1719,12 @@ final class AppModel: ObservableObject {
       }
       if let diagnosticCategory {
         let failure = diagnosticReason == .inventoryUnavailable ? savedLayoutFailure?() : nil
+        let refusal = diagnosticOutcome == .failed || diagnosticReason == .inventoryUnavailable
+          ? activationRefusal?() : nil
         diagnosticHistory.record(diagnosticCategory, outcome: diagnosticOutcome, reason: diagnosticReason,
           operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID,
-          savedLayoutRefusal: failure?.stage, controlGeometryRefusal: failure?.controlGeometry)
+          savedLayoutRefusal: failure?.stage, controlGeometryRefusal: failure?.controlGeometry,
+          activationRefusal: refusal)
       }
       cleanup?()
       launchRestoreRunning = false

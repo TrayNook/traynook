@@ -107,7 +107,7 @@ struct HandoffRecoveryTests {
     var returnAttempts = 0
     var delays: [Duration] = []
     await #expect(throws: failure) {
-      try await AppModel.deliverActivationOnce(activate: {
+      try await AppModel.deliverActivationOnce(activate: { _ in
         #expect(promoted)
         activationAttempts += 1
         throw failure
@@ -128,13 +128,28 @@ struct HandoffRecoveryTests {
     #expect(!promoted)
   }
 
+  @Test("Inventory invalidation after delivery starts cannot be treated as undelivered")
+  func lateInventoryFailureIsNotUndelivered() async {
+    var activationAttempts = 0
+    var cleanupAttempts = 0
+    await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try await AppModel.deliverActivationOnce(activate: { deliveryStarted in
+        activationAttempts += 1
+        deliveryStarted()
+        throw NativeMenuActionError.inventoryUnavailable
+      }, cleanupUndelivered: { cleanupAttempts += 1 })
+    }
+    #expect(activationAttempts == 1)
+    #expect(cleanupAttempts == 0)
+  }
+
   @Test("Uncertain delivery and cancellation never trigger undelivered-action cleanup")
   func uncertainDeliveryIsNotCleanedUp() async {
-    for error: Error in [NativeMenuActionError.responseTimedOut, NativeMenuActionError.placementInterrupted,
-      CancellationError(), AppError.message("unknown delivery")] {
+    for error: Error in [NativeMenuActionError.responseTimedOut, NativeMenuActionError.inputInterrupted,
+      NativeMenuActionError.placementInterrupted, CancellationError(), AppError.message("unknown delivery")] {
       var cleanupAttempts = 0
       await #expect(throws: (any Error).self) {
-        try await AppModel.deliverActivationOnce(activate: { throw error },
+        try await AppModel.deliverActivationOnce(activate: { _ in throw error },
           cleanupUndelivered: { cleanupAttempts += 1 })
       }
       #expect(cleanupAttempts == 0)
@@ -147,7 +162,7 @@ struct HandoffRecoveryTests {
     var cleanupAttempts = 0
     let operation = Task { @MainActor in
       await #expect(throws: CancellationError.self) {
-        try await AppModel.deliverActivationOnce(activate: { activationAttempts += 1 },
+        try await AppModel.deliverActivationOnce(activate: { _ in activationAttempts += 1 },
           cleanupUndelivered: { cleanupAttempts += 1 })
       }
     }

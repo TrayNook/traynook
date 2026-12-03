@@ -65,6 +65,28 @@ struct ConcealmentRecoveryTests {
     #expect(model.diagnosticsReport().diagnosticHistoryEnabled)
   }
 
+  @Test("An activation inventory refusal records the readiness stage in local history")
+  func activationReadinessRefusalHistory() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-activation-history-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("history.jsonl")
+    let history = DiagnosticHistory(url: url)
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    let item = try #require(model.liveItem(Fixture.hidden))
+    // Missing native controls make readiness fail before any input can be posted.
+    model.native.remove()
+    model.activate(item)
+    #expect(model.busy)
+    try await waitUntil { !model.busy }
+    let events = try await history.read().filter { $0.category == .activation }
+    #expect(events.map(\.outcome) == [.started, .deferred])
+    #expect(events.map(\.reason) == [nil, .inventoryUnavailable])
+    let persisted = try await DiagnosticHistory(url: url).read().filter { $0.category == .activation }
+    #expect(persisted.map(\.activationRefusal) == [nil, .readiness])
+  }
+
   @Test("Incomplete scans record one reason and only clean up a revealed section when needed")
   func repeatedIncompleteScansDuringRecovery() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-reveal-history-\(UUID())")
