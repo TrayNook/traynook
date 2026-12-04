@@ -392,7 +392,7 @@ final class AppModel: ObservableObject {
       guard !Task.isCancelled, self.scanGeneration == generation else { return }
       if self.scanning { self.scanning = false }
       guard accepted, self.pendingRefreshShowsProgress == nil else { return }
-      if self.takeLayoutRecovery() {
+      if self.takeLayoutRecovery(inputIsIdle: NativeMenuBarController.physicalInputIsIdle(recentMovement: true)) {
         modelLog.notice("re-applying the saved layout after a temporary reveal")
         self.applySavedLayout(recovering: true)
       } else if !self.attemptedLaunchRestore && self.canEdit {
@@ -1002,8 +1002,8 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func takeLayoutRecovery(now: Date = Date()) -> Bool {
-    guard let notBefore = reapplyNotBefore, now >= notBefore, canEdit, !concealed else { return false }
+  func takeLayoutRecovery(now: Date = Date(), inputIsIdle: @autoclosure () -> Bool) -> Bool {
+    guard let notBefore = reapplyNotBefore, now >= notBefore, canEdit, !concealed, inputIsIdle() else { return false }
     reapplyNotBefore = nil
     return true
   }
@@ -2094,7 +2094,7 @@ final class AppModel: ObservableObject {
         return false
       }
       if error == .inventoryUnavailable {
-        guard !model.scanComplete, !model.takeLayoutRecovery(now: .distantFuture) else {
+        guard !model.scanComplete, !model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
           fputs("TRAYNOOK_LAUNCH_RECOVERY_USED_INCOMPLETE_SCAN\n", stderr)
           return false
         }
@@ -2102,9 +2102,9 @@ final class AppModel: ObservableObject {
           items: [], warnings: [],
           metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0)))
       }
-      guard !model.takeLayoutRecovery(now: retry.addingTimeInterval(-1)),
-        model.takeLayoutRecovery(now: retry),
-        !model.takeLayoutRecovery(now: .distantFuture) else {
+      guard !model.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
+        model.takeLayoutRecovery(now: retry, inputIsIdle: true),
+        !model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
         fputs("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED\n", stderr)
         return false
       }
@@ -2132,8 +2132,8 @@ final class AppModel: ObservableObject {
         }
       }
       guard await finish(overlapping), let retry = overlapping.reapplyNotBefore,
-        !overlapping.takeLayoutRecovery(now: retry.addingTimeInterval(-1)),
-        overlapping.takeLayoutRecovery(now: retry) else {
+        !overlapping.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
+        overlapping.takeLayoutRecovery(now: retry, inputIsIdle: true) else {
         fputs("TRAYNOOK_BOUNDARY_OVERLAP_DROPPED_RECOVERY\n", stderr)
         return false
       }
@@ -2210,12 +2210,12 @@ final class AppModel: ObservableObject {
         guard arranging.reapplyNotBefore == nil else { return false }
       } else {
         guard let retry = arranging.reapplyNotBefore,
-          !arranging.takeLayoutRecovery(now: .distantFuture) else {
+          !arranging.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
           fputs("TRAYNOOK_DISPLAY_CHANGE_LOST_FULL_LAYOUT_RECOVERY\n", stderr)
           return false
         }
         arranging.scanComplete = true
-        guard arranging.takeLayoutRecovery(now: retry) else { return false }
+        guard arranging.takeLayoutRecovery(now: retry, inputIsIdle: true) else { return false }
       }
     }
 
@@ -2346,7 +2346,7 @@ final class AppModel: ObservableObject {
     }
     guard !recovering.acceptScanStatus(incomplete), !recovering.concealed,
       let retry = recovering.reapplyNotBefore,
-      !recovering.takeLayoutRecovery(now: .distantFuture) else {
+      !recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
       fputs("TRAYNOOK_INVENTORY_RECOVERY_NOT_SCHEDULED\n", stderr)
       return false
     }
@@ -2354,9 +2354,9 @@ final class AppModel: ObservableObject {
     let complete = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
       items: [], warnings: [], metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
     guard recovering.acceptScanStatus(complete),
-      !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1)),
-      recovering.takeLayoutRecovery(now: retry),
-      !recovering.takeLayoutRecovery(now: .distantFuture) else { return false }
+      !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
+      recovering.takeLayoutRecovery(now: retry, inputIsIdle: true),
+      !recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else { return false }
     recovering.environmentChanged("smoke check")
     recovering.reveal()
     guard recovering.reapplyNotBefore == nil else { return false }
@@ -2399,7 +2399,7 @@ final class AppModel: ObservableObject {
         items: IdentityAssessor().classify([hiddenSource, returnedSource]), warnings: [],
         metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 2)))
       guard recovering.layout.items.first(where: { $0.id == "example.bar" })?.placement == .menuBar,
-        recovering.takeLayoutRecovery(now: .distantFuture) else {
+        recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
         fputs("TRAYNOOK_NEW_ITEM_DROPPED_RECOVERY\n", stderr)
         return false
       }
@@ -2410,8 +2410,8 @@ final class AppModel: ObservableObject {
     for error in [NativeMenuActionError.inputNotIdle, .inputInterrupted, .inventoryUnavailable] {
       recovering.retryLayoutRecovery(after: error, recovering: true)
       guard let retry = recovering.reapplyNotBefore,
-        !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1)),
-        recovering.takeLayoutRecovery(now: retry) else { return false }
+        !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
+        recovering.takeLayoutRecovery(now: retry, inputIsIdle: true) else { return false }
       recovering.retryLayoutRecovery(after: error, recovering: false)
       guard recovering.reapplyNotBefore == nil else { return false }
     }
