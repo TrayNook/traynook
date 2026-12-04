@@ -123,6 +123,28 @@ struct ConcealmentRecoveryTests {
     #expect(events.first?.inventoryFailure?.rawValue == "scanIncomplete")
   }
 
+  @Test("Automatic layout recovery waits for idle input and a fresh complete inventory")
+  func layoutRecoveryWaitsForIdleInput() async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let incomplete = fixture.snapshot(complete: false, windows: nil)
+    for _ in 0..<4 { #expect(!model.acceptScanStatus(incomplete)) }
+    let retry = try #require(model.reapplyNotBefore)
+
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    for _ in 0..<3 {
+      #expect(await model.acceptLatest(fixture.snapshot()))
+      #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: false))
+      #expect(model.reapplyNotBefore == retry)
+      #expect(!model.busy)
+    }
+
+    #expect(await model.acceptLatest(fixture.snapshot()))
+    #expect(model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+  }
+
   @Test("An operation's own failed scan records the actual reveal without scheduling recovery",
     arguments: [false, true])
   func operationScanRevealHistory(permissionDenied: Bool) async throws {

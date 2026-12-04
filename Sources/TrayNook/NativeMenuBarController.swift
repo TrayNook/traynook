@@ -2364,7 +2364,7 @@ final class NativeMenuBarController: NSObject {
     try requireIdleInput(checkingKeys: checkingKeys, checkingPointer: checkingPointer)
   }
 
-  private static func physicalInputIsIdle(recentMovement: Bool, checkingKeys: Bool = true) -> Bool {
+  static func physicalInputIsIdle(recentMovement: Bool, checkingKeys: Bool = true) -> Bool {
     for button in [CGMouseButton.left, .right, .center] {
       if CGEventSource.buttonState(.hidSystemState, button: button) { return false }
     }
