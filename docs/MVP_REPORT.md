@@ -2,8 +2,8 @@
 
 Updated 2026-10-28. Last natively verified development build: **1.0.0 (18)**.
 Build 19 (hidden pointer, captured proxies, sibling identity, calmer recovery;
-see [ADR 0009](adr/0009-hidden-pointer-sibling-keys-and-session-image-cache.md)
-and [HANDOFF.md](HANDOFF.md)) passes the unit suite, smoke test, and harness
+see [ADR 0009](adr/0009-hidden-pointer-sibling-keys-and-session-image-cache.md))
+passes the unit suite, smoke test, and harness
 compilation but has **not** run the native checks below. Everything after this
 paragraph describes build 18 unless marked otherwise.
 Locally tested, ad-hoc signed development preview; not a public release.

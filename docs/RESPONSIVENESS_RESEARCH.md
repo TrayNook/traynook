@@ -48,7 +48,7 @@ The present 100 ms scroll regression is a hang guard, not a smooth-scrolling tar
 
 The AX inventory already runs in `Task.detached(priority: .utility)` at [AppModel.swift:281](../Sources/TrayNook/AppModel.swift#L281). On return, `accept` still synchronously checks login status and Screen Recording, inspects native geometry, refreshes proxy images, and publishes presentation state at [AppModel.swift:303](../Sources/TrayNook/AppModel.swift#L303).
 
-The existing build 29 live sample contains 79 samples under `SMAppService.status` and 25 under `native.inspect`, as sibling branches below the same 107-sample refresh subtree. These are sampled stacks, not per-call durations; nested sample counts must not be summed or converted into an exact speedup. The profile also still contains application icon lookup/loading in view rendering. Evidence artifacts: `/private/tmp/traynook-scroll-after.sample.txt` and the build 29 measurements in [HANDOFF.md](HANDOFF.md).
+The existing build 29 live sample contains 79 samples under `SMAppService.status` and 25 under `native.inspect`, as sibling branches below the same 107-sample refresh subtree. These are sampled stacks, not per-call durations; nested sample counts must not be summed or converted into an exact speedup. The profile also still contains application icon lookup/loading in view rendering. Evidence artifacts are machine-local: `/private/tmp/traynook-scroll-after.sample.txt` and the build 29 handoff measurements.
 
 | Priority | Change and evidence | Estimated implementation plus focused checks | Required verification |
 | --- | --- | --- | --- |

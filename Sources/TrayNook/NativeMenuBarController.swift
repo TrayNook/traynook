@@ -226,7 +226,7 @@ final class NativeMenuBarController: NSObject {
     guard !cursorHidden else { return }
     // Unverified on device: WindowServer may ignore this for a process that
     // is not frontmost even though the call reports success. The dropdown
-    // regression's cursor witness is the check; see docs/HANDOFF.md.
+    // regression's cursor witness is the check; see Tests/Manual/DropdownUIRegression.swift.
     cursorHidden = CGDisplayHideCursor(CGMainDisplayID()) == .success
   }
 
