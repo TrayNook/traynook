@@ -142,6 +142,11 @@ contents, or complete application inventory. Copy Diagnostics still copies only
 the current state report. Smoke tests, `--diagnose`, unit tests, and disposable
 native harnesses do not write the user's diagnostic history.
 
+Investigation receipts and operational notes stay local. `docs/evidence/`,
+`docs/HANDOFF.md`, and `docs/LOG_REPAIR_PLAN.md` are ignored by Git; keep raw
+captures outside the repository. Commit reusable fixes, regressions, and current
+development instructions rather than machine-specific verification history.
+
 To uninstall, disable Launch at Login, quit TrayNook, and delete the app.
 To erase saved preferences too, remove only the app-specific Application Support
 folder after quitting. Accessibility and Screen Recording approvals are managed

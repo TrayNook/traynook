@@ -4,3 +4,11 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 dist/
+
+# Machine-local investigation records.
+/docs/evidence/
+/docs/HANDOFF.md
+/docs/LOG_REPAIR_PLAN.md
+
+# Discarded generated artwork.
+/output/icon-mockups/
