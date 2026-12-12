@@ -23,8 +23,8 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
   <title>{copy.meta.title}</title>
   <meta name="description" content={copy.meta.description} />
   <link rel="canonical" href={canonicalURL} />
-  <meta name="theme-color" data-theme-color="light" content="#fcfaf7" media="(prefers-color-scheme: light)" />
-  <meta name="theme-color" data-theme-color="dark" content="#232221" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" data-theme-color="light" content="#fffcf7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" data-theme-color="dark" content="#1c1e1d" media="(prefers-color-scheme: dark)" />
   <meta name="color-scheme" content="light dark" />
   <link rel="stylesheet" href={styles} />
   <link rel="stylesheet" id="dark-theme" href={darkStyles} media="(prefers-color-scheme: dark)" />
@@ -59,6 +59,9 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
 <body>
   <a class="skip-link" href="#main">{copy.nav.skip}</a>
   <header class="site-header shell">
+    <a class="brand" href={`${base}${locale}/`}>
+      <img src={`${assets}app-icon-128.png`} width="44" height="44" alt="" />TrayNook
+    </a>
     <nav class="page-links" aria-label={copy.nav.sections}>
       <a href="#install">{copy.install.title}</a>
       <a href="#how-it-works">{copy.groups.label}</a>
@@ -76,6 +79,9 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
         <a href={`${base}ru/`} lang="ru" hreflang="ru" data-language="ru" aria-label="Русский" aria-current={locale === 'ru' ? 'page' : undefined}>RU</a>
       </div>
       <div class="theme-switch" id="theme-switch" hidden>
+        <img class="icon" data-appearance="auto" src={`${assets}device-desktop.svg`} width="19" height="19" alt="" />
+        <img class="icon" data-appearance="light" src={`${assets}sun.svg`} width="19" height="19" alt="" />
+        <img class="icon" data-appearance="dark" src={`${assets}moon.svg`} width="19" height="19" alt="" />
         <label class="visually-hidden" for="theme-select">{copy.nav.appearance}</label>
         <select id="theme-select" title={copy.nav.appearance}>
           <option value="auto">{copy.nav.themeAuto}</option>
@@ -87,11 +93,17 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
   </header>
 
   <main id="main" tabindex="-1">
-    <div class="overview">
+    <div class="overview shell">
       <div class="product">
-        <h1><img src={`${assets}app-icon-128.png`} srcset={`${assets}app-icon-256.png 2x`} width="88" height="88" alt="" />TrayNook</h1>
+        <p class="platform">{copy.hero.platform}</p>
+        <h1>{copy.hero.title} <span>{copy.hero.accent}</span></h1>
         <p class="intro">{copy.hero.description}</p>
-        <a class="source-button" href="https://github.com/TrayNook/traynook#build-from-source">{copy.install.source}<img src={`${assets}arrow-up-right.svg`} width="16" height="16" alt="" /></a>
+        <div class="hero-actions">
+          <a class="install-button" href="#install"><img src={`${assets}terminal-2.svg`} width="19" height="19" alt="" />{copy.install.action}</a>
+          <button type="button" class="try-button" data-try-demo hidden aria-controls="desktop-demo">
+            <img class="icon" src={`${assets}click.svg`} width="19" height="19" alt="" />{copy.hero.try}
+          </button>
+        </div>
       </div>
       <ProductExample copy={copy} />
     </div>
@@ -99,18 +111,38 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
     <div class="guides shell">
       <section id="install" aria-labelledby="install-title">
         <h2 id="install-title">{copy.install.title}</h2>
-        <p class="build-path"><a href="https://github.com/TrayNook/traynook#build-from-source">{copy.install.source}</a> {copy.install.toolchain}</p>
         <HomebrewCommands id="demo-install" labels={copy.install} />
+        <div class="install-links">
+          <a href="https://brew.sh/">{copy.install.get}</a>
+          <a data-versions href="https://github.com/TrayNook/homebrew-tap">{copy.install.versions}</a>
+        </div>
       </section>
 
       <section id="how-it-works" aria-labelledby="layout-title">
         <h2 id="layout-title">{copy.groups.label}</h2>
         <p class="layout-note" set:html={copy.groups.note}></p>
         <dl class="group-explanations">
-          <div><dt lang="en">{copy.groups.menuLabel}</dt><dd>{copy.groups.menu}</dd></div>
-          <div><dt lang="en">{copy.groups.dropdownLabel}</dt><dd>{copy.groups.dropdown}</dd></div>
-          <div><dt lang="en">{copy.groups.hiddenLabel}</dt><dd>{copy.groups.hidden}</dd></div>
+          {(['menu', 'dropdown', 'hidden'] as const).map((group, index) => (
+            <div>
+              <dt lang="en"><img class="icon" src={`${assets}${['layout-navbar', 'inbox', 'eye-off'][index]}.svg`} width="19" height="19" alt="" />
+                {copy.groups[`${group}Label`]}</dt>
+              <dd>{copy.groups[group]}</dd>
+            </div>
+          ))}
         </dl>
+        <details class="screenshots">
+          <summary>{copy.interface.screenshots}<img class="icon" src={`${assets}chevron-down.svg`} width="16" height="16" alt="" /></summary>
+          <div>
+            {(['dropdown', 'layout'] as const).map(name => (
+              <a data-native-capture={name} href={`${assets}native-ui/${name}.png`}
+                aria-label={name === 'layout' ? copy.interface.openLayout : copy.interface.openDropdown}>
+                <img src={`${assets}native-ui/${name}.png`} width={name === 'layout' ? 1597 : 532}
+                  height={name === 'layout' ? 2000 : 234} loading="lazy"
+                  alt={name === 'layout' ? copy.interface.layoutAlt : copy.interface.dropdownAlt} />
+              </a>
+            ))}
+          </div>
+        </details>
       </section>
     </div>
     <section class="shell" id="questions" aria-labelledby="questions-title">
@@ -129,6 +161,7 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
     </section>
   </main>
   <footer class="site-footer shell">
+    <span class="brand"><img src={`${assets}app-icon-64.png`} width="30" height="30" alt="" />TrayNook</span>
     <nav aria-label={copy.nav.footer}><a href="https://github.com/TrayNook/traynook/issues/new">{copy.nav.issue}</a><a href="https://github.com/TrayNook/traynook/blob/master/LICENSE">{copy.nav.license}</a></nav>
   </footer>
 </body>

@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const script = readFileSync(new URL('../src/scripts/clipboard.js', import.meta.url), 'utf8');
 const copies = ['en', 'ru'].map(locale => JSON.parse(readFileSync(new URL(`../src/i18n/${locale}.json`, import.meta.url), 'utf8')).install);
-const commands = 'brew tap traynook/tap\nbrew install traynook';
+const commands = 'brew install --cask traynook/tap/traynook';
 
 function page({ copy = copies[0], commandsByWidget = [{ id: 'demo-install-command', text: commands }], clipboardAvailable = true, writeText = async () => {} } = {}) {
   const writes = [];
@@ -86,7 +86,7 @@ function assertManualCopy(view, copy) {
   assert.equal(view.timers.size, 0);
 }
 
-test('copies the exact two-line command and reports success in each page language', async () => {
+test('copies the exact Homebrew cask command and reports success in each page language', async () => {
   for (const copy of copies) {
     const view = page({ copy });
     const widget = view.widgets[0];

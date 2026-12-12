@@ -34,13 +34,13 @@ test('native app group names stay accurate while image descriptions and links ar
     assert.equal(en.groups[key], label, key);
     assert.equal(ru.groups[key], label, key);
   }
-  for (const key of ['meta.title', 'hero.description', 'nav.github', 'nav.skip', 'install.title', 'install.source', 'install.note', 'interface.caption', 'interface.dropdownAlt', 'interface.openDropdown', 'interface.layoutAlt', 'interface.openLayout', 'example.launcher', 'example.settings', 'example.back', 'example.handoff', 'practice.title', 'practice.help']) {
+  for (const key of ['meta.title', 'hero.description', 'nav.github', 'nav.skip', 'install.title', 'install.action', 'install.pending', 'install.available', 'install.note', 'interface.caption', 'interface.dropdownAlt', 'interface.openDropdown', 'interface.layoutAlt', 'interface.openLayout', 'example.launcher', 'example.settings', 'example.back', 'example.handoff', 'practice.title', 'practice.help']) {
     assert.match(russian[`.${key}`], /[А-Яа-яЁё]/, key);
   }
 });
-test('installation FAQ links directly to the build instructions in both languages', () => {
+test('installation FAQ links directly to Homebrew in both languages', () => {
   for (const catalog of [en, ru]) {
     const installFAQ = catalog.faq.items.find(item => item.id === 'download');
-    assert.match(installFAQ.paragraphs.join(' '), /href="https:\/\/github\.com\/TrayNook\/traynook#build-from-source"/);
+    assert.match(installFAQ.paragraphs.join(' '), /href="https:\/\/brew\.sh\/"/);
   }
 });

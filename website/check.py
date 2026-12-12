@@ -174,10 +174,24 @@ def check_page(path, locale):
     dropdown_link = next(attrs for attrs in native_links if attrs.get("data-native-capture") == "dropdown")
     dropdown_image = next(attrs for attrs in native_images if attrs.get("src") == dropdown_link["href"])
     assert sum("data-product-example" in attrs for _, attrs in page.elements) == 1, "Missing product example"
-    for name in ("data-tray-toggle", "data-layout-practice", "data-example-actions"):
+    for name in ("data-try-demo", "data-layout-practice", "data-example-actions"):
         matches = [attrs for _, attrs in page.elements if name in attrs]
         assert len(matches) == 1 and "hidden" in matches[0], f"Reveal {name} only after the example is ready"
     assert "hidden" not in dropdown_image and "hidden" not in dropdown_link, "Show the original photograph without JavaScript"
+    assert any("data-desktop" in attrs and "inert" in attrs and "hidden" not in attrs
+               for _, attrs in page.elements), "Render a static preview until the demo is ready"
+    assert any(tag == "a" and "data-dropdown-fallback" in attrs and "hidden" not in attrs
+               and attrs.get("href") == dropdown_link["href"]
+               for tag, attrs in page.elements), "Provide the original dropdown in the hero without JavaScript"
+    assert [attrs["data-practice-group"] for _, attrs in page.elements if "data-practice-group" in attrs] == [
+        "menu", "dropdown", "hidden"
+    ], "Keep the three native Layout destinations in order"
+    apps = [attrs for tag, attrs in page.elements if tag == "button" and "data-practice-item" in attrs]
+    slots = [attrs for tag, attrs in page.elements if tag == "button" and "data-slot" in attrs]
+    assert [slot["data-slot"] for slot in slots] == ["settings", *(app["data-practice-item"] for app in apps)], \
+        "The preview and editor must have the same icons in the same order"
+    assert all(attrs.get("aria-label") and attrs.get("title") for attrs in apps + slots), \
+        "Each demo app needs an accessible button"
     assert any(tag == "a" and "data-layout-fallback" in attrs and "hidden" not in attrs
                and attrs.get("href") == "/assets/native-ui/layout.png" for tag, attrs in page.elements), "Layout needs a no-JavaScript full-size link"
     assert "native-caption" in ids, "Describe the real screenshot"
@@ -196,7 +210,7 @@ def check_page(path, locale):
     for name, suffix in (("stars", ""), ("forks", "/forks")):
         assert any(tag == "a" and attrs.get("data-repo-link") == name and attrs.get("href") == f"https://github.com/TrayNook/traynook{suffix}" for tag, attrs in page.elements), f"Missing {name} link"
 
-    expected_commands = {name: "brew tap traynook/tap\nbrew install traynook"
+    expected_commands = {name: "brew install --cask traynook/tap/traynook"
                          for name in ("demo-install-command", "faq-install-command")}
     assert page.install_commands == expected_commands, "Incorrect Homebrew commands"
     assert {attrs.get("aria-controls") for tag, attrs in page.elements
@@ -208,9 +222,12 @@ def check_page(path, locale):
     positions = {attrs["id"]: i for i, (_, attrs) in enumerate(page.elements) if "id" in attrs}
     assert "install" in positions, "Missing installation section"
     assert positions["native-caption"] < positions["install"] < positions["demo-install-command"] < positions["how-it-works"], "Keep installation below the screenshot and above the layout guide"
-    install_section = page.elements[positions["install"]:positions["how-it-works"]]
-    assert any(tag == "a" and attrs.get("href") == "https://github.com/TrayNook/traynook#build-from-source"
-               for tag, attrs in install_section), "Link the available source build instructions from the install section"
+    assert any(tag == "a" and "install-button" in attrs.get("class", "").split()
+               and attrs.get("href") == "#install" for tag, attrs in page.elements[:positions["desktop-demo"]]), \
+        "The primary action must open the Homebrew installation section"
+    assert not any("#build-from-source" in attrs.get("href", "") for _, attrs in page.elements)
+    install_links = {attrs.get("href") for tag, attrs in page.elements[positions["install"]:positions["how-it-works"]] if tag == "a"}
+    assert {"https://brew.sh/", "https://github.com/TrayNook/homebrew-tap"} <= install_links
     labels = json.loads((ROOT.parent / "src" / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
     note = labels["install"]["note"].strip()
     assert note and [value.strip() for value in page.install_notes.values()] == [note, note], "Both Homebrew blocks need the localized availability note"
@@ -246,4 +263,4 @@ for css in ROOT.rglob("*.css"):
     references += re.findall(r"@import\s+['\"]([^'\"]+)['\"]", content)
     for value in references:
         check_reference(value.strip(), css)
-print("Passed: 3 built pages, both native PNGs, hashes and full-size links, interactive example fallback, custom domain, local links/assets, accessibility references, canonical/social metadata, EN/RU routes, theme controls, GitHub widgets, source build link, and Homebrew commands with localized availability.")
+print("Passed: 3 built pages, both native PNGs, hashes and full-size links, interactive example fallback, custom domain, local links/assets, accessibility references, canonical/social metadata, EN/RU routes, theme controls, GitHub widgets, install buttons, and Homebrew commands with localized availability.")

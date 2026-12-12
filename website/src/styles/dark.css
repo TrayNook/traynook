@@ -1,15 +1,19 @@
 :root {
-  --page: #232221;
-  --paper: #2c2925;
-  --plate: #303e35;
-  --ink: #f1ede8;
-  --muted: #cbc6bd;
-  --line: #494940;
-  --soft: #302e2b;
-  --link: #e5aa88;
-  --button: #bcd5bc;
-  --button-hover: #d3e5cf;
-  --on-button: #1c3326;
+  --page: #1c1e1d;
+  --paper: #303330;
+  --ink: #f7f4ed;
+  --muted: #c4c6bf;
+  --line: #40443f;
+  --soft: #272a28;
+  --accent: #ff996c;
+  --link: #ffab84;
+  --button: #c1e1d0;
+  --button-hover: #daf1e3;
+  --on-button: #172f25;
+  --mac-surface: #252624;
+  --mac-zone: #41423f;
+  --mac-blue: #80baff;
+  --mac-icon: invert(1);
 }
 .icon { filter: invert(1); }
-.source-button img { filter: none; }
+.install-button img { filter: none; }

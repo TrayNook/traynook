@@ -8,7 +8,14 @@ function groupOf(layout, id) {
   return Object.keys(layout).find(group => layout[group].includes(id));
 }
 
-// A drop over an icon inserts before it. A drop on the lane appends.
+// As in PreviewDropTarget, compare the pointer to the center of each
+// remaining icon, in reading order. The dropdown can wrap over several rows.
+export function insertionTarget(items, x, y) {
+  return items.find(({ top, bottom, left, width }) =>
+    y < top || (y <= bottom && x < left + width / 2)
+  )?.id ?? null;
+}
+
 export function moveItem(layout, id, destination, before = null) {
   const source = groupOf(layout, id);
   if (!source || !Object.hasOwn(layout, destination) || before === id) return layout;
@@ -23,121 +30,142 @@ export function moveItem(layout, id, destination, before = null) {
 export function setupPractice(root, labels, { onChange, onDone }) {
   const title = root.querySelector('[data-practice-title]');
   const status = root.querySelector('[data-practice-status]');
-  const reset = root.querySelector('[data-practice-reset]');
-  const earlier = root.querySelector('[data-practice-shift="earlier"]');
-  const later = root.querySelector('[data-practice-shift="later"]');
+  const capacity = root.querySelector('[data-capacity]');
   const rows = new Map([...root.querySelectorAll('[data-practice-group]')]
     .map(row => [row.dataset.practiceGroup, row]));
   const buttons = new Map([...root.querySelectorAll('[data-practice-item]')]
     .map(button => [button.dataset.practiceItem, button]));
-  const screenshot = root.ownerDocument.querySelector('a[data-native-capture="dropdown"]');
-  root.style.setProperty('--practice-capture', `url("${screenshot.href}")`);
-
   let layout = initialLayout();
   let selected = null;
   let dragging = null;
+  let rowCapacity = Number(capacity.defaultValue);
 
-  function updateControls() {
-    const group = groupOf(layout, selected);
-    buttons.forEach((button, id) => button.setAttribute('aria-pressed', String(selected === id)));
-    rows.forEach((row, key) => { row.querySelector('[data-move-here]').disabled = !selected || group === key; });
-    earlier.disabled = !group || layout[group][0] === selected;
-    later.disabled = !group || layout[group].at(-1) === selected;
-    reset.disabled = layout.dropdown.join() === initialLayout().dropdown.join();
+  function setCapacity(value) {
+    rowCapacity = value;
+    root.style.setProperty('--capacity', value);
+    onChange();
   }
+
+  capacity.addEventListener('input', () => {
+    if (capacity.value && capacity.validity.valid) setCapacity(capacity.valueAsNumber);
+  });
+  capacity.addEventListener('change', () => { capacity.value = rowCapacity; });
 
   function renderLayout() {
     rows.forEach((row, group) => {
       row.querySelector('[data-practice-icons]').replaceChildren(...layout[group].map(id => buttons.get(id)));
     });
-    updateControls();
-  }
-
-  function announce(template, id, group) {
-    status.textContent = template.replace('{item}', labels.names[id]).replace('{group}', rows.get(group).getAttribute('aria-label'));
+    rows.get('dropdown').style.setProperty('--items', layout.dropdown.length + 1);
   }
 
   function select(id) {
-    selected = selected === id ? null : id;
-    updateControls();
-    if (selected) announce(labels.selected, selected, groupOf(layout, selected));
-    else status.textContent = '';
+    selected = id;
+    buttons.forEach((button, key) => button.setAttribute('aria-pressed', String(key === id)));
+    rows.forEach((row, key) => row.toggleAttribute('data-destination', !!id && !layout[key].includes(id)));
+    status.textContent = id ? labels.selected.replace('{item}', labels.names[id]) : labels.help;
   }
 
   function move(id, destination, before = null) {
     const next = moveItem(layout, id, destination, before);
     if (next === layout) return;
     layout = next;
-    selected = id;
+    select(null);
     renderLayout();
     buttons.get(id).focus({ preventScroll: true });
-    announce(labels.moved, id, destination);
+    status.textContent = labels.moved.replace('{item}', labels.names[id])
+      .replace('{group}', rows.get(destination).getAttribute('aria-label'));
     onChange();
   }
 
   root.addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (!button || button.disabled) return;
-    if (button.hasAttribute('data-practice-item')) {
-      select(button.dataset.practiceItem);
-    } else if (button.hasAttribute('data-move-here')) {
-      move(selected, button.closest('[data-practice-group]').dataset.practiceGroup);
-    } else if (button === earlier || button === later) {
-      const group = groupOf(layout, selected);
-      const order = layout[group];
-      const index = order.indexOf(selected);
-      move(selected, group, order[button === earlier ? index - 1 : index + 2] ?? null);
-    } else if (button === reset) {
-      layout = initialLayout();
-      selected = null;
-      renderLayout();
-      status.textContent = labels.restored;
-      title.focus({ preventScroll: true });
-      onChange();
-    } else if (button.hasAttribute('data-practice-done')) {
-      onDone();
-    }
+    const id = event.target.closest('[data-practice-item]')?.dataset.practiceItem;
+    const destination = event.target.closest('[data-destination]')?.dataset.practiceGroup;
+    if (id) select(id === selected ? null : id);
+    else if (selected && destination) move(selected, destination);
+    else if (event.target.closest('[data-practice-done]')) onDone();
   });
 
   function dragEnd() {
+    if (!dragging) return;
+    dragging.ghost?.remove();
+    dragging.button.removeAttribute('data-dragging');
+    if (dragging.button.hasPointerCapture(dragging.pointerId)) dragging.button.releasePointerCapture(dragging.pointerId);
     dragging = null;
     rows.forEach(row => row.removeAttribute('data-drop-target'));
+    buttons.forEach(button => button.removeAttribute('data-before'));
   }
 
-  root.addEventListener('dragstart', event => {
+  // Pointer capture keeps a drag local to the demo on touch and desktop.
+  root.addEventListener('pointerdown', event => {
     const button = event.target.closest('[data-practice-item]');
-    if (!button) return;
-    dragging = button.dataset.practiceItem;
-    event.dataTransfer.setData('text/plain', dragging);
-    event.dataTransfer.effectAllowed = 'move';
+    if (!button || event.button !== 0 || !event.isPrimary || dragging) return;
+    button.setPointerCapture(event.pointerId);
+    dragging = { button, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
   });
-  root.addEventListener('dragover', event => {
-    if (!dragging) return;
-    const target = event.target.closest('[data-practice-group]');
-    rows.forEach(row => row.toggleAttribute('data-drop-target', row === target));
-    if (!target) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
+  root.addEventListener('pointermove', event => {
+    if (dragging?.pointerId !== event.pointerId) return;
+    const { button, x, y } = dragging;
+    if (!dragging.ghost) {
+      if (Math.hypot(event.clientX - x, event.clientY - y) < 5) return;
+      if (selected) select(null);
+      dragging.ghost = button.firstElementChild.cloneNode(true);
+      dragging.ghost.classList.add('drag-ghost');
+      root.append(dragging.ghost);
+      button.setAttribute('data-dragging', '');
+    }
+    const bounds = root.getBoundingClientRect();
+    dragging.ghost.style.left = (event.clientX - bounds.left) + 'px';
+    dragging.ghost.style.top = (event.clientY - bounds.top) + 'px';
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    const zone = target?.closest('[data-practice-group]');
+    const candidates = [...zone?.querySelectorAll('[data-practice-item]:not([data-dragging])') ?? []];
+    const before = insertionTarget(candidates.map(item => {
+      const { top, bottom, left, width } = item.getBoundingClientRect();
+      return { id: item.dataset.practiceItem, top, bottom, left, width };
+    }), event.clientX, event.clientY);
+    rows.forEach(row => row.toggleAttribute('data-drop-target', row === zone));
+    buttons.forEach((item, id) => item.toggleAttribute('data-before', id === before));
+    dragging.zone = zone?.dataset.practiceGroup;
+    dragging.before = before;
   });
-  root.addEventListener('dragleave', event => {
-    const row = event.target.closest('[data-practice-group]');
-    if (row && !row.contains(event.relatedTarget)) row.removeAttribute('data-drop-target');
-  });
-  root.addEventListener('drop', event => {
-    const row = event.target.closest('[data-practice-group]');
-    if (!row || !dragging) return;
-    event.preventDefault();
-    move(dragging, row.dataset.practiceGroup, event.target.closest('[data-practice-item]')?.dataset.practiceItem);
+  root.addEventListener('pointerup', event => {
+    if (dragging?.pointerId !== event.pointerId) return;
+    const { ghost, button, zone, before } = dragging;
     dragEnd();
+    if (!ghost) return;
+    // A drop can dispatch a synthetic click, which would select the icon again.
+    button.addEventListener('click', suppressClick, { once: true });
+    setTimeout(() => button.removeEventListener('click', suppressClick), 0);
+    if (zone) move(button.dataset.practiceItem, zone, before);
   });
-  root.addEventListener('dragend', dragEnd);
+  function suppressClick(event) { event.stopPropagation(); }
+  root.addEventListener('pointercancel', dragEnd);
+  root.addEventListener('lostpointercapture', dragEnd);
+
   root.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (dragging) dragEnd();
+      else if (selected) select(null);
+      else onDone();
+      return;
+    }
+
+    const id = event.target.dataset.practiceItem;
+    if (!id || dragging || !event.key.startsWith('Arrow')) return;
     event.preventDefault();
-    event.stopPropagation();
-    if (dragging) dragEnd();
-    else if (selected) select(selected);
-    else onDone();
+    const group = groupOf(layout, id);
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const groups = [...rows.keys()];
+      const destination = groups[groups.indexOf(group) + (event.key === 'ArrowUp' ? -1 : 1)];
+      if (destination) move(id, destination);
+    } else {
+      const order = layout[group];
+      const index = order.indexOf(id);
+      if (event.key === 'ArrowLeft' && index > 0) move(id, group, order[index - 1]);
+      if (event.key === 'ArrowRight') move(id, group, order[index + 2]);
+    }
+    buttons.get(id).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
 
   return {
@@ -147,11 +175,19 @@ export function setupPractice(root, labels, { onChange, onDone }) {
     },
     close() {
       dragEnd();
-      selected = null;
-      updateControls();
-      status.textContent = '';
+      select(null);
       root.hidden = true;
     },
-    dropdownItems: () => [...layout.dropdown],
+    get items() { return layout; },
+    get capacity() { return rowCapacity; },
+    reset() {
+      dragEnd();
+      select(null);
+      layout = initialLayout();
+      capacity.value = capacity.defaultValue;
+      rowCapacity = Number(capacity.value);
+      root.style.removeProperty('--capacity');
+      renderLayout();
+    },
   };
 }

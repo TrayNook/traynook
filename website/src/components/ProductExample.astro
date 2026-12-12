@@ -1,45 +1,70 @@
 ---
+import '../styles/demo.css';
+import { originalItems } from '../scripts/capture-stage.mjs';
 import PracticeLayout from './PracticeLayout.astro';
 import type en from '../i18n/en.json';
 
 interface Props { copy: typeof en }
 const { copy } = Astro.props;
-const photo = `${import.meta.env.BASE_URL}assets/native-ui/dropdown.png`;
-const layoutPhoto = `${import.meta.env.BASE_URL}assets/native-ui/layout.png`;
+const { example, practice } = copy;
+const assets = `${import.meta.env.BASE_URL}assets/`;
 ---
-<figure class="native-view" data-product-example data-messages={JSON.stringify(copy.example)}
-  data-practice-labels={JSON.stringify(copy.practice)}>
-  <div class="capture-stage" data-capture-stage role="group" aria-label={copy.example.title}>
-    <a data-native-capture="dropdown" href={photo}
-      aria-label={copy.interface.openDropdown} title={copy.interface.openDropdown}>
-      <img src={photo} width="532" height="234" alt={copy.interface.dropdownAlt} fetchpriority="high" />
-    </a>
-    <canvas width="532" height="234" hidden aria-hidden="true"></canvas>
-    <button type="button" class="capture-hit tray-hit" data-tray-toggle hidden
-      aria-label={copy.example.launcher} title={copy.example.launcher}
-      aria-expanded="true" aria-controls="capture-slots"></button>
-    <div id="capture-slots" role="group" aria-label={copy.example.dropdown} hidden></div>
-  </div>
-  <section class="layout-photo" data-layout-photo hidden aria-labelledby="layout-photo-title">
-    <h2 id="layout-photo-title" lang="en" tabindex="-1">Settings → Layout</h2>
-    <a data-native-capture="layout" href={layoutPhoto} aria-label={copy.interface.openLayout}>
-      <span class="layout-crop"><img src={layoutPhoto} width="1597" height="2000"
-        loading="lazy" alt={copy.interface.layoutAlt} /></span>
-      {copy.interface.openLayout}
-    </a>
-    <div class="example-actions layout-actions">
-      <button type="button" data-demo-action="practice">{copy.practice.title}</button>
-      <button type="button" data-demo-action="back-from-layout">{copy.example.back}</button>
+<figure class="native-view" id="desktop-demo" data-product-example
+  data-messages={JSON.stringify(example)} data-practice-labels={JSON.stringify(practice)}>
+  <div class="desktop" data-desktop role="group" aria-label={example.title} aria-describedby="native-caption" inert>
+    <img class="wallpaper" src={`${assets}alpine.webp`} alt="" width="1536" height="1024" fetchpriority="high" draggable="false" />
+    <div class="mac-bar">
+      <div class="app-menus" aria-hidden="true" lang="en">
+        <strong data-active-app>TrayNook</strong><span>File</span><span>Edit</span><span>View</span>
+      </div>
+      <div class="menu-apps" data-menu-apps></div>
+      <button type="button" class="tray" data-tray-toggle
+        aria-label={example.launcher} title={example.launcher} aria-expanded="true" aria-controls="capture-slots">
+        <span class="tray-symbol"></span>
+      </button>
+      <div class="system-items" aria-hidden="true">
+        <img src={`${assets}wifi.svg`} width="24" height="24" alt="" />
+        <span class="control-center"></span>
+        <span class="mac-time">9:41</span>
+      </div>
     </div>
-  </section>
-  <PracticeLayout labels={copy.practice} groups={copy.groups} />
+
+    <div class="popover dropdown" id="capture-slots" role="group" aria-label={example.dropdown}>
+      <div class="dropdown-grid" data-drop-icons style={`--columns: ${originalItems.length + 1}`}>
+        <button type="button" data-slot="settings" title={example.settings} aria-label={example.settings}>
+          <img src={`${assets}settings.svg`} width="32" height="32" alt="" />
+        </button>
+        {originalItems.map(id => (
+          <button type="button" data-slot={id} title={practice.names[id]} aria-label={practice.names[id]}>
+            <span class="app-icon" data-app={id}></span>
+          </button>
+        ))}
+      </div>
+      <p data-empty hidden>{example.empty}</p>
+    </div>
+
+    <div class="popover app-menu" data-app-menu role="group" aria-label={example.appMenu} hidden>
+      <strong data-app-name></strong>
+      <p>{example.handoff}</p>
+      <button type="button" data-back>{example.back}</button>
+    </div>
+    <div class="popover tray-menu" data-tray-menu role="group" aria-label={example.launcher} hidden>
+      <button type="button" data-open-settings>{example.settings}</button>
+    </div>
+    <PracticeLayout labels={practice} groups={copy.groups} />
+  </div>
   <figcaption id="native-caption">
-    <p data-instruction aria-live="polite">{copy.interface.caption}</p>
-    <a data-layout-fallback href={layoutPhoto}>{copy.interface.openLayout}</a>
-    <div class="example-actions" data-example-actions hidden>
-      <button type="button" data-demo-action="return" hidden>{copy.example.back}</button>
-      <button type="button" data-demo-action="arrange">{copy.practice.title}</button>
-      <a href={photo}>{copy.example.original}</a>
+    <span data-fallback-caption>
+      {copy.interface.caption}
+      <a data-dropdown-fallback href={`${assets}native-ui/dropdown.png`}>{copy.interface.openDropdown}</a>
+      <a data-layout-fallback href={`${assets}native-ui/layout.png`}>{copy.interface.openLayout}</a>
+    </span>
+    <div class="demo-actions" data-example-actions hidden>
+      <img class="icon" src={`${assets}pointer.svg`} width="17" height="17" alt="" />
+      <span data-instruction aria-live="polite"></span>
+      <button type="button" data-reset>
+        <img class="icon" src={`${assets}rotate-clockwise.svg`} width="16" height="16" alt="" />{practice.reset}
+      </button>
     </div>
   </figcaption>
 </figure>

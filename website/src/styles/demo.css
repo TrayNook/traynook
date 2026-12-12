@@ -1,0 +1,173 @@
+.native-view {
+  min-width: 0;
+  container-type: inline-size;
+  scroll-margin-block: 18px;
+  --capture: url('/assets/native-ui/dropdown.png');
+}
+[data-fallback-caption] a { margin-left: .4em; }
+.desktop {
+  --bar: clamp(38px, 7.4cqw, 52px);
+  --slot: clamp(44px, 10.1cqw, 68px);
+  --gap: clamp(9px, 2.4cqw, 19px);
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  aspect-ratio: 1.57;
+  min-height: 382px;
+  overflow: hidden;
+  border-radius: clamp(16px, 3.2cqw, 23px);
+  box-shadow: 0 1px 3px #4525141a, 0 12px 32px -10px #45251430;
+  background: #e59963;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.wallpaper { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -1; }
+.desktop :focus-visible { outline: 2px solid #0871e1; outline-offset: -2px; box-shadow: 0 0 0 2px #fff; }
+.mac-bar, .app-menus, .system-items, .menu-apps, .demo-actions, .demo-actions button { display: flex; align-items: center; }
+.mac-bar {
+  /* Keep the bar opaque and above the dropdown's shadow during hover repaints. */
+  position: relative;
+  z-index: 1;
+  height: var(--bar);
+  background: #734431;
+  color: #fff;
+  padding-inline: var(--gap);
+  font-size: clamp(14px, 2.52cqw, 18px);
+  font-weight: 510;
+  line-height: 1;
+  white-space: nowrap;
+}
+.app-menus, .system-items { gap: var(--gap); }
+.app-menus { margin-right: auto; }
+.app-menus strong { font-weight: 670; }
+.mac-bar img { width: clamp(17px, 3.55cqw, 25px); height: auto; flex: none; filter: invert(1); }
+.mac-time { font-variant-numeric: tabular-nums; }
+.control-center { display: grid; gap: .13em; }
+.control-center::before, .control-center::after {
+  content: "";
+  width: 1.06em;
+  height: .42em;
+  border-radius: 1em;
+  background: radial-gradient(circle at .22em center, #634538 0 19%, transparent 21%), white;
+}
+.control-center::after { transform: rotate(180deg); }
+.mac-bar button { height: calc(var(--bar) - 7px); display: grid; place-items: center; flex: none; border-radius: 7px; }
+.mac-bar button:hover, .mac-bar button[aria-expanded=true] { background: #ffffff38; }
+.tray { width: calc(1.05 * var(--bar)); margin-right: calc(var(--gap) * .55); }
+.tray-symbol, [data-practice-group=menu] .practice-icons::after {
+  background: currentColor;
+  mask: url('/assets/tray.svg') center / contain no-repeat;
+}
+.tray-symbol {
+  width: 60%;
+  aspect-ratio: 38 / 32;
+}
+.menu-apps button { width: clamp(30px, 5.8cqw, 40px); }
+.menu-apps .app-icon { width: clamp(20px, 4cqw, 26px); }
+.app-icon {
+  display: block;
+  aspect-ratio: 1;
+  width: clamp(26px, 6cqw, 40px);
+  border-radius: 23%;
+  box-shadow: 0 1px 1px #0002;
+  pointer-events: none;
+}
+/* Three 42px icons from the original capture, plus two local Tabler marks. */
+[data-app=blue], [data-app=pink], [data-app=plane] {
+  background: var(--capture) var(--x) 66.1458% / 1266.6667% 557.1429% no-repeat;
+}
+[data-app=blue] { --x: 30.81633%; }
+[data-app=pink] { --x: 48.77551%; }
+[data-app=plane] { --x: 84.69388%; }
+[data-app=spotify] { background: #161616 url('/assets/brand-spotify.svg') center / 96% no-repeat; }
+[data-app=discord] { background: #5865f2 url('/assets/brand-discord.svg') center / 83% no-repeat; }
+
+/* A web approximation of the native popover, including a launcher-aligned tip. */
+.popover {
+  --glass: rgb(255 249 239 / .82);
+  position: absolute;
+  top: calc(var(--bar) + clamp(8px, 1.65cqw, 13px));
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: clamp(9px, 2.3cqw, 17px);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(24px) saturate(1.18);
+  backdrop-filter: blur(24px) saturate(1.18);
+  border-radius: clamp(13px, 2.8cqw, 21px);
+  box-shadow: 0 1px 3px #3819072e, 0 8px 26px #331e1233, inset 0 0 0 1px #ffffff57;
+  color: #292b29;
+  font-size: 14px;
+  line-height: 1.4;
+  transform-origin: var(--arrow) top;
+}
+.popover::before {
+  content: "";
+  position: absolute;
+  left: var(--arrow);
+  bottom: calc(100% - .5px);
+  width: clamp(18px, 4cqw, 29px);
+  height: clamp(9px, 1.85cqw, 14px);
+  background: var(--glass);
+  transform: translateX(-50%);
+  clip-path: polygon(0% 100%, 16% 85%, 44% 6%, 50% 0, 56% 6%, 84% 85%, 100% 100%);
+}
+.dropdown { display: flex; flex-direction: column; max-height: calc(100% - var(--bar) - 24px); }
+.desktop[inert] .dropdown { left: 50%; translate: -50% 0; --arrow: 50%; }
+.desktop[inert] .app-menus, .desktop[inert] .system-items { flex: 1; }
+.desktop[inert] .system-items { justify-content: flex-end; }
+.desktop[inert] .app-menus span { display: none; }
+.dropdown-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), var(--slot));
+  width: fit-content;
+  margin-inline: auto;
+  overflow-y: auto;
+}
+.dropdown-grid button { display: grid; place-items: center; width: var(--slot); height: calc(var(--slot) * .84); border-radius: 10px; }
+.dropdown-grid button:hover { background: #251a1014; }
+.dropdown-grid button:active { background: #251a1028; }
+.dropdown-grid img { width: clamp(25px, 5.7cqw, 37px); height: auto; opacity: .8; }
+.dropdown p { margin: 4px; font-size: 13px; }
+.app-menu, .tray-menu { --glass: rgb(255 252 245 / .94); width: min(260px, calc(100% - 16px)); border-radius: 12px; }
+.app-menu strong { font-size: 15px; }
+.app-menu p { margin-block: 6px 12px; }
+.app-menu button, .tray-menu button { display: block; width: 100%; padding: 6px 10px; border-radius: 6px; text-align: left; }
+.app-menu button { background: #1d201e10; text-align: center; }
+.tray-menu { width: max-content; padding: 5px; }
+.tray-menu button:hover, .app-menu button:hover { background: #0867d6; color: white; }
+.native-view figcaption { color: var(--muted); font-size: 14px; line-height: 1.4; margin-top: 12px; }
+.demo-actions { gap: 8px; min-height: 34px; }
+.demo-actions img { flex: none; opacity: .72; }
+.demo-actions button { gap: 5px; padding: 6px 0 6px 8px; min-height: 34px; margin-left: auto; font-size: 13px; font-weight: 520; }
+.demo-actions button:hover { color: var(--link); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .popover, .practice { animation: open-panel .14s ease-out; }
+  @keyframes open-panel { from { opacity: .3; scale: .975; } }
+  .dropdown-grid .app-icon, .dropdown-grid img { transition: transform .14s; }
+  .dropdown-grid button:hover > * { transform: scale(1.07); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .popover { --glass: #fff5e9; }
+  .mac-bar { background: #503c32; }
+}
+@container (max-width: 580px) {
+  .app-menus span:last-child { display: none; }
+  .native-view figcaption { font-size: 13px; }
+}
+@container (max-width: 485px) {
+  .app-menus span { display: none; }
+  .desktop { min-height: 278px; aspect-ratio: 1.25; }
+  .desktop:has(.practice:not([hidden])) { min-height: 400px; }
+  .demo-actions { gap: 5px; }
+}
+@container (max-width: 390px) {
+  .menu-apps button { width: 25px; }
+  .control-center { display: none; }
+  .mac-time { font-size: 13px; }
+  .wallpaper { object-position: 28% center; }
+}
+@container (max-width: 330px) {
+  .desktop[data-count="5"] .system-items img { display: none; }
+  .desktop { --slot: 41px; }
+}

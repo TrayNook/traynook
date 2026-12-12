@@ -1,49 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { captureBounds, captureSlots, updateCapture } from '../src/scripts/capture-stage.mjs';
+import { columnsFor, positionPanel, visibleApps } from '../src/scripts/capture-stage.mjs';
+import { initialLayout, moveItem } from '../src/scripts/practice-layout.mjs';
 
-const items = ['blue', 'pink', 'aqua', 'plane'];
+test('the gear uses the first slot and a narrow desktop can wrap early', () => {
+  assert.equal(columnsFor(5, 10, 500, 60), 6);
+  assert.equal(columnsFor(4, 2, 500, 60), 2);
+  assert.equal(columnsFor(4, 10, 219, 44), 4);
+  assert.equal(columnsFor(0, 10, 400, 44), 1);
+  assert.equal(columnsFor(4, 10, 0, 44), 1);
+});
 
-function drawsFor(open, ids) {
-  const image = {};
-  const draws = [];
-  const ctx = { drawImage(source, ...rects) { assert.equal(source, image); draws.push(rects); } };
-  for (const name of ['clearRect', 'save', 'restore', 'beginPath', 'moveTo', 'lineTo', 'quadraticCurveTo', 'roundRect', 'clip']) {
-    ctx[name] = () => {};
-  }
-  const canvas = { width: 0, height: 0, getContext: () => ctx };
-  assert.equal(updateCapture(canvas, image, open, ids), true);
-  assert.deepEqual([canvas.width, canvas.height], [532, 234]);
-  return draws;
-}
-
-test('every row stays centered on the photographed launcher, with the gear first and reachable', () => {
-  assert.deepEqual(captureBounds(items), { x: 20, y: 86, width: 480, height: 124 });
-  assert.deepEqual(captureSlots(items).map(s => s.x + s.width / 2), [84, 172, 260, 348, 436]);
-  for (const length of [0, 1, 2, 3, 4]) {
-    const ids = items.slice(0, length).reverse();
-    const body = captureBounds(ids);
-    const slots = captureSlots(ids);
-    assert.equal(body.x + body.width / 2, 260);
-    assert.deepEqual(slots.map(s => s.id), ['settings', ...ids]);
-    assert.equal(slots[0].x - body.x, 20);
-    assert.equal(body.x + body.width - (slots.at(-1).x + slots.at(-1).width), 20);
-    assert.ok(slots.every(s => s.y + s.height / 2 === 148));
+test('the tip stays under the clicked control even at the edges of the desktop', () => {
+  for (const [anchor, expected] of [[74, 8], [220, 100], [385, 152]]) {
+    const { left, arrow } = positionPanel(anchor, 240, 400);
+    assert.equal(left, expected);
+    assert.equal(left + arrow, anchor);
   }
 });
 
-test('the original order draws the photograph unchanged and closing removes the entire popover', () => {
-  assert.deepEqual(drawsFor(true, items), [[0, 0]]);
-  assert.deepEqual(drawsFor(false, items), [[0, 0, 532, 62, 0, 0, 532, 62]]);
+test('opening one app brings only that item into view and closing restores the saved menu', () => {
+  const saved = moveItem(moveItem(initialLayout(), 'blue', 'menu'), 'pink', 'hidden');
+  assert.deepEqual(visibleApps(saved, 'plane'), ['blue', 'plane']);
+  assert.deepEqual(visibleApps(saved, null), ['blue']);
+  assert.deepEqual(visibleApps(saved, 'blue'), ['blue']);
+  assert.deepEqual(visibleApps(saved, 'pink'), ['blue']);
+  assert.deepEqual(saved.dropdown, ['spotify', 'discord', 'plane']);
+  assert.deepEqual(saved.hidden, ['pink']);
 });
 
-test('edited layout uses each chosen glyph at native size under its new hotspot', () => {
-  for (const ids of [[], ['plane'], ['pink', 'blue'], ['aqua', 'plane', 'blue', 'pink']]) {
-    const draws = drawsFor(true, ids);
-    const icons = draws.filter(rect => rect[1] === 126 && rect[2] === 44);
-    const centers = captureSlots(ids).slice(1).map(slot => slot.x + slot.width / 2);
-    assert.deepEqual(icons.map(rect => rect[0] + 22), ids.map(id => 172 + 88 * items.indexOf(id)));
-    assert.deepEqual(icons.map(rect => rect[4] + 22), centers);
-    assert.ok(icons.every(rect => rect[2] === rect[6] && rect[3] === rect[7]));
-  }
+test('moving an app from the menu bar to Always Hidden keeps it out of the bar', () => {
+  const pinned = moveItem(initialLayout(), 'plane', 'menu');
+  assert.deepEqual(visibleApps(pinned, null), ['plane']);
+  const hidden = moveItem(pinned, 'plane', 'hidden');
+  assert.deepEqual(visibleApps(hidden, null), []);
+  assert.deepEqual(visibleApps(hidden, 'spotify'), ['spotify']);
 });

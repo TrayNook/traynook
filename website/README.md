@@ -1,6 +1,6 @@
 # TrayNook landing page
 
-The static Astro site lets visitors try TrayNook’s dropdown, arrange four icons, and find the install path available today. It uses local assets, system fonts, and plain browser JavaScript.
+The static Astro site lets visitors try TrayNook’s dropdown, arrange five icons, and copy the Homebrew install command. It uses local assets, system fonts, and plain browser JavaScript.
 
 ## Develop and verify
 
@@ -19,7 +19,9 @@ npm --prefix website test
 python3 website/check.py
 ```
 
-The Node tests cover language selection, translations, appearance preferences, GitHub counts, and the copy buttons. The offline checker inspects all three built pages, their links and metadata, accessible labels, the original screenshot, and the installation instructions. Check the page at narrow and wide widths and with keyboard navigation after presentation changes.
+The Node tests cover layout changes, temporary icon visibility, dropdown positioning, language selection, translations, appearance preferences, GitHub counts, and the copy buttons. The offline checker inspects all three built pages, their links and metadata, accessible labels, the original screenshots, and the installation instructions.
+
+With Google Chrome installed, run `npm --prefix website run test:demo` after building. It checks that hover leaves the menu bar pixels unchanged, selecting an icon keeps the rows in place, moving icons updates the demo, and the localized Homebrew buttons work before and after the first stable release. It serves the build from disk inside Playwright and blocks external requests.
 
 ## Page and preferences
 
@@ -28,21 +30,39 @@ The Node tests cover language selection, translations, appearance preferences, G
 - The appearance selector follows the system by default. Light and Dark persist in `traynook.theme` when storage is available. Without JavaScript, presentation follows the system through CSS.
 - The header groups the GitHub repository link with Stars and Forks. Counts come from a single unauthenticated GitHub API request per page load. The links stay usable when the request fails.
 
+## Interactive demo
+
+The demo is a local browser simulation of the Swift app's dropdown and Layout preview. It starts with the dropdown open and TrayNook in the menu bar. Dismissing it restores Finder. The gear and **Try the demo** open the same editor. The preview uses a vector tray and three original app icons alongside Spotify and Discord. It never requests macOS permissions, opens other apps, or saves edits outside the page.
+
+Keep the behavior in sync with [DropdownView](../Sources/TrayNook/Views.swift), [LayoutPreviewView](../Sources/TrayNook/LayoutPreviewView.swift), and [PreviewDropTarget](../Sources/TrayNook/PreviewDropTarget.swift). The demo focuses on placement. It omits unrelated settings and explains the handoff to each app's own menu.
+
+After presentation changes, check narrow and wide screens in both languages and appearances.
+
+1. Select an app. Its icon appears in the menu bar while the example menu is open. Dismiss it with Escape or a click on the desktop.
+2. Open Settings. Drag an icon between rows, or tap the icon and then the destination row. With an icon focused, use ↑ and ↓ to change rows and ← and → to reorder. Selecting an icon should leave the others in place.
+3. Change the number of controls per row and choose **Done**. The first slot is always the gear, including when there are no apps left in Dropdown.
+4. Verify that Always Hidden icons appear only in Settings. **Reset** restores the original order and row capacity.
+
 ## Product images
 
 The owner supplied the two original PNGs in `public/assets/native-ui/`. The 532 × 234 dropdown shows the launcher, gear and four app icons. The 1597 × 2000 Settings capture shows the complete Layout window. Both languages and appearances use the same files. Dimensions and original file hashes are recorded in [provenance.json](public/assets/native-ui/provenance.json).
 
-The example starts with the open dropdown. The tray toggles it. The gear shows the native Layout window, with an option to practice moving and reordering icons by dragging or using buttons. After each edit, the dropdown preview uses pixels from the actual screenshot. Choosing an app explains how macOS opens its menu. Without JavaScript, visitors can access both screenshots at their original resolution.
+Both full-size screenshots are linked under **Where icons go**. With JavaScript disabled, the hero shows the same five apps in a static preview and links to the original screenshots. The mountain wallpaper in `public/assets/alpine.webp` is an AI-generated illustration for the demo.
 
-The app icon and favicon derivatives come from [Support/AppIcon.png](../Support/AppIcon.png). The localized 1200 × 630 social cards use the same artwork. Navigation icons are Tabler Icons v3.35.0, distributed under their [MIT notice](public/assets/tabler-LICENSE.txt).
+The app icon and favicon derivatives come from [Support/AppIcon.png](../Support/AppIcon.png). The localized 1200 × 630 social cards use the same artwork. Navigation icons and the recolored Spotify and Discord marks are Tabler Icons v3.35.0, distributed under their [MIT notice](public/assets/tabler-LICENSE.txt).
 
 ## Installation status
 
-On November 21, 2026, GitHub listed no published release and the public tap had no TrayNook cask. The install section sends visitors to the [source build instructions](https://github.com/TrayNook/traynook#build-from-source).
+**Install with Homebrew** links to the installation section. It and the FAQ share
+`src/components/HomebrewCommands.astro`. The copy buttons use the same fixed command
+in both languages. If the clipboard is unavailable, the page selects the command
+for manual copying. With JavaScript off, visitors can still select the text.
 
-The install section and FAQ share `src/components/HomebrewCommands.astro`. Each includes the owner's two-line command, a localized availability note, and a copy button. If clipboard permission is denied, the page selects the command for manual copying. With JavaScript off, visitors can still select the text.
-
-When the first release ships, verify the public download and both Homebrew commands on a clean Mac. Update the install copy in both locales once the public cask works.
+The component checks the public [tap tree](https://github.com/TrayNook/homebrew-tap)
+once per page load, without credentials or a referrer. Finding `Casks/traynook.rb`
+switches both notes to Terminal instructions. The versions link goes directly to
+the Casks directory as soon as one exists, even for prereleases. Network failures
+leave the static instructions intact. No command text comes from the network.
 
 ## Publishing
 

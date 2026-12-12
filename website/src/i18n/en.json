@@ -23,13 +23,17 @@
     "statsUnavailable": "Repository counts are unavailable."
   },
   "hero": {
-    "description": "A free app for organizing your Mac’s menu bar. Keep the icons you use every day in view, move others into a dropdown, or hide them."
+    "platform": "Free and open source for macOS",
+    "title": "A little room for your",
+    "accent": "menu bar.",
+    "description": "Keep your everyday icons in sight. TrayNook tucks the rest into a dropdown or hides them completely.",
+    "try": "Try the demo"
   },
   "groups": {
     "label": "Where icons go",
     "menu": "Always visible in the menu bar.",
     "dropdown": "One click on TrayNook brings these into view.",
-    "hidden": "Right-click TrayNook and choose Show Items to see them.",
+    "hidden": "Hidden from both the menu bar and the dropdown.",
     "note": "In <strong lang=\"en\">Settings → Layout</strong>, drag each icon into a group. Your changes are saved automatically.",
     "menuLabel": "Menu Bar",
     "dropdownLabel": "Dropdown",
@@ -42,7 +46,7 @@
         "id": "download",
         "question": "How do I install TrayNook?",
         "paragraphs": [
-          "You can <a href=\"https://github.com/TrayNook/traynook#build-from-source\">build from source</a> with Xcode and Swift 6. Check <a href=\"https://github.com/TrayNook/traynook/releases\">GitHub Releases</a> or the <a href=\"https://github.com/TrayNook/homebrew-tap\">Homebrew tap</a> for packaged builds.",
+          "Open Terminal and run the command below. If you need Homebrew, <a href=\"https://brew.sh/\">get it here</a>.",
           "Builds use ad hoc signing by default. If macOS blocks the first launch, follow <a href=\"https://support.apple.com/en-us/102445\">Apple’s instructions</a>."
         ]
       },
@@ -80,49 +84,58 @@
     ]
   },
   "install": {
-    "copy": "Copy commands",
-    "copied": "Commands copied.",
-    "failed": "Commands selected. Press ⌘C or choose Copy.",
     "title": "Installation",
-    "source": "Build from source",
-    "toolchain": "with Xcode and Swift 6.",
-    "note": "The Homebrew package isn’t available yet."
+    "action": "Install with Homebrew",
+    "copy": "Copy",
+    "copied": "Copied",
+    "failed": "Command selected. Press ⌘C or choose Copy.",
+    "note": "This command works once the first stable release is in the tap.",
+    "available": "Paste into Terminal and press Return.",
+    "pending": "The first stable version isn’t in the tap yet.",
+    "get": "Get Homebrew",
+    "versions": "Browse versions"
   },
   "interface": {
-    "caption": "Click TrayNook, then choose an icon to open that app’s menu or panel.",
+    "caption": "TrayNook’s dropdown with five apps.",
     "dropdownAlt": "TrayNook’s open dropdown beneath the macOS menu bar, with a Settings button and four app icons.",
     "openDropdown": "Open the full-size screenshot",
     "layoutAlt": "TrayNook’s Layout settings show the saved icon positions in Menu Bar, Dropdown, and Always Hidden.",
-    "openLayout": "View the full Settings window"
+    "openLayout": "View the full Settings window",
+    "screenshots": "See the original Mac screenshots"
   },
   "example": {
-    "title": "Interactive TrayNook example",
+    "title": "Interactive TrayNook demo",
     "launcher": "Toggle TrayNook’s dropdown",
     "dropdown": "Dropdown items",
-    "settings": "Open Layout settings",
-    "open": "Click the tray to close the dropdown. Choose an app, or open the gear to see Layout settings.",
-    "closed": "Click the tray icon in the menu bar to open the dropdown.",
-    "empty": "The dropdown is empty. Choose Arrange icons to add one.",
-    "handoff": "On your Mac, selecting the {item} icon opens its app’s own menu or panel.",
+    "settings": "Open Settings",
+    "open": "Try an app icon or the settings gear.",
+    "closed": "Click the tray in the menu bar to open TrayNook.",
+    "empty": "Add items to Dropdown in Settings.",
+    "appMenu": "App menu preview",
+    "handoff": "On your Mac, the app’s own menu opens here. Close it and the icon goes back.",
     "back": "Back to dropdown",
-    "original": "Original screenshot"
+    "arrange": "Click the gear to move an icon back.",
+    "context": "Open Settings to arrange your icons.",
+    "return": "Click outside the menu to dismiss it."
   },
   "practice": {
     "title": "Arrange icons",
-    "help": "Drag an icon into a group, or select an icon and choose where to move it.",
-    "done": "Preview dropdown",
+    "help": "Drag icons between rows or use the arrow keys.",
+    "done": "Done",
     "reset": "Reset",
-    "moveHere": "Move here",
-    "selected": "You selected the {item} icon. Choose a group.",
+    "selected": "Choose a row for {item} or use the arrow keys.",
     "moved": "Moved {item} to {group}.",
     "restored": "Original layout restored.",
-    "earlier": "Move earlier",
-    "later": "Move later",
     "names": {
       "blue": "Macs Fan Control",
       "pink": "Handy",
-      "aqua": "turquoise paper plane",
-      "plane": "blue paper plane"
-    }
+      "spotify": "Spotify",
+      "discord": "Discord",
+      "plane": "Telegram"
+    },
+    "preview": "Layout preview",
+    "perRow": "Controls per row",
+    "noItems": "No items",
+    "live": "Changes appear in the menu bar as you go."
   }
 }

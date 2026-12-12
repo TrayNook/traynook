@@ -6,9 +6,13 @@
     "dev": "ASTRO_TELEMETRY_DISABLED=1 astro dev --port 4173",
     "build": "ASTRO_TELEMETRY_DISABLED=1 astro build",
     "preview": "ASTRO_TELEMETRY_DISABLED=1 astro preview --port 4173",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:demo": "node --test tests/demo.browser.mjs"
   },
   "dependencies": {
     "astro": "7.4.2"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
   }
 }
