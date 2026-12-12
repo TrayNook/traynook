@@ -1,17 +1,16 @@
 # TrayNook Homebrew tap
 
-Prepared for `TrayNook/homebrew-tap`. The first stable TrayNook release will
-create the cask automatically from its verified app ZIP and SHA-256 checksum.
-Public releases default to free ad-hoc signing; notarization is optional. This is
-an owner-maintained custom tap, separate from the official Homebrew Cask repository.
+Install [TrayNook](https://github.com/TrayNook/traynook) from its own Homebrew tap.
+The default cask tracks the newest stable release. Each stable, alpha, beta and
+release candidate also has a versioned cask. Releases use ad-hoc signing by
+default, with optional notarization.
 
 ## Install
 
 After the first stable release is published, run
 
 ```sh
-brew tap traynook/tap
-brew install traynook
+brew install --cask traynook/tap/traynook
 ```
 
 If macOS blocks opening an ad-hoc build, use **System Settings → Privacy &
@@ -52,28 +51,32 @@ The optional cleanup removes the saved layout and preferences belonging to
 `io.github.mahenzon.TrayNook`. It currently leaves downloaded update caches in
 `~/Library/Caches/io.github.mahenzon.TrayNook/Updates`.
 
-## Maintenance
+## Choose a version
 
-The source repository's Homebrew workflow generates `Casks/traynook.rb` for the
-latest stable release and preserves every stable version as
-`Casks/traynook@VERSION.rb`, following
-[BroGlow's tap](https://github.com/BroGlow/homebrew-tap). App ZIPs and checksums
-remain attached to their versioned releases in the source repository; the tap
-stores installation definitions and their Git history.
-
-To switch to a historical version, quit TrayNook, uninstall the currently
-installed cask without `--zap`, and install the desired version, for example:
+Browse the cask files in this repository or list them locally after updating the tap.
 
 ```sh
-brew uninstall traynook
-brew install traynook@1.0.0
+brew tap traynook/tap
+brew update
+ls "$(brew --repository traynook/tap)/Casks"
 ```
 
-Only one version can be installed at a time because every cask installs
-`TrayNook.app`. To stay on an older version, turn off **Check automatically**
-and **Automatically download updates** in TrayNook. Saved layout and preferences
-are retained when uninstalling without `--zap`.
+All casks install `TrayNook.app`. To switch, quit the app and uninstall your
+current cask without `--zap` to keep your layout and preferences. For example,
+to switch from the default cask to version 1.0.0 once it is published, run
 
-The first stable release creates the first versioned cask. Changes to generation
-belong in the
-[TrayNook source repository](https://github.com/TrayNook/traynook).
+```sh
+brew uninstall --cask traynook
+brew install --cask traynook/tap/traynook@1.0.0
+```
+
+A prerelease uses its full version, such as `traynook/tap/traynook@1.1.0-rc.1`.
+To stay on a particular version, turn off **Check automatically** and
+**Automatically download updates** in TrayNook.
+
+## Maintenance
+
+The [release workflow](https://github.com/TrayNook/traynook/actions/workflows/release.yaml)
+checks each ZIP and checksum, then adds a permanent `Casks/traynook@VERSION.rb`.
+Only a newer stable version advances `Casks/traynook.rb`. The app archives remain
+on [GitHub Releases](https://github.com/TrayNook/traynook/releases).

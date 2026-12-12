@@ -9,6 +9,7 @@ import tempfile
 
 
 STABLE_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+RELEASE_VERSION = STABLE_VERSION + r"(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?"
 
 
 def render_cask(version: str, checksum: str, *, versioned: bool = False) -> str:
@@ -46,9 +47,9 @@ end
 '''
 
 
-def generate(args: argparse.Namespace) -> None:
-    if not re.fullmatch(STABLE_VERSION, args.version):
-        raise ValueError("Version must be stable MAJOR.MINOR.PATCH with no leading zeros.")
+def verified_checksum(args: argparse.Namespace) -> str:
+    if not re.fullmatch(RELEASE_VERSION, args.version):
+        raise ValueError("Invalid release version.")
     archive_name = f"TrayNook-{args.version}.zip"
     if args.archive.name != archive_name:
         raise ValueError(f"Archive must be named {archive_name}.")
@@ -64,39 +65,60 @@ def generate(args: argparse.Namespace) -> None:
     if digest.hexdigest() != checksum:
         raise ValueError("Archive SHA-256 does not match the checksum file.")
 
-    rendered = render_cask(args.version, checksum, versioned=args.versioned)
-    token = f"traynook@{args.version}" if args.versioned else "traynook"
-    existing = [args.current_cask] if args.current_cask is not None else []
-    if args.versioned:
-        existing.append(args.output)
-    for path in existing:
-        if not path.exists():
-            continue
-        current = path.read_bytes().decode("utf-8")
-        if not current.startswith(f'cask "{token}" do\n'):
-            raise ValueError(f"Existing cask must have the token {token}.")
-        current_version = re.search(r'^  version "(' + STABLE_VERSION + r')"$', current, re.MULTILINE)
-        current_checksum = re.search(r'^  sha256 "([0-9a-f]{64})"$', current, re.MULTILINE)
-        if current_version is None or current_checksum is None:
-            raise ValueError("Existing cask must have a stable version and an exact SHA-256.")
-        version = tuple(map(int, args.version.split(".")))
-        previous = tuple(map(int, current_version.group(1).split(".")))
-        if version < previous:
-            raise ValueError("Refusing to downgrade the Homebrew cask.")
-        if version == previous and checksum != current_checksum.group(1):
-            raise ValueError("Refusing to change the archive checksum for an existing version.")
-        if args.versioned and current != rendered:
-            raise ValueError("Refusing to change an existing versioned cask.")
+    return checksum
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output.parent, delete=False) as temporary:
+
+def check_latest(path: Path, version: str, checksum: str) -> bool:
+    if not path.exists():
+        return True
+    current = path.read_text(encoding="utf-8")
+    previous = re.search(r'^  version "(' + STABLE_VERSION + r')"$', current, re.MULTILINE)
+    digest = re.search(r'^  sha256 "([0-9a-f]{64})"$', current, re.MULTILINE)
+    if not current.startswith('cask "traynook" do\n') or not previous or not digest:
+        raise ValueError("Expected a stable traynook cask with an exact SHA-256.")
+    if version == previous[1] and checksum != digest[1]:
+        raise ValueError("Refusing to change the archive checksum for an existing version.")
+    return tuple(map(int, version.split("."))) >= tuple(map(int, previous[1].split(".")))
+
+
+def write_cask(output: Path, rendered: str) -> None:
+    if output.exists() and output.read_bytes() == rendered.encode():
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as temporary:
         temporary_path = Path(temporary.name)
         try:
             temporary.write(rendered)
             temporary.close()
-            temporary_path.replace(args.output)
+            temporary_path.replace(output)
         finally:
             temporary_path.unlink(missing_ok=True)
+
+
+def generate(args: argparse.Namespace) -> None:
+    checksum = verified_checksum(args)
+    version = args.version
+    # Validate both destinations before writing either one. Replaying a missed
+    # release can add its historical cask without moving the stable channel.
+    outputs = {}
+    if args.casks or args.versioned:
+        pinned = args.casks / f"traynook@{version}.rb" if args.casks else args.output
+        rendered = render_cask(version, checksum, versioned=True)
+        for path in (pinned, args.current_cask):
+            if path and path.exists() and path.read_bytes() != rendered.encode():
+                raise ValueError("Refusing to change an existing versioned cask.")
+        outputs[pinned] = rendered
+    if not args.versioned:
+        latest = args.casks / "traynook.rb" if args.casks else args.output
+        if "-" in version:
+            if not args.casks:
+                raise ValueError("Prereleases require a versioned cask.")
+        elif check_latest(args.current_cask or latest, version, checksum):
+            outputs[latest] = render_cask(version, checksum)
+        elif not args.casks:
+            raise ValueError("Refusing to downgrade the Homebrew cask.")
+    for path, content in outputs.items():
+        write_cask(path, content)
 
 
 def main() -> None:
@@ -104,10 +126,14 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--checksum", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--output", type=Path)
+    destination.add_argument("--casks", type=Path, help="Update a tap's Casks directory, preserving older versions.")
     parser.add_argument("--current-cask", type=Path)
     parser.add_argument("--versioned", action="store_true", help="Generate the immutable traynook@VERSION cask.")
     args = parser.parse_args()
+    if args.casks and (args.current_cask or args.versioned):
+        parser.error("--current-cask and --versioned apply only to --output.")
     try:
         generate(args)
     except (OSError, UnicodeError, ValueError) as error:

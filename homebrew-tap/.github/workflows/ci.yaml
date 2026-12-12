@@ -30,7 +30,7 @@ jobs:
           shopt -s nullglob
           casks=(Casks/*.rb)
           if [[ ${#casks[@]} -eq 0 ]]; then
-            echo 'The first stable release will create the latest and versioned casks.'
+            echo 'The first release will create a versioned cask.'
             echo 'ready=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi

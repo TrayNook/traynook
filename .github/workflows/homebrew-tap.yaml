@@ -3,10 +3,18 @@ name: Homebrew tap
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      publish:
+        required: true
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
-        description: Published stable release tag (for example v1.0.0)
+        description: Published release tag (for example v1.0.0)
         required: true
         type: string
       publish:
@@ -22,15 +30,13 @@ defaults:
     shell: bash
 
 concurrency:
-  group: homebrew-tap
+  group: homebrew-tap-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   check:
     name: Verify release and cask
-    if: >-
-      github.repository == 'TrayNook/traynook' &&
-      (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    if: github.repository == 'TrayNook/traynook'
     runs-on: macos-15
     timeout-minutes: 20
     outputs:
@@ -40,6 +46,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
+      - name: Require manual tap updates to run from the default branch
+        if: inputs.publish && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo '::error::Select the default branch to publish a tap update.'
+          exit 1
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -48,42 +59,21 @@ jobs:
       - name: Record the checked automation commit
         id: source
         run: printf 'commit=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Require a public stable release from a verified tag
+      - name: Verify the published release and signed tag
         id: release
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          metadata=$(Scripts/release-metadata.sh "$RELEASE_TAG")
-          if [[ "$RELEASE_TAG" == *-* ]]; then
-            echo '::error::The Homebrew cask accepts stable releases only.'
-            exit 1
-          fi
+          Scripts/release-metadata.sh "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          Scripts/verify-release-tag.sh "$RELEASE_TAG"
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != false ]]; then
             echo '::error::Homebrew requires publicly downloadable release assets.'
             exit 1
           fi
-          published_tag=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json tagName,isDraft,isPrerelease \
-            --jq 'select(.isDraft == false and .isPrerelease == false) | .tagName')
-          if [[ "$published_tag" != "$RELEASE_TAG" ]]; then
-            echo '::error::The tag must have a published stable GitHub release.'
-            exit 1
-          fi
-          tag_object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
-            --jq '.object | select(.type == "tag") | .sha')
-          if [[ -z "$tag_object" ]]; then
-            echo '::error::Release tags must be signed annotated tags.'
-            exit 1
-          fi
-          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" \
-            --jq 'select(.verification.verified == true and .object.type == "commit") | .object.sha')
-          if [[ ! "$tag_commit" =~ ^[a-f0-9]{40}$ ]]; then
-            echo '::error::GitHub must verify the release tag signature and commit.'
-            exit 1
-          fi
-          git merge-base --is-ancestor "$tag_commit" "origin/$DEFAULT_BRANCH"
-          printf '%s\n' "$metadata" >> "$GITHUB_OUTPUT"
-      - name: Download release assets and generate latest and versioned casks
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "$RELEASE_TAG" \
+              '.tagName == $tag and (.isDraft | not) and .isPrerelease == ($tag | contains("-"))'
+      - name: Download release assets and generate casks
         env:
           VERSION: ${{ steps.release.outputs.release_version }}
         run: |
@@ -94,11 +84,7 @@ jobs:
           python3 Scripts/homebrew-cask.py --version "$VERSION" \
             --archive "$RUNNER_TEMP/release/$archive" \
             --checksum "$RUNNER_TEMP/release/$archive.sha256" \
-            --output "$RUNNER_TEMP/cask/traynook.rb"
-          python3 Scripts/homebrew-cask.py --version "$VERSION" \
-            --archive "$RUNNER_TEMP/release/$archive" \
-            --checksum "$RUNNER_TEMP/release/$archive.sha256" \
-            --output "$RUNNER_TEMP/cask/traynook@$VERSION.rb" --versioned
+            --casks "$RUNNER_TEMP/cask"
       - name: Check Homebrew style, audit, installation, and app signature
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
@@ -108,10 +94,11 @@ jobs:
           brew tap-new --no-git traynook/ci
           tap_path=$(brew --repository traynook/ci)
           mkdir -p "$tap_path/Casks"
-          cp "$RUNNER_TEMP/cask/traynook.rb" "$RUNNER_TEMP/cask/traynook@$VERSION.rb" "$tap_path/Casks/"
+          cp "$RUNNER_TEMP/cask/"*.rb "$tap_path/Casks/"
           brew trust --tap traynook/ci
-          brew style --cask traynook/ci/traynook "traynook/ci/traynook@$VERSION"
-          for token in traynook "traynook@$VERSION"; do
+          for file in "$RUNNER_TEMP/cask/"*.rb; do
+            token=$(basename "$file" .rb)
+            brew style --cask "traynook/ci/$token"
             # The built-in conflict audit clones all of homebrew/core.
             status=$(curl --silent --show-error --location --retry 3 \
               --connect-timeout 10 --max-time 30 --output /dev/null --write-out '%{http_code}' \
@@ -125,6 +112,8 @@ jobs:
             # Both casks install TrayNook.app, so test them one at a time.
             brew install --cask "traynook/ci/$token"
             codesign --verify --deep --strict "/Applications/TrayNook.app"
+            lipo "/Applications/TrayNook.app/Contents/MacOS/TrayNook" -verify_arch arm64 x86_64
+            [[ "$(plutil -extract CFBundleShortVersionString raw /Applications/TrayNook.app/Contents/Info.plist)" == "${VERSION%%-*}" ]]
             distribution=$(plutil -extract TrayNookDistribution raw "/Applications/TrayNook.app/Contents/Info.plist")
             case "$distribution" in
               adhoc)
@@ -152,7 +141,7 @@ jobs:
     needs: check
     if: >-
       github.event_name == 'release' ||
-      (inputs.publish && github.ref_name == github.event.repository.default_branch)
+      (inputs.publish && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: homebrew
@@ -182,30 +171,5 @@ jobs:
         with:
           name: homebrew-release
           path: generated
-      - name: Prevent downgrades and changes to release history
-        run: |
-          python3 source/Scripts/homebrew-cask.py --version "$VERSION" \
-            --archive "generated/release/TrayNook-$VERSION.zip" \
-            --checksum "generated/release/TrayNook-$VERSION.zip.sha256" \
-            --output candidate/traynook.rb --current-cask tap/Casks/traynook.rb
-          python3 source/Scripts/homebrew-cask.py --version "$VERSION" \
-            --archive "generated/release/TrayNook-$VERSION.zip" \
-            --checksum "generated/release/TrayNook-$VERSION.zip.sha256" \
-            --output "candidate/traynook@$VERSION.rb" \
-            --current-cask "tap/Casks/traynook@$VERSION.rb" --versioned
-          cmp candidate/traynook.rb generated/cask/traynook.rb
-          cmp "candidate/traynook@$VERSION.rb" "generated/cask/traynook@$VERSION.rb"
-      - name: Commit the verified latest and versioned casks
-        working-directory: tap
-        run: |
-          mkdir -p Casks
-          cp ../candidate/traynook.rb "../candidate/traynook@$VERSION.rb" Casks/
-          git add -- Casks/traynook.rb "Casks/traynook@$VERSION.rb"
-          if git diff --cached --quiet; then
-            echo 'The Homebrew tap already has these casks.'
-            exit 0
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Update TrayNook to $VERSION"
-          git push origin HEAD:master
+      - name: Add immutable history and advance stable only when newer
+        run: source/Scripts/sync-homebrew-tap.sh "$VERSION" generated tap

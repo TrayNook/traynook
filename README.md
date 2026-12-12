@@ -5,12 +5,14 @@ to a dropdown, or hide them. Universal app for Intel and Apple silicon.
 
 ## Install
 
-Homebrew installation will be available after the first stable release.
+Install TrayNook with [Homebrew](https://brew.sh/) once the first stable release is in the tap.
 
 ```sh
-brew tap traynook/tap
-brew install traynook
+brew install --cask traynook/tap/traynook
 ```
+
+The [TrayNook tap](https://github.com/TrayNook/homebrew-tap) keeps a cask
+for each version, including prereleases. See [switching versions](docs/RELEASING.md#install-or-switch-versions).
 
 Public releases are ad-hoc signed by default and distributed free through GitHub
 and this custom tap. If macOS blocks opening, use **System Settings → Privacy &

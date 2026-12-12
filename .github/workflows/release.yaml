@@ -1,8 +1,19 @@
 name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag to sign on master (v1.2.3 or v1.2.3-rc.1)
+        required: true
+        type: string
+      publish:
+        description: Publish after draft review and update the Homebrew tap
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -12,48 +23,58 @@ defaults:
     shell: bash
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   prepare:
-    name: Validate release tag
+    name: Sign or validate release tag
     if: github.repository == 'TrayNook/traynook'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: release-tag
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     outputs:
+      tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.metadata.outputs.version }}
       release_version: ${{ steps.metadata.outputs.release_version }}
       prerelease: ${{ steps.metadata.outputs.prerelease }}
       commit: ${{ steps.tag.outputs.commit }}
     steps:
+      - name: Require manual releases to run from the default branch
+        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo "::error::Select $DEFAULT_BRANCH in Run workflow."
+          exit 1
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: ${{ github.event_name == 'workflow_dispatch' }}
       - name: Read release version
         id: metadata
-        run: Scripts/release-metadata.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+        run: Scripts/release-metadata.sh "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - name: Sign a new tag at the selected commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TRAYNOOK_TAG_SIGNING_KEY: ${{ secrets.TRAYNOOK_TAG_SIGNING_KEY }}
+          TRAYNOOK_TAG_EMAIL: ${{ vars.TRAYNOOK_TAG_EMAIL }}
+        run: Scripts/create-release-tag.sh "$RELEASE_TAG"
       - name: Require a verified signed tag on the default branch
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          tag_object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" \
-            --jq '.object | select(.type == "tag") | .sha')
-          if [[ -z "$tag_object" ]]; then
-            echo '::error::Release tags must be signed annotated tags.'
+          commit=$(Scripts/verify-release-tag.sh "$RELEASE_TAG")
+          if [[ "$GITHUB_EVENT_NAME" == push && "$commit" != "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]; then
+            echo '::error::Release tag changed after the push.'
             exit 1
           fi
-          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" \
-            --jq 'select(.verification.verified == true and .object.type == "commit") | .object.sha')
-          if [[ "$tag_commit" != "$(git rev-parse HEAD)" ]]; then
-            echo '::error::GitHub must verify the tag signature and its target commit.'
-            exit 1
-          fi
-          git merge-base --is-ancestor "$tag_commit" "origin/$DEFAULT_BRANCH"
-          printf 'commit=%s\n' "$tag_commit" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\ncommit=%s\n' "$RELEASE_TAG" "$commit" >> "$GITHUB_OUTPUT"
 
   release:
     name: Build and create release draft
@@ -61,9 +82,12 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     environment: release
+    outputs:
+      assets: ${{ steps.draft.outputs.assets }}
     permissions:
       contents: write
     env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       TRAYNOOK_VERSION: ${{ needs.prepare.outputs.version }}
       TRAYNOOK_RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
       TRAYNOOK_BUILD: ${{ github.run_number }}
@@ -79,23 +103,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+          if is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
             if [[ "$is_draft" != true ]]; then
               echo '::error::This tag already has a published release. Use a new version tag.'
               exit 1
             fi
           fi
-      - name: Configure distribution and update signing
-        env:
-          TRAYNOOK_UPDATE_PRIVATE_KEY_FILE: ${{ runner.temp }}/traynook-update-key
-          TRAYNOOK_UPDATE_PRIVATE_KEY: ${{ secrets.TRAYNOOK_UPDATE_PRIVATE_KEY }}
+      - name: Check distribution and update verification key
         run: |
           case "$TRAYNOOK_DISTRIBUTION" in
             adhoc|notarized) ;;
             *) echo '::error::TRAYNOOK_DISTRIBUTION must be adhoc or notarized.'; exit 1 ;;
           esac
-          if [[ -z "$TRAYNOOK_UPDATE_PUBLIC_KEY" || -z "$TRAYNOOK_UPDATE_PRIVATE_KEY" ]]; then
-            echo '::error::Set the update public key variable and protected private key secret.'
+          if [[ -z "$TRAYNOOK_UPDATE_PUBLIC_KEY" ]]; then
+            echo '::error::Set the TRAYNOOK_UPDATE_PUBLIC_KEY variable.'
+            exit 1
+          fi
+      - name: Configure stable update signing
+        if: needs.prepare.outputs.prerelease == 'false'
+        env:
+          TRAYNOOK_UPDATE_PRIVATE_KEY_FILE: ${{ runner.temp }}/traynook-update-key
+          TRAYNOOK_UPDATE_PRIVATE_KEY: ${{ secrets.TRAYNOOK_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$TRAYNOOK_UPDATE_PRIVATE_KEY" ]]; then
+            echo '::error::Set the protected TRAYNOOK_UPDATE_PRIVATE_KEY secret.'
             exit 1
           fi
           umask 077
@@ -150,6 +181,7 @@ jobs:
       - name: Test, build Universal 2, package, and verify
         run: Scripts/release.sh
       - name: Create or update GitHub draft
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
@@ -159,20 +191,28 @@ jobs:
           if [[ "$PRERELEASE" == false ]]; then
             assets+=(dist/appcast.xml)
           fi
+          # Match each exact file to the digest reported by GitHub at publication.
+          manifest=$(shasum -a 256 "${assets[@]}" |
+            jq -Rnc '[inputs | split("  dist/") | {(.[1]): ("sha256:" + .[0])}] | add')
+          printf 'assets=%s\n' "$manifest" >> "$GITHUB_OUTPUT"
           (cd dist && shasum -a 256 -c "TrayNook-$TRAYNOOK_RELEASE_VERSION.zip.sha256")
-          if is_draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+          if is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft); then
             if [[ "$is_draft" != true ]]; then
               echo '::error::This release was published during the build. Assets will not be replaced.'
               exit 1
             fi
-            draft_body=$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)
+            draft_body=$(gh release view "$RELEASE_TAG" --json body --jq .body)
             if [[ "$TRAYNOOK_DISTRIBUTION" == adhoc && "$draft_body" == *'Universal 2 app, signed with Developer ID, notarized, and stapled.'* ]] ||
               [[ "$TRAYNOOK_DISTRIBUTION" == notarized && "$draft_body" == *'Universal 2 app with ad-hoc integrity signing; not notarized by Apple.'* ]]; then
               echo '::error::The draft describes a different distribution mode. Review its notes before replacing its assets.'
               exit 1
             fi
-            gh release edit "$GITHUB_REF_NAME" --prerelease="$PRERELEASE"
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+            # Keep reviewer edits, but refresh generated metadata on a new run.
+            printf '%s\n' "$draft_body" | sed -E \
+              "s/^Marketing version: [0-9.]+\. Build: [0-9]+\.$/Marketing version: $TRAYNOOK_VERSION. Build: $TRAYNOOK_BUILD./" \
+              > "$RUNNER_TEMP/traynook-release-notes.md"
+            gh release edit "$RELEASE_TAG" --prerelease="$PRERELEASE" --notes-file "$RUNNER_TEMP/traynook-release-notes.md"
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           else
             if [[ "$TRAYNOOK_DISTRIBUTION" == notarized ]]; then
               distribution_note='Universal 2 app, signed with Developer ID, notarized, and stapled.'
@@ -183,19 +223,21 @@ jobs:
           $distribution_note
           Marketing version: $TRAYNOOK_VERSION. Build: $TRAYNOOK_BUILD.
 
-          Before publishing, record the exact macOS versions and hardware tested,
-          known limitations, and acceptance results required by docs/RELEASING.md.
+          Swift tests and packaged-app smoke test passed on macOS $(sw_vers -productVersion)
+          ($(sw_vers -buildVersion)), $(uname -m), GitHub-hosted $(sysctl -n hw.model).
+          Other hardware and display configurations are best effort.
+          See the [installation instructions](https://github.com/TrayNook/traynook#install).
           EOF
             options=(--draft --verify-tag --title "TrayNook $TRAYNOOK_RELEASE_VERSION" \
               --generate-notes --notes-file "$RUNNER_TEMP/traynook-release-notes.md")
             if [[ "$PRERELEASE" == true ]]; then
               options+=(--prerelease)
             fi
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${options[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" "${options[@]}"
           fi
-          release_url=$(gh release view "$GITHUB_REF_NAME" --json url --jq .url)
+          release_url=$(gh release view "$RELEASE_TAG" --json url --jq .url)
           printf '### Release draft ready\n\n[Review %s](%s) — build %s.\n' \
-            "$GITHUB_REF_NAME" "$release_url" "$TRAYNOOK_BUILD" >> "$GITHUB_STEP_SUMMARY"
+            "$RELEASE_TAG" "$release_url" "$TRAYNOOK_BUILD" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove temporary credentials
         if: always()
         env:
@@ -206,3 +248,40 @@ jobs:
           if [[ "$TRAYNOOK_DISTRIBUTION" == notarized && -f "$TRAYNOOK_NOTARY_KEYCHAIN" ]]; then
             security delete-keychain "$TRAYNOOK_NOTARY_KEYCHAIN"
           fi
+
+  publish:
+    name: Publish reviewed draft
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-publish
+    # Serialize the comparison and update of the stable Sparkle feed.
+    concurrency:
+      group: publish-${{ needs.prepare.outputs.prerelease == 'true' && needs.prepare.outputs.tag || 'stable' }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the reviewed assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          ASSET_MANIFEST: ${{ needs.release.outputs.assets }}
+        run: Scripts/publish-release.sh "$TAG" "$COMMIT" "$ASSET_MANIFEST"
+
+  homebrew:
+    # Releases published with GITHUB_TOKEN do not trigger another release event.
+    needs: [prepare, publish]
+    uses: ./.github/workflows/homebrew-tap.yaml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      publish: true
