@@ -158,17 +158,22 @@ final class NativeMenuBarController: NSObject {
   }
 
   /// Observational reads may wait off-main; input actions never consume this result.
-  func inspectLatest(_ items: [ClassifiedSourceItem]) async -> Inspection? {
-    guard !isBusy, !Task.isCancelled else { return nil }
-    guard let seed = environmentSeed() else { return inspect(items, in: nil) }
+  func inspectLatest(_ items: [ClassifiedSourceItem]) async
+    -> Result<Inspection, DiagnosticHistory.NativeInspectionRefusal> {
+    guard !isBusy, !Task.isCancelled else { return .failure(.operationState) }
+    guard let seed = environmentSeed() else { return .success(inspect(items, in: nil)) }
     let sourceIDs = items.compactMap(\.observation.statusWindowIdentifier)
     let requestedIDs = Array(Set(seed.windowIDs + sourceIDs)).sorted()
     let windows = await metadataReader.read(requestedIDs)
-    guard !Task.isCancelled, !isBusy, environmentSeed() == seed else { return nil }
-    guard let windows, Self.preservesWindowBindings(of: items, in: windows) else {
-      return seed.boundaryID == nil ? inspect(items, in: nil) : nil
+    guard !Task.isCancelled, !isBusy else { return .failure(.operationState) }
+    guard environmentSeed() == seed else { return .failure(.environmentChanged) }
+    if let windows {
+      if let refusal = Self.windowBindingRefusal(of: items, in: windows) {
+        return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(refusal)
+      }
+      return .success(inspect(items, seed: seed, windows: windows))
     }
-    return inspect(items, seed: seed, windows: windows)
+    return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(.metadataUnavailable)
   }
 
   private func inspect(_ items: [ClassifiedSourceItem], seed: MenuBarEnvironmentSeed,
@@ -196,17 +201,20 @@ final class NativeMenuBarController: NSObject {
       afterLauncher: visible.filter { $0.x >= launcher.midX }.map(\.key))
   }
 
-  static func preservesWindowBindings(of items: [ClassifiedSourceItem], in windows: [WindowMetadata]) -> Bool {
+  static func windowBindingRefusal(of items: [ClassifiedSourceItem], in windows: [WindowMetadata])
+    -> DiagnosticHistory.NativeInspectionRefusal? {
     let byID = Dictionary(grouping: windows, by: \.id)
-    return items.allSatisfy { item in
+    for item in items {
       let observation = item.observation
-      guard let id = observation.statusWindowIdentifier else { return true }
-      guard let matches = byID[id], matches.count == 1 else { return false }
+      guard let id = observation.statusWindowIdentifier else { continue }
+      guard let matches = byID[id] else { return .windowMissing }
+      guard matches.count == 1 else { return .windowAmbiguous }
       let window = matches[0]
       // The scanner and the targeted read both get source visibility from WindowServer.
-      return window.pid == observation.processIdentifier
-        && (observation.isOnscreen.map { $0 == window.isVisible } ?? true)
+      guard window.pid == observation.processIdentifier else { return .ownerChanged }
+      if let visible = observation.isOnscreen, visible != window.isVisible { return .visibilityChanged }
     }
+    return nil
   }
 
   private func inspect(_ items: [ClassifiedSourceItem], in environment: MenuBarEnvironment?) -> Inspection {

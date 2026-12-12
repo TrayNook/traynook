@@ -434,7 +434,8 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func verifyConcealmentDuringInventoryFailure(_ failure: DiagnosticHistory.InventoryFailure) async {
+  private func verifyConcealmentDuringInventoryFailure(_ failure: DiagnosticHistory.InventoryFailure,
+    inspectionRefusal: DiagnosticHistory.NativeInspectionRefusal? = nil) async {
     let requiringScan = failure == .discoveryDeadline
     guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy else { return }
     let generation = scanGeneration
@@ -466,7 +467,7 @@ final class AppModel: ObservableObject {
       modelLog.notice("\(description, privacy: .public) with unchanged native sources; keeping items concealed")
       return
     }
-    revealForInventoryRecovery(.inventoryUnavailable(cause))
+    revealForInventoryRecovery(.inventoryUnavailable(cause, inspectionRefusal: granted ? inspectionRefusal : nil))
     if !granted {
       message = L("Grant Accessibility to discover and organize menu-bar items.")
     } else if failure == .discoveryDeadline {
@@ -546,7 +547,7 @@ final class AppModel: ObservableObject {
     guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
     let revision = observationRevision
     let generation = scanGeneration
-    let inspection = await native.inspectLatest(prepared.observed)
+    let result = await native.inspectLatest(prepared.observed)
     guard !Task.isCancelled,
       !busy, revision == observationRevision, generation == scanGeneration else { return false }
     guard currentAccessibilityPermission() else {
@@ -557,10 +558,14 @@ final class AppModel: ObservableObject {
     let geometryUnavailable = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
     let inventoryUnavailable = NativeMenuActionError.inventoryUnavailable.localizedDescription
     let isFresh = Date().timeIntervalSince(snapshot.capturedAt) <= 3
-    guard let inspection, isFresh else {
+    guard case .success(let inspection) = result, isFresh else {
       scanComplete = false
       if concealed {
-        await verifyConcealmentDuringInventoryFailure(isFresh ? .nativeInspectionUnavailable : .staleSnapshot)
+        if isFresh, case .failure(let refusal) = result {
+          await verifyConcealmentDuringInventoryFailure(.nativeInspectionUnavailable, inspectionRefusal: refusal)
+        } else {
+          await verifyConcealmentDuringInventoryFailure(.staleSnapshot)
+        }
       } else {
         message = inventoryUnavailable
       }
@@ -1010,7 +1015,8 @@ final class AppModel: ObservableObject {
 
   private enum RevealCause {
     case userReveal, environmentChange, identityChanged, geometryUnavailable, identityReview, operationFailure
-    case inventoryUnavailable(DiagnosticHistory.InventoryFailure)
+    case inventoryUnavailable(DiagnosticHistory.InventoryFailure,
+      inspectionRefusal: DiagnosticHistory.NativeInspectionRefusal? = nil)
   }
 
   private func revealForInventoryRecovery(_ cause: RevealCause, affectedBundles: [String] = []) {
@@ -1034,18 +1040,19 @@ final class AppModel: ObservableObject {
   }
 
   private func recordConcealmentReveal(_ cause: RevealCause) -> DiagnosticsReport.Reason {
-    let (reason, code, inventoryFailure): (DiagnosticsReport.Reason, DiagnosticHistory.Reason,
-      DiagnosticHistory.InventoryFailure?) = switch cause {
-    case .userReveal: (.userReveal, .userReveal, nil)
-    case .environmentChange: (.environmentChange, .environmentChange, nil)
-    case .inventoryUnavailable(let failure): (.inventoryUnavailable, .inventoryUnavailable, failure)
-    case .identityChanged: (.identityChanged, .identityChanged, nil)
-    case .geometryUnavailable: (.geometryUnavailable, .geometryUnavailable, nil)
-    case .identityReview: (.identityReview, .identityReview, nil)
-    case .operationFailure: (.operationFailure, .operationFailure, nil)
+    let (reason, code, inventoryFailure, refusal): (DiagnosticsReport.Reason, DiagnosticHistory.Reason,
+      DiagnosticHistory.InventoryFailure?, DiagnosticHistory.NativeInspectionRefusal?) = switch cause {
+    case .userReveal: (.userReveal, .userReveal, nil, nil)
+    case .environmentChange: (.environmentChange, .environmentChange, nil, nil)
+    case .inventoryUnavailable(let failure, let detail): (.inventoryUnavailable, .inventoryUnavailable, failure, detail)
+    case .identityChanged: (.identityChanged, .identityChanged, nil, nil)
+    case .geometryUnavailable: (.geometryUnavailable, .geometryUnavailable, nil, nil)
+    case .identityReview: (.identityReview, .identityReview, nil, nil)
+    case .operationFailure: (.operationFailure, .operationFailure, nil, nil)
     }
     if concealed {
-      diagnosticHistory.record(.concealment, outcome: .changed, reason: code, inventoryFailure: inventoryFailure)
+      diagnosticHistory.record(.concealment, outcome: .changed, reason: code, inventoryFailure: inventoryFailure,
+        nativeInspectionRefusal: refusal)
     }
     return reason
   }

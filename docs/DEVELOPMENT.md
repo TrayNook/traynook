@@ -125,7 +125,14 @@ history records fixed operation/scan result codes, timestamps, retry outcomes,
 affected bundle/process identifiers, and aggregate timing/count metrics. It is
 also updated when the model changes from concealed to revealed, with a fixed
 reason code; debounce polls and repeated revealed-state cleanup add no such event.
-It is capped at 1 MiB and expires entries after seven days; the size cap can evict
+For a `nativeInspectionUnavailable` reveal, the optional `nativeInspectionRefusal`
+field distinguishes a changed environment or operation state, unavailable
+metadata, a missing or ambiguous window, and an owner or visibility change.
+An unavailable read alone cannot establish a timeout. Older records omit this
+field. The diagnostic uses the same sample that triggered the decision and
+adds no window identifiers or extra queries.
+
+The default history expires entries after seven days. The 1 MiB cap can evict
 older entries sooner. Writes run on a serial utility queue, and the file is
 private to the current user. Malformed, newer-schema, oversized, or inaccessible
 existing histories are preserved and recording stops with a fixed log message.

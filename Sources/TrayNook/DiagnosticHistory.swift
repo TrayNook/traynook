@@ -22,6 +22,10 @@ final class DiagnosticHistory: @unchecked Sendable {
   enum InventoryFailure: String, Codable, Sendable {
     case discoveryDeadline, staleSnapshot, nativeInspectionUnavailable, permissionDenied, scanIncomplete
   }
+  enum NativeInspectionRefusal: String, Codable, Error {
+    case operationState, environmentChanged, metadataUnavailable
+    case windowMissing, windowAmbiguous, ownerChanged, visibilityChanged
+  }
   enum SelectedReturnRefusal: String, Codable, Sendable {
     case operationState, windowBindings, controlGeometry, sourceWindowState, selectedAccessibility
     case nativeStateChanged, returnAnchor, targetedMove, returnPosition
@@ -72,6 +76,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let metrics: ScanMetrics?
     let scanAgeMilliseconds: Double?
     let inventoryFailure: InventoryFailure?
+    let nativeInspectionRefusal: NativeInspectionRefusal?
     let selectedReturnRefusal: SelectedReturnRefusal?
     let savedLayoutRefusal: SavedLayoutRefusal?
     let controlGeometryRefusal: ControlGeometryRefusal?
@@ -125,6 +130,7 @@ final class DiagnosticHistory: @unchecked Sendable {
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
     scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil,
+    nativeInspectionRefusal: NativeInspectionRefusal? = nil,
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
     controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil) {
     guard url != nil else { return }
@@ -132,7 +138,8 @@ final class DiagnosticHistory: @unchecked Sendable {
       bundleIdentifier: Self.bundleIdentifier(bundleIdentifier), operationID: operationID,
       metrics: metrics.map(Self.sanitized), scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
-      }, inventoryFailure: inventoryFailure, selectedReturnRefusal: selectedReturnRefusal,
+      }, inventoryFailure: inventoryFailure, nativeInspectionRefusal: nativeInspectionRefusal,
+      selectedReturnRefusal: selectedReturnRefusal,
       savedLayoutRefusal: savedLayoutRefusal, controlGeometryRefusal: controlGeometryRefusal,
       activationRefusal: activationRefusal)
     queue.async { self.append(event) }

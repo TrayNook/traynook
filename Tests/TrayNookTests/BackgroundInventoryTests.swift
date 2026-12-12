@@ -32,7 +32,8 @@ struct BackgroundInventoryTests {
       : NativeMenuActionError.inventoryUnavailable.localizedDescription))
     #expect(model.layout == saved)
     #expect(model.items == originalItems)
-    try await expectRevealCause(in: fixture, equals: concealed ? "nativeInspectionUnavailable" : nil)
+    try await expectRevealCause(in: fixture, equals: concealed ? "nativeInspectionUnavailable" : nil,
+      inspectionRefusal: "metadataUnavailable")
 
     model.native.reveal(keepBoundaryVisible: true)
     let queued = fixture.begin(extra: "example.also-obsolete")
@@ -214,14 +215,18 @@ struct BackgroundInventoryTests {
     return try #require(pending.outcome.result as Bool?)
   }
 
-  private func expectRevealCause(in fixture: InventoryFixture, equals cause: String?) async throws {
-    let reveals = try await fixture.history.read().filter { $0.category == .concealment }
+  private func expectRevealCause(in fixture: InventoryFixture, equals cause: String?,
+    inspectionRefusal: String? = nil) async throws {
+    _ = try await fixture.history.read()
+    let url = try #require(fixture.history.url)
+    let reveals = try await DiagnosticHistory(url: url).read().filter { $0.category == .concealment }
     if let cause {
       let reveal = try #require(reveals.first)
       #expect(reveals.count == 1)
       #expect(reveal.reason == .inventoryUnavailable)
       let record = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(reveal)) as? [String: Any])
       #expect(record["inventoryFailure"] as? String == cause)
+      #expect(record["nativeInspectionRefusal"] as? String == inspectionRefusal)
     } else {
       #expect(reveals.isEmpty)
     }

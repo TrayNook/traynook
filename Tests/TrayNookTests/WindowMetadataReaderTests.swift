@@ -35,16 +35,19 @@ struct WindowMetadataTests {
     }
     let frame = CGRect(x: -100, y: 0, width: 24, height: 24)
     let original = WindowMetadata(id: 10, pid: 100, frame: frame, isVisible: false)
-    #expect(NativeMenuBarController.preservesWindowBindings(of: [source(window: nil)], in: []))
-    #expect(NativeMenuBarController.preservesWindowBindings(of: [source(window: 10)], in: [original]))
-    #expect(!NativeMenuBarController.preservesWindowBindings(of: [source(window: 10)], in: []))
-    #expect(!NativeMenuBarController.preservesWindowBindings(of: [source(window: 10)],
-      in: [WindowMetadata(id: 10, pid: 200, frame: frame, isVisible: false)]))
-    #expect(!NativeMenuBarController.preservesWindowBindings(of: [source(window: 10)], in: [original, original]))
     let visible = WindowMetadata(id: 10, pid: 100, frame: frame.insetBy(dx: -8, dy: -4), isVisible: true)
-    #expect(NativeMenuBarController.preservesWindowBindings(of: [source(window: 10, onscreen: true)], in: [visible]))
-    #expect(!NativeMenuBarController.preservesWindowBindings(of: [source(window: 10, onscreen: true)], in: [original]))
-    #expect(!NativeMenuBarController.preservesWindowBindings(of: [source(window: 10, onscreen: false)], in: [visible]))
+    let replaced = WindowMetadata(id: 10, pid: 200, frame: frame, isVisible: false)
+    let bound = source(window: 10)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [source(window: nil)], in: []) == nil)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [original]) == nil)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: []) == .windowMissing)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [replaced]) == .ownerChanged)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [original, original]) == .windowAmbiguous)
+    let onscreen = source(window: 10, onscreen: true)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [onscreen], in: [visible]) == nil)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [onscreen], in: [original]) == .visibilityChanged)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [source(window: 10, onscreen: false)],
+      in: [visible]) == .visibilityChanged)
   }
 
   private func dictionary(id: UInt32, frame: CGRect, visible: Bool) -> [String: Any] {
@@ -275,7 +278,7 @@ struct LatestNativeInspectionTests {
     let unchanged = Task { await native.inspectLatest([]) }
     try await waitUntil { probe.calls.count == 1 }
     probe.release()
-    #expect(await unchanged.value != nil)
+    _ = try await unchanged.value.get()
 
     let resized = Task { await native.inspectLatest([]) }
     try await waitUntil { probe.calls.count == 2 }
@@ -283,7 +286,7 @@ struct LatestNativeInspectionTests {
     launcher.length = 64
     try await waitUntil { launcher.button?.bounds.width != width }
     probe.release()
-    #expect(await resized.value == nil)
+    #expect(await resized.value == .failure(.environmentChanged))
 
     let sourceID = UInt32.max
     let sources = IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "100:fixture",
@@ -295,12 +298,12 @@ struct LatestNativeInspectionTests {
     try await waitUntil { probe.calls.count == 3 }
     #expect(probe.calls.last?.contains(sourceID) == true)
     probe.release()  // The fresh window metadata reports it visible.
-    #expect(await visibilityChanged.value == nil)
+    #expect(await visibilityChanged.value == .failure(.visibilityChanged))
 
     let revealed = Task { await native.inspectLatest([]) }
     try await waitUntil { probe.calls.count == 4 }
     native.reveal()
-    #expect(await revealed.value == nil)
+    #expect(await revealed.value == .failure(.environmentChanged))
     probe.release()
     #expect(probe.maximumConcurrent == 1)
   }
