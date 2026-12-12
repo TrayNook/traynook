@@ -106,8 +106,8 @@ final class DiagnosticHistory: @unchecked Sendable {
   private let queue = DispatchQueue(label: "io.github.mahenzon.TrayNook.diagnostic-history", qos: .utility)
   private var loaded = false
   private var failure: StorageError?
-  private var events: [Event] = []
-  private var lines: [Data] = []
+  private var records: [(event: Event, line: Data)] = []
+  private var oldestTimestamp = Date.distantFuture
   private var byteCount = 0
   private static let header = Data("{\"schemaVersion\":1}\n".utf8)
   private static let log = Logger(subsystem: "io.github.mahenzon.TrayNook", category: "diagnostic-history")
@@ -146,7 +146,7 @@ final class DiagnosticHistory: @unchecked Sendable {
         if let failure = self.failure { continuation.resume(throwing: failure) }
         else {
           let cutoff = self.now().addingTimeInterval(-self.retention)
-          continuation.resume(returning: self.events.filter { $0.timestamp >= cutoff })
+          continuation.resume(returning: self.records.compactMap { $0.event.timestamp >= cutoff ? $0.event : nil })
         }
       }
     }
@@ -166,19 +166,21 @@ final class DiagnosticHistory: @unchecked Sendable {
       }
       let data = try Data(contentsOf: url)
       guard data.count <= maximumBytes else { throw StorageError.oversized }
-      let records = data.split(separator: 10, omittingEmptySubsequences: false)
-      guard records.last?.isEmpty == true, let first = records.first else { throw StorageError.malformed }
+      let lines = data.split(separator: 10, omittingEmptySubsequences: false)
+      guard lines.last?.isEmpty == true, let first = lines.first else { throw StorageError.malformed }
       struct Header: Decodable { let schemaVersion: Int }
-      let header = try JSONDecoder().decode(Header.self, from: Data(first))
+      let decoder = JSONDecoder()
+      let header = try decoder.decode(Header.self, from: Data(first))
       guard header.schemaVersion == 1 else { throw StorageError.newerSchema }
-      for record in records.dropFirst().dropLast() {
-        let event = try JSONDecoder().decode(Event.self, from: Data(record))
+      for record in lines.dropFirst().dropLast() {
+        let event = try decoder.decode(Event.self, from: Data(record))
         guard event.timestamp.timeIntervalSince1970.isFinite,
           event.bundleIdentifier == Self.bundleIdentifier(event.bundleIdentifier),
           event.metrics == event.metrics.map(Self.sanitized),
           event.scanAgeMilliseconds.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw StorageError.malformed }
-        events.append(event)
-        var line = Data(record); line.append(10); lines.append(line)
+        var line = Data(record); line.append(10)
+        records.append((event, line))
+        oldestTimestamp = min(oldestTimestamp, event.timestamp)
       }
       byteCount = data.count
     } catch { setFailure(error) }
@@ -191,36 +193,43 @@ final class DiagnosticHistory: @unchecked Sendable {
       var line = try JSONEncoder().encode(event); line.append(10)
       guard line.count + Self.header.count <= maximumBytes else { return }
       let cutoff = now().addingTimeInterval(-retention)
-      let oldCount = events.count
-      var keptEvents: [Event] = [], keptLines: [Data] = []
-      for (existing, data) in zip(events, lines) where existing.timestamp >= cutoff {
-        keptEvents.append(existing); keptLines.append(data)
-      }
-      events = keptEvents; lines = keptLines
-      byteCount = Self.header.count + lines.reduce(0) { $0 + $1.count }
-      if byteCount + line.count > maximumBytes {
-        // Keep headroom so a full history does not rewrite its entire byte cap on every event.
-        let target = max(maximumBytes / 2, Self.header.count + line.count)
-        while byteCount + line.count > target, !lines.isEmpty {
-          byteCount -= lines.removeFirst().count
-          events.removeFirst()
+      // Use the actual loaded byte count (including the original header). A clock
+      // adjustment can put the oldest event anywhere in append order.
+      if oldestTimestamp < cutoff || byteCount + line.count > maximumBytes
+        || !FileManager.default.fileExists(atPath: url.path) {
+        records.removeAll { $0.event.timestamp < cutoff }
+        var size = Self.header.count + line.count + records.reduce(0) { $0 + $1.line.count }
+        if size > maximumBytes {
+          // Leave headroom and discard the prefix in one move.
+          let target = max(maximumBytes / 2, Self.header.count + line.count)
+          var discard = 0
+          while size > target {
+            size -= records[discard].line.count
+            discard += 1
+          }
+          records.removeFirst(discard)
         }
-      }
-      let compact = events.count != oldCount || !FileManager.default.fileExists(atPath: url.path)
-      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      if compact {
         var data = Self.header
-        for existing in lines { data.append(existing) }
+        data.reserveCapacity(size)
+        oldestTimestamp = .distantFuture
+        for record in records {
+          data.append(record.line)
+          oldestTimestamp = min(oldestTimestamp, record.event.timestamp)
+        }
         data.append(line)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        byteCount = data.count
       } else {
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: line)
+        byteCount += line.count
       }
-      events.append(event); lines.append(line); byteCount += line.count
+      records.append((event, line))
+      oldestTimestamp = min(oldestTimestamp, event.timestamp)
     } catch { setFailure(error) }
   }
 

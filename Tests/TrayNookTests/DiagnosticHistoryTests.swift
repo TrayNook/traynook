@@ -229,6 +229,40 @@ struct DiagnosticHistoryTests {
     #expect(try Data(contentsOf: url).count <= 2048)
   }
 
+  @Test("A valid noncanonical header counts toward the byte cap on append")
+  func countsStoredHeaderBytes() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("history.jsonl")
+    let header = "{\"schemaVersion\":1}" + String(repeating: " ", count: 990) + "\n"
+    try Data(header.utf8).write(to: url)
+    let history = DiagnosticHistory(url: url, maximumBytes: 1024, now: { now })
+    history.record(.display, outcome: .changed)
+    let events = try await history.read()
+    #expect(events.count == 1)
+    #expect(try Data(contentsOf: url).count <= 1024)
+    #expect(try await DiagnosticHistory(url: url, maximumBytes: 1024, now: { now }).read() == events)
+  }
+
+  @Test("Expiry checks all timestamps after a clock change and preserves the cutoff and file order")
+  func expiresOutOfOrderRecords() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("history.jsonl")
+    let rows = [0, -61, -60].map { offset in
+      "{\"timestamp\":\(now.timeIntervalSinceReferenceDate + Double(offset)),\"category\":\"display\",\"outcome\":\"changed\"}"
+    }
+    try Data((["{\"schemaVersion\":1}"] + rows).joined(separator: "\n").appending("\n").utf8).write(to: url)
+    let history = DiagnosticHistory(url: url, retention: 60, now: { now })
+    history.record(.layout, outcome: .completed)
+    let events = try await history.read()
+    #expect(events.map(\.timestamp) == [now, now.addingTimeInterval(-60), now])
+    // Reopen with a longer retention to check physical removal, not just read filtering.
+    #expect(try await DiagnosticHistory(url: url, now: { now }).read() == events)
+  }
+
   @Test("Malformed or newer history remains byte-for-byte intact")
   func preservesUnreadableHistory() async throws {
     let directory = temporaryDirectory()
