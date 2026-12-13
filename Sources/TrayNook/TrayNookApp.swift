@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       addMenuItem(menu, updates.release == nil ? L("Check for Updates…") : L("Update Available…"), #selector(checkForUpdates))
       menu.items.last?.isEnabled = updates.isAvailable
       addMenuItem(menu, model.concealed ? L("Show Items") : L("Hide Items"), #selector(toggleItems))
-      menu.items.last?.isEnabled = model.concealed || model.canEdit
+      menu.items.last?.isEnabled = model.concealed || model.canApplyLayout
       menu.addItem(.separator())
       addMenuItem(menu, L("Reveal All Items"), #selector(revealItems))
       addMenuItem(menu, L("Quit TrayNook"), #selector(quit), key: "q")

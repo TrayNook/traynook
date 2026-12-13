@@ -132,6 +132,22 @@ An unavailable read alone cannot establish a timeout. Older records omit this
 field. The diagnostic uses the same sample that triggered the decision and
 adds no window identifiers or extra queries.
 
+An incomplete Accessibility inventory can still support saved-layout recovery.
+For a `scanIncomplete` sample, `protectedTimeouts: true` means every failing
+owner timed out and had one visible, uniquely bound, protected status window.
+Native operations also recheck the full window list after the scan. TrayNook
+keeps those owners visible, skips optional reordering and leaves the saved
+layout untouched. Other verified items can be concealed and opened. When
+an owner responds again, TrayNook can retry just its saved hidden placement.
+Missing or ambiguous windows, expired scans, permission loss and exhausted
+scan budgets do not qualify. Check the saved-layout outcome separately.
+
+An already hidden owner can time out while another app adds or removes a
+visible icon. TrayNook can retain concealment when it verifies the visible
+change and the hidden windows still match. This check authorizes no input.
+To replay both cases with the app quit, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'TimeoutInventoryTests|ConcealmentRecoveryTests'`.
+
 The default history expires entries after seven days. The 1 MiB cap can evict
 older entries sooner. Writes run on a serial utility queue, and the file is
 private to the current user. Malformed, newer-schema, oversized, or inaccessible

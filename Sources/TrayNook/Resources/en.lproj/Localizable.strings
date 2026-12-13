@@ -134,6 +134,7 @@
 "Settings" = "Settings";
 "Settings preview" = "Settings preview";
 "TrayNook launcher preview" = "TrayNook launcher preview";
+"Unresponsive apps stay visible. Editing resumes when they respond." = "Unresponsive apps stay visible. Editing resumes when they respond.";
 "Waiting for a fresh inventory" = "Waiting for a fresh inventory";
 "Choose where each app appears. Changes apply automatically." = "Choose where each app appears. Changes apply automatically.";
 "Opening an item brings only that item into view. It returns when its menu closes. Other hidden items stay hidden." = "Opening an item brings only that item into view. It returns when its menu closes. Other hidden items stay hidden.";

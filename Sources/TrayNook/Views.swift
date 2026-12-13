@@ -72,8 +72,8 @@ struct SettingsView: View {
       }
       HStack {
         Button(model.concealed ? L("Show Items") : L("Hide Items")) { model.toggleConcealment() }
-          .disabled(!model.concealed && !model.canEdit)
-        Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canEdit)
+          .disabled(!model.concealed && !model.canApplyLayout)
+        Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canApplyLayout)
         Spacer()
         Button(L("Restore All to Menu Bar")) { model.restoreAll() }
           .disabled(model.busy || model.recoveryRequired)
@@ -398,7 +398,7 @@ struct DropdownView: View {
       ForEach(items, id: \.observation.runtimeID) { item in
         let key = item.identity.persistentKey ?? ""
         let name = model.name(for: key)
-        let enabled = model.canEdit && model.isManageable(item)
+        let enabled = model.canApplyLayout && model.isManageable(item)
         let captured = showGlyphs ? model.proxyImages[key] : nil
         Button { model.activate(item) } label: {
           proxy(key, captured: captured)

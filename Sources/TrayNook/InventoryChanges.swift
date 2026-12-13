@@ -7,6 +7,7 @@ extension AppModel {
     let key: String?
     let currentPID: Int32?
     let windowReplaced: Bool
+    let becameManageable: Bool
     let survivorsRekeyed: Bool
 
     var isSibling: Bool { key?.contains("#") == true }
@@ -58,6 +59,8 @@ extension AppModel {
       return KeyedChange(change: change, key: (after ?? before)?.identity.persistentKey,
         currentPID: new?.processIdentifier,
         windowReplaced: sameProcess && old?.statusWindowIdentifier != new?.statusWindowIdentifier,
+        becameManageable: old?.role == "UnverifiedStatusWindow" && new?.role == "AXMenuBarItem"
+          && after?.manageability.status != .protected,
         survivorsRekeyed: change.kind == .removed && old?.bundleIdentifier.map(singletons.contains) == true)
     }
   }
@@ -77,7 +80,8 @@ extension AppModel {
     guard !inventoryRequiresReview(changes) else { return [] }
     return Set(changes.compactMap { change in
       guard let key = change.key, hidden.contains(key),
-        rebindsProcess(change, hidden: hidden) || (change.windowReplaced && !change.isRankedSibling),
+        change.becameManageable || rebindsProcess(change, hidden: hidden)
+          || (change.windowReplaced && !change.isRankedSibling),
         verifiedVisible.contains(key) else { return nil }
       return key
     })

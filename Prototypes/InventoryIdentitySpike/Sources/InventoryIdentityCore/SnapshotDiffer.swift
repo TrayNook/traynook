@@ -172,7 +172,8 @@ public struct SnapshotDiffer: Sendable {
       )
     }
 
-    if previousObservation.frame != currentObservation.frame
+    if previousObservation.role != currentObservation.role
+      || previousObservation.frame != currentObservation.frame
       || previousObservation.metadata != currentObservation.metadata
       || previousObservation.actions != currentObservation.actions
       || previousObservation.statusWindowIdentifier != currentObservation.statusWindowIdentifier

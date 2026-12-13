@@ -47,7 +47,10 @@ struct LayoutPreviewView: View {
         .fixedSize().disabled(model.recoveryRequired || model.busy || drag.key != nil)
         .help(L("The settings button occupies the first slot. Rows wrap earlier on narrow displays."))
       }
-      if !model.permissionGranted || !model.scanComplete {
+      if model.usingProtectedTimeouts {
+        Text(L("Unresponsive apps stay visible. Editing resumes when they respond."))
+          .font(.caption).foregroundStyle(.secondary)
+      } else if !model.permissionGranted || !model.scanComplete {
         Text(L("Waiting for a fresh inventory")).font(.caption).foregroundStyle(.secondary)
       }
       menuBar(lanes[.menuBar] ?? [])

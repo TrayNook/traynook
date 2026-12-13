@@ -74,6 +74,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let bundleIdentifier: String?
     let operationID: UUID?
     let metrics: ScanMetrics?
+    let protectedTimeouts: Bool?
     let scanAgeMilliseconds: Double?
     let inventoryFailure: InventoryFailure?
     let nativeInspectionRefusal: NativeInspectionRefusal?
@@ -129,14 +130,15 @@ final class DiagnosticHistory: @unchecked Sendable {
 
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
-    scanAgeMilliseconds: Double? = nil, inventoryFailure: InventoryFailure? = nil,
+    scanAgeMilliseconds: Double? = nil, protectedTimeouts: Bool? = nil, inventoryFailure: InventoryFailure? = nil,
     nativeInspectionRefusal: NativeInspectionRefusal? = nil,
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
     controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil) {
     guard url != nil else { return }
     let event = Event(timestamp: now(), category: category, outcome: outcome, reason: reason, operation: operation,
       bundleIdentifier: Self.bundleIdentifier(bundleIdentifier), operationID: operationID,
-      metrics: metrics.map(Self.sanitized), scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
+      metrics: metrics.map(Self.sanitized), protectedTimeouts: protectedTimeouts,
+      scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
       }, inventoryFailure: inventoryFailure, nativeInspectionRefusal: nativeInspectionRefusal,
       selectedReturnRefusal: selectedReturnRefusal,

@@ -2245,22 +2245,27 @@ final class NativeMenuBarController: NSObject {
 
   private func freshInventory(token: Int) async throws -> InventorySnapshot {
     try requirePermission()
-    let snapshot = await Task.detached(priority: .userInitiated) {
-      AccessibilityInventoryScanner().scan(promptForPermission: false)
+    let (snapshot, stable) = await Task.detached(priority: .userInitiated) {
+      let snapshot = AccessibilityInventoryScanner().scan(promptForPermission: false)
+      // The window list predates the AX timeout. Recheck the whole row before
+      // using an unresponsive owner's window as a protected obstacle.
+      let stable = snapshot.layoutReadiness != .protectedTimeouts
+        || AccessibilityInventoryScanner.sourceStatusSnapshot() == snapshot.statusWindows
+      return (snapshot, stable)
     }.value
     try checkOperation(token)
     let age = Date().timeIntervalSince(snapshot.capturedAt)
+    let readiness = snapshot.layoutReadiness
     let accepted = snapshot.permission == .granted && snapshot.completeness == .complete && age <= 3
     DiagnosticHistory.shared.record(.inventory, outcome: accepted ? .completed : .deferred,
       reason: accepted ? nil : (snapshot.permission != .granted ? .permissionDenied
         : (snapshot.completeness != .complete ? .scanIncomplete : .inventoryUnavailable)),
-      metrics: snapshot.metrics, scanAgeMilliseconds: max(0, age * 1000))
+      metrics: snapshot.metrics, scanAgeMilliseconds: max(0, age * 1000),
+      protectedTimeouts: snapshot.completeness == .incomplete ? stable && readiness == .protectedTimeouts : nil)
     guard snapshot.permission == .granted else {
       throw MenuBarFailure(L("Allow TrayNook in System Settings → Privacy & Security → Accessibility, then try again."))
     }
-    guard snapshot.completeness == .complete,
-      age <= 3
-    else { throw NativeMenuActionError.inventoryUnavailable }
+    guard stable, readiness != .unavailable else { throw NativeMenuActionError.inventoryUnavailable }
     noteInventory(snapshot)
     return snapshot
   }

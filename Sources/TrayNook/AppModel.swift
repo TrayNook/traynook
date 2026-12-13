@@ -27,7 +27,12 @@ final class AppModel: ObservableObject {
   @Published var permissionGranted = false {
     didSet { if permissionGranted != oldValue { observationRevision &+= 1 } }
   }
-  @Published var scanComplete = false
+  @Published private var layoutReadiness = LayoutReadiness.unavailable
+  var usingProtectedTimeouts: Bool { layoutReadiness == .protectedTimeouts }
+  var scanComplete: Bool {
+    get { layoutReadiness == .complete }
+    set { layoutReadiness = newValue ? .complete : .unavailable }
+  }
   @Published var scanning = false
   @Published var busy = false {
     didSet { if busy != oldValue { observationRevision &+= 1 } }
@@ -85,7 +90,7 @@ final class AppModel: ObservableObject {
   private let currentAccessibilityPermission: @MainActor () -> Bool
   private let inventoryScanner: any InventoryScanning
   private let diagnosticHistory: DiagnosticHistory
-  private var lastDiagnosticInventory: (reason: DiagnosticHistory.Reason?, recordedAt: Date)?
+  private var lastDiagnosticInventory: (reason: DiagnosticHistory.Reason?, protectedTimeouts: Bool, recordedAt: Date)?
   private let sourceStatusReader: WindowMetadataReader
   private var attemptedLaunchRestore = false
   private var launchRestoreRunning = false
@@ -175,9 +180,11 @@ final class AppModel: ObservableObject {
     }
   }
 
-  var canEdit: Bool {
-    permissionGranted && scanComplete && !busy && !recoveryRequired && !waitingForDisplayInventory && !sessionSuspended
+  var canApplyLayout: Bool {
+    permissionGranted && layoutReadiness != .unavailable && !busy && !recoveryRequired
+      && !waitingForDisplayInventory && !sessionSuspended
   }
+  var canEdit: Bool { canApplyLayout && scanComplete }
   func canEditPlacement(_ key: String) -> Bool {
     permissionGranted && scanComplete && !recoveryRequired && !waitingForDisplayInventory && !sessionSuspended
       && (!busy || (placementOperationRunning && operationTask?.isCancelled == false))
@@ -208,7 +215,7 @@ final class AppModel: ObservableObject {
   func isManageable(_ item: ClassifiedSourceItem) -> Bool {
     guard let bundle = item.observation.bundleIdentifier, let key = item.identity.persistentKey,
       bundle != ownBundle, !bundle.hasPrefix("com.apple."),
-      liveItem(key) != nil else { return false }
+      let current = liveItem(key), current.manageability.status != .protected else { return false }
     return item.manageability.status != .protected
   }
 
@@ -397,7 +404,7 @@ final class AppModel: ObservableObject {
       if self.takeLayoutRecovery(inputIsIdle: NativeMenuBarController.physicalInputIsIdle(recentMovement: true)) {
         modelLog.notice("re-applying the saved layout after a temporary reveal")
         self.applySavedLayout(recovering: true)
-      } else if !self.attemptedLaunchRestore && self.canEdit {
+      } else if !self.attemptedLaunchRestore && self.canApplyLayout {
         self.attemptedLaunchRestore = true
         if self.layout.items.contains(where: { $0.placement != .menuBar }) {
           self.launchRestoreRunning = true
@@ -489,32 +496,44 @@ final class AppModel: ObservableObject {
 
   private func canRetainConcealmentDuringAXTimeout(_ snapshot: InventorySnapshot) -> Bool {
     guard unsafeScans == 0, let lastVerified = lastCompleteStatusWindows, !lastVerified.isEmpty,
-      let current = snapshot.statusWindows, !current.isEmpty, !snapshot.metrics.budgetExceeded,
-      snapshot.metrics.incompleteApplicationCount == 1, snapshot.metrics.cannotCompleteApplicationCount == 1,
-      let failure = snapshot.metrics.firstFailures.first, failure.errorCode == AXError.cannotComplete.rawValue,
+      let current = snapshot.statusWindows, !current.isEmpty, let failures = snapshot.timedOutOwners,
       Set(lastVerified.map(\.windowIdentifier)).count == lastVerified.count,
       Set(current.map(\.windowIdentifier)).count == current.count else { return false }
-    let timedOutWindows = lastVerified.filter { $0.processIdentifier == failure.processIdentifier }
-    let savedPlacements = layout.items.filter { Self.bundle(ofKey: $0.id) == failure.bundleIdentifier }
-    let allowsVisibleChanges = timedOutWindows.isEmpty
-      || (timedOutWindows.allSatisfy(\.isOnscreen) && !savedPlacements.isEmpty
-        && savedPlacements.allSatisfy { $0.placement == .menuBar })
-    func isAllowedVisibleChange(_ window: StatusWindowState) -> Bool {
-      allowsVisibleChanges && window.isOnscreen && window.processIdentifier == failure.processIdentifier
+    func isAllowedVisibleChange(_ window: StatusWindowState, in sources: [ClassifiedSourceItem]) -> Bool {
+      guard window.isOnscreen else { return false }
+      if let failure = failures.first(where: { $0.processIdentifier == window.processIdentifier }) {
+        let earlier = lastVerified.filter { $0.processIdentifier == failure.processIdentifier }
+        let saved = layout.items.filter { Self.bundle(ofKey: $0.id) == failure.bundleIdentifier }
+        return earlier.isEmpty || (earlier.allSatisfy(\.isOnscreen) && !saved.isEmpty
+          && saved.allSatisfy { $0.placement == .menuBar })
+      }
+      // Another app can add, resize or remove a visible icon during the outage.
+      // Require its own AX binding on the corresponding side of the diff. A
+      // visible sibling must not change the identity of a saved hidden item.
+      let matches = sources.filter { $0.observation.statusWindowIdentifier == window.windowIdentifier }
+      guard matches.count == 1, let item = matches.first, let bundle = item.observation.bundleIdentifier,
+        item.observation.role == "AXMenuBarItem", item.observation.isOnscreen == true,
+        item.observation.processIdentifier == window.processIdentifier,
+        item.identity.persistentKey != nil, let frame = item.observation.frame, frame.isUsable,
+        frame.x < window.frame.maxX, frame.maxX > window.frame.x,
+        frame.y < window.frame.maxY, frame.maxY > window.frame.y else { return false }
+      return !layout.items.contains { $0.placement != .menuBar && Self.bundle(ofKey: $0.id) == bundle }
     }
 
     let previousByID = Dictionary(uniqueKeysWithValues: lastVerified.map { ($0.windowIdentifier, $0) })
     let currentIDs = Set(current.map(\.windowIdentifier))
-    guard lastVerified.allSatisfy({ currentIDs.contains($0.windowIdentifier) || isAllowedVisibleChange($0) })
+    guard lastVerified.allSatisfy({ currentIDs.contains($0.windowIdentifier) || isAllowedVisibleChange($0, in: items) })
     else { return false }
     // Visible icons can shift the row during an AX timeout. Offscreen windows
     // must keep their size and ownership and may only move farther left.
     return current.allSatisfy { window in
       guard window.processIdentifier > 0, window.windowIdentifier > 0, window.frame.isUsable else { return false }
-      guard let original = previousByID[window.windowIdentifier] else { return isAllowedVisibleChange(window) }
+      guard let original = previousByID[window.windowIdentifier] else {
+        return isAllowedVisibleChange(window, in: snapshot.items)
+      }
       return original.processIdentifier == window.processIdentifier && original.isOnscreen == window.isOnscreen
         && original.frame.y == window.frame.y && original.frame.height == window.frame.height
-        && (original.frame.width == window.frame.width || isAllowedVisibleChange(window))
+        && (original.frame.width == window.frame.width || isAllowedVisibleChange(window, in: snapshot.items))
         && (original.isOnscreen || window.frame.x <= original.frame.x)
     }
   }
@@ -573,8 +592,10 @@ final class AppModel: ObservableObject {
       return false
     }
     if message == geometryUnavailable || message == inventoryUnavailable
-      || message == Self.unverifiedInventoryRevealMessage { message = nil }
-    if !scanComplete { scanComplete = true }
+      || message == Self.unverifiedInventoryRevealMessage || message == Self.waitingForRecovery
+      || message == Self.waitingForInventory { message = nil }
+    let readiness = snapshot.layoutReadiness
+    if layoutReadiness != readiness { layoutReadiness = readiness }
     applyInventory(prepared, inspection: inspection)
     return true
   }
@@ -650,7 +671,8 @@ final class AppModel: ObservableObject {
     previousItems = observed
     if items != observed { items = observed }
     refreshProxyImages(authorized: screenRecordingGranted)
-    if !recoveryRequired {
+    // A protected placeholder must never add, remove or re-key saved items.
+    if !recoveryRequired && scanComplete {
       let next = inventory.reconciling(layout, known: known)
       if layout != next {
         layout = next
@@ -672,7 +694,7 @@ final class AppModel: ObservableObject {
     for key in Self.hiddenSourceRepairKeys(changes, hidden: hidden, verifiedVisible: verifiedVisible) {
       if let item = liveItem(key), isManageable(item) { hiddenSourceRepairs[key] = HiddenSourceRepair(source: item) }
     }
-    guard canEdit, !native.hasPendingActivation else { return }
+    guard canApplyLayout, !native.hasPendingActivation else { return }
     let now = Date()
     for key in hiddenSourceRepairs.keys.sorted() where verifiedVisible.contains(key) {
       guard let repair = hiddenSourceRepairs[key], repair.canAttempt(now: now) else { continue }
@@ -724,6 +746,14 @@ final class AppModel: ObservableObject {
     }
   }
 
+  private static var waitingForRecovery: String {
+    L("Some apps did not respond. Items are revealed until a complete scan succeeds.")
+  }
+
+  private static var waitingForInventory: String {
+    L("Some apps did not respond. Items are revealed; retry when those apps respond.")
+  }
+
   func acceptScanStatus(_ snapshot: InventorySnapshot, firstSnapshot: Bool = false,
     publishCompletion: Bool = true) -> Bool {
     guard !sessionSuspended else { return false }
@@ -732,17 +762,26 @@ final class AppModel: ObservableObject {
     let wasGranted = permissionGranted
     let wasComplete = scanComplete
     let granted = snapshot.permission == .granted
-    let complete = snapshot.completeness == .complete
+    let readiness = snapshot.layoutReadiness
+    let usable = readiness != .unavailable
     if permissionGranted != granted { permissionGranted = granted }
     // Polling must finish native inspection before re-enabling edits after recovery.
-    if (!complete || publishCompletion), scanComplete != complete { scanComplete = complete }
-    if permissionGranted, !complete, concealed, waitingForDisplayInventory {
+    if publishCompletion || layoutReadiness != readiness {
+      let next = publishCompletion ? readiness : .unavailable
+      if layoutReadiness != next { layoutReadiness = next }
+    }
+    if usable {
+      incompleteScans = 0
+      if !wasGranted && !recoveryRequired { message = nil }
+      return true
+    }
+    if permissionGranted, concealed, waitingForDisplayInventory {
       incompleteScans = 0
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return false
     }
     // Keep the section concealed while WindowServer can verify native visibility.
-    if permissionGranted, !complete, concealed, !busy,
+    if permissionGranted, concealed, !busy,
       Date().timeIntervalSince(snapshot.capturedAt) <= 3,
       (Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows,
         current: snapshot.statusWindows, unsafeScans: unsafeScans)
@@ -755,46 +794,40 @@ final class AppModel: ObservableObject {
     // thread) makes a scan incomplete every few minutes on a crowded bar.
     // Nothing moved, so the section stays hidden through a few such scans;
     // the next complete scan diffs against the last complete one.
-    if permissionGranted, !complete, concealed, !busy, incompleteScans < 3 {
+    if permissionGranted, concealed, !busy, incompleteScans < 3 {
       incompleteScans += 1
       modelLog.notice("incomplete scan \(self.incompleteScans) of 3 while concealed: \(snapshot.warnings.joined(separator: " | "), privacy: .public)")
       return false
     }
     incompleteScans = 0
-    guard permissionGranted, complete else {
-      let failure: DiagnosticHistory.InventoryFailure = granted ? .scanIncomplete : .permissionDenied
-      // Once recovery is waiting on AX, further incomplete polls have no native work to cancel.
-      let alreadyWaiting = granted && !wasConcealed && !wasComplete
-        && reapplyNotBefore != nil && !native.needsRevealCleanup
-      // A preparation error must reach the operation's completion UI. Only an
-      // external reveal cancels that task; failing its own scan is an error.
-      if busy {
-        let reason = recordConcealmentReveal(.inventoryUnavailable(failure))
-        if lastReveal == operationInitialReveal {
-          recordReveal(reason, failure: granted ? nil : "accessibilityDenied")
-        }
-        native.reveal(); concealed = false
-      } else if !alreadyWaiting {
-        revealForInventoryRecovery(.inventoryUnavailable(failure))
+    let failure: DiagnosticHistory.InventoryFailure = granted ? .scanIncomplete : .permissionDenied
+    // Once recovery is waiting on AX, further incomplete polls have no native work to cancel.
+    let alreadyWaiting = granted && !wasConcealed && !wasComplete
+      && reapplyNotBefore != nil && !native.needsRevealCleanup
+    // A preparation error must reach the operation's completion UI. Only an
+    // external reveal cancels that task; failing its own scan is an error.
+    if busy {
+      let reason = recordConcealmentReveal(.inventoryUnavailable(failure))
+      if lastReveal == operationInitialReveal {
+        recordReveal(reason, failure: granted ? nil : "accessibilityDenied")
       }
-      if wasConcealed || !granted {
-        modelLog.error("revealed: scan permission=\(snapshot.permission.rawValue, privacy: .public) completeness=\(snapshot.completeness.rawValue, privacy: .public) warnings=\(snapshot.warnings.joined(separator: " | "), privacy: .public)")
-      } else if !alreadyWaiting {
-        modelLog.notice("inventory unavailable while already revealed; waiting for a complete scan")
-      }
-      guard !recoveryRequired else { return false }
-      if !permissionGranted {
-        if firstSnapshot || wasGranted { modelLog.notice("settings: accessibility not granted (first=\(firstSnapshot))"); showSettings?() }
-        message = L("Grant Accessibility to discover and organize menu-bar items.")
-      } else {
-        message = reapplyNotBefore != nil
-          ? L("Some apps did not respond. Items are revealed until a complete scan succeeds.")
-          : L("Some apps did not respond. Items are revealed; retry when those apps respond.")
-      }
-      return false
+      native.reveal(); concealed = false
+    } else if !alreadyWaiting {
+      revealForInventoryRecovery(.inventoryUnavailable(failure))
     }
-    if !wasGranted && !recoveryRequired { message = nil }
-    return true
+    if wasConcealed || !granted {
+      modelLog.error("revealed: scan permission=\(snapshot.permission.rawValue, privacy: .public) completeness=\(snapshot.completeness.rawValue, privacy: .public) warnings=\(snapshot.warnings.joined(separator: " | "), privacy: .public)")
+    } else if !alreadyWaiting {
+      modelLog.notice("inventory unavailable while already revealed; waiting for a complete scan")
+    }
+    guard !recoveryRequired else { return false }
+    if !permissionGranted {
+      if firstSnapshot || wasGranted { modelLog.notice("settings: accessibility not granted (first=\(firstSnapshot))"); showSettings?() }
+      message = L("Grant Accessibility to discover and organize menu-bar items.")
+    } else {
+      message = reapplyNotBefore != nil ? Self.waitingForRecovery : Self.waitingForInventory
+    }
+    return false
   }
 
   private func recordInventoryDiagnostic(_ snapshot: InventorySnapshot) {
@@ -805,11 +838,13 @@ final class AppModel: ObservableObject {
       : (snapshot.permission != .granted ? .permissionDenied
         : (snapshot.metrics.budgetExceeded ? .budgetExceeded
           : (snapshot.completeness != .complete ? .scanIncomplete : .inventoryUnavailable)))
-    if let last = lastDiagnosticInventory, last.reason == reason,
+    let protectedTimeouts = snapshot.layoutReadiness == .protectedTimeouts
+    if let last = lastDiagnosticInventory, last.reason == reason, last.protectedTimeouts == protectedTimeouts,
       complete || now.timeIntervalSince(last.recordedAt) < 60 { return }
-    lastDiagnosticInventory = (reason, now)
+    lastDiagnosticInventory = (reason, protectedTimeouts, now)
     diagnosticHistory.record(.inventory, outcome: complete ? .completed : .deferred,
-      reason: reason, metrics: snapshot.metrics, scanAgeMilliseconds: age * 1000)
+      reason: reason, metrics: snapshot.metrics, scanAgeMilliseconds: age * 1000,
+      protectedTimeouts: reason == .scanIncomplete ? protectedTimeouts : nil)
   }
 
   @MainActor struct HiddenSourceRepair {
@@ -910,7 +945,7 @@ final class AppModel: ObservableObject {
   }
 
   func takeLayoutRecovery(now: Date = Date(), inputIsIdle: @autoclosure () -> Bool) -> Bool {
-    guard let notBefore = reapplyNotBefore, now >= notBefore, canEdit, !concealed, inputIsIdle() else { return false }
+    guard let notBefore = reapplyNotBefore, now >= notBefore, canApplyLayout, !concealed, inputIsIdle() else { return false }
     reapplyNotBefore = nil
     return true
   }
@@ -1213,7 +1248,7 @@ final class AppModel: ObservableObject {
 
   func runLayoutOperation(recovering: Bool,
     operation: @escaping @MainActor ((DiagnosticHistory.SavedLayoutFailure) -> Void) async throws -> Void) {
-    guard canEdit else { return }
+    guard canApplyLayout else { return }
     let shouldRecover = recovering || launchRestoreRunning
     attemptedLaunchRestore = true
     message = L("Applying placements…")
@@ -1248,7 +1283,7 @@ final class AppModel: ObservableObject {
     if preservingConcealment {
       let granted = currentAccessibilityPermission() && snapshot.permission == .granted
       if permissionGranted != granted { permissionGranted = granted }
-      guard granted, snapshot.completeness == .complete,
+      guard granted, snapshot.layoutReadiness != .unavailable,
         Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
         scanComplete = false
         throw NativeMenuActionError.inventoryUnavailable
@@ -1259,7 +1294,7 @@ final class AppModel: ObservableObject {
     guard permissionGranted, !recoveryRequired else {
       throw AppError.message(message ?? L("A complete, fresh menu-bar inventory is unavailable. Refresh and try again."))
     }
-    guard scanComplete, Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
+    guard layoutReadiness != .unavailable, Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
       throw NativeMenuActionError.inventoryUnavailable
     }
   }
@@ -1340,7 +1375,9 @@ final class AppModel: ObservableObject {
           readSourceStatusWindows: self.readSourceStatusWindows)
       }
       self.concealed = self.native.isConcealed
-    }, reorder: { try await self.synchronizeMenuBarOrder(self.menuBarItems(in: layout)) })
+    }, reorder: {
+      if self.scanComplete { try await self.synchronizeMenuBarOrder(self.menuBarItems(in: layout)) }
+    })
     concealed = native.isConcealed
     message = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
   }
@@ -1409,7 +1446,7 @@ final class AppModel: ObservableObject {
   }
 
   func activate(_ item: ClassifiedSourceItem, secondary: Bool = false) {
-    guard canEdit, isManageable(item) else { return }
+    guard canApplyLayout, isManageable(item) else { return }
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
     // A previous panel's lifetime must never restore this new interaction.
     cancelPanelWatch()

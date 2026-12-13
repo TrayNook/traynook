@@ -166,6 +166,112 @@ struct ConcealmentRecoveryTests {
     #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
   }
 
+  @Test("A new verified visible icon during a hidden owner's AX outage does not reveal the section")
+  func visibleChangeDuringHiddenTimeout() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.accept(fixture.snapshot())
+    model.concealed = true
+    let saved = model.layout
+    let observed = model.items
+    let frame = ItemFrame(x: 1250, y: 6, width: 24, height: 24)
+    let added = StatusWindowState(processIdentifier: 102, windowIdentifier: 102, frame: frame, isOnscreen: true)
+    let item = RawSourceItemObservation(runtimeID: "102:0", processIdentifier: 102,
+      bundleIdentifier: "example.new", applicationName: nil, role: "AXMenuBarItem", frame: frame,
+      actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 2,
+      isOnscreen: true, statusWindowIdentifier: 102)
+    let windows = fixture.windows + [added]
+    let partial = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
+      items: IdentityAssessor().classify([observed[1].observation, item]),
+      statusWindowRuntimeIDs: Set(windows.map(\.windowIdentifier)), statusWindows: windows, warnings: [],
+      metrics: ScanMetrics(durationMilliseconds: 260, inspectedApplicationCount: 3, sourceItemCount: 2,
+        incompleteApplicationCount: 1, cannotCompleteApplicationCount: 1,
+        firstFailures: [.init(processIdentifier: 100, bundleIdentifier: Fixture.hidden, operation: .message,
+          errorCode: AXError.cannotComplete.rawValue, elapsedMilliseconds: 205, budgetExceeded: false)]))
+    for _ in 0..<300 { _ = model.acceptScanStatus(partial) }
+    #expect(model.concealed)
+    #expect(model.reapplyNotBefore == nil)
+    #expect(!model.scanComplete && !model.canEdit)
+    #expect(model.items == observed && model.layout == saved)
+  }
+
+  @Test("An AX timeout with a protected visible window cannot starve saved-layout recovery")
+  func protectedTimeoutRecovery() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-timeout-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl"))
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    model.layout.items.append(SavedItem(id: "example.slow", placement: .dropdown))
+    let saved = model.layout
+    for _ in 0..<4 { _ = model.acceptScanStatus(fixture.snapshot(complete: false, windows: nil)) }
+    let retry = try #require(model.reapplyNotBefore)
+    let partial = TimeoutInventory.snapshot()
+    #expect(await model.acceptLatest(partial))
+    #expect(!model.scanComplete && !model.canEdit)
+    #expect(model.layout == saved)
+    #expect(model.canApplyLayout)
+    #expect(model.message == nil)
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: false))
+    #expect(await model.acceptLatest(TimeoutInventory.snapshot("missing")))
+    #expect(!model.canApplyLayout && model.reapplyNotBefore == retry)
+    #expect(await model.acceptLatest(partial))
+    #expect(model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    let slow = try #require(model.liveItem("example.slow"))
+    #expect(!model.isManageable(slow))
+    model.activate(slow)
+    #expect(!model.busy)
+    model.reveal()
+    #expect(await model.acceptLatest(partial))
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    #expect(model.canApplyLayout && !model.canEdit)
+    let events = try await history.read().filter { $0.category == .inventory }
+    #expect(events.map(\.protectedTimeouts) == [false, true, false, true])
+    model.toggleConcealment()
+    #expect(model.busy)
+    model.reveal()
+    try await waitUntil { !model.busy }
+    #expect(model.reapplyNotBefore == nil)
+  }
+
+  @Test("Cold startup can restore healthy sources and retry just the recovered owner at the same window")
+  func protectedTimeoutStartup() async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let slow = "example.slow"
+    model.layout.items.append(SavedItem(id: slow, placement: .dropdown))
+    let saved = model.layout
+    model.items = []
+    model.scanComplete = false
+    model.concealed = false
+    let partial = TimeoutInventory.snapshot()
+    #expect(await model.acceptLatest(partial))
+    #expect(model.canApplyLayout && !model.canEdit)
+    let healthy = try #require(model.liveItem(Fixture.hidden))
+    #expect(model.isManageable(healthy))
+    #expect(model.layout == saved)
+
+    let returned = TimeoutInventory.snapshot("actionable").items
+    let changes = AppModel.keyedChanges(from: model.items, to: returned)
+    model.items = returned
+    model.concealed = true
+    model.scanComplete = true
+    let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
+      "100:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
+      "102:window:102": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: true)
+    ])
+    model.repairReturnedHiddenSources(changes, inspection: inspection, hidden: saved.hiddenKeys,
+      verifiedVisible: AppModel.verifiedVisibleSourceKeys(returned, inspection: inspection))
+    #expect(model.pendingPlacementKeys == [slow])
+    #expect(model.concealed && model.layout == saved)
+    model.reveal() // Cancel before the queued fixture operation can post input.
+    try await waitUntil { !model.busy }
+  }
+
   @Test("An operation's own failed scan records the actual reveal without scheduling recovery",
     arguments: [false, true])
   func operationScanRevealHistory(permissionDenied: Bool) async throws {
