@@ -74,8 +74,8 @@ private enum UpdateError: LocalizedError {
 
 @MainActor
 final class UpdateController: ObservableObject {
-  static let feedURL = URL(string: "https://github.com/TrayNook/traynook/releases/latest/download/appcast.xml")!
-  static let maximumFeedSize = 1_024 * 1_024
+  nonisolated static let feedURL = URL(string: "https://github.com/TrayNook/traynook/releases/latest/download/appcast.xml")!
+  nonisolated static let maximumFeedSize = 1_024 * 1_024
 
   @Published var checkAutomatically: Bool {
     didSet {
@@ -87,7 +87,11 @@ final class UpdateController: ObservableObject {
     didSet { defaults.set(automaticallyDownload, forKey: "updates.automaticallyDownload") }
   }
   @Published private(set) var release: UpdateRelease?
-  @Published private(set) var downloadedArchive: URL?
+  @Published private var stagedRelease: UpdateRelease?
+  var downloadedArchive: URL? {
+    guard let release, release == stagedRelease else { return nil }
+    return stagedArchive
+  }
   @Published private(set) var isChecking = false
   @Published private(set) var isDownloading = false
   @Published private(set) var progress = 0.0
@@ -109,7 +113,6 @@ final class UpdateController: ObservableObject {
   private var scheduledChecks: Task<Void, Never>?
   private var manualCheck: Task<Void, Never>?
   private var downloadTask: Task<Void, Never>?
-  private var stagedRelease: UpdateRelease?
   private var stagedArchive: URL?
 
   init(
@@ -171,7 +174,8 @@ final class UpdateController: ObservableObject {
       try verifyArchive(at: downloadedArchive, release: release)
       installRelease(release, downloadedArchive)
     } catch {
-      self.downloadedArchive = nil
+      // Retain the path for cleanup, but a later feed check cannot re-approve these bytes.
+      stagedRelease = nil
       message = error.localizedDescription
     }
   }
@@ -196,19 +200,8 @@ final class UpdateController: ObservableObject {
     message = "Checking for updates…"
     defer { isChecking = false }
     do {
-      var request = URLRequest(url: Self.feedURL)
-      request.timeoutInterval = 30
-      request.cachePolicy = .reloadIgnoringLocalCacheData
-      let (bytes, response) = try await session.bytes(for: request)
-      guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-        response.expectedContentLength <= Self.maximumFeedSize else { throw UpdateError.invalidResponse }
-      var data = Data()
-      for try await byte in bytes {
-        guard data.count < Self.maximumFeedSize else { throw UpdateError.invalidFeed }
-        data.append(byte)
-      }
+      let releases = try await Self.fetchFeed(using: session)
       try Task.checkCancellation()
-      let releases = try Self.parseFeed(data)
       let found = releases.filter { $0.isNewer(thanVersion: currentVersion, build: currentBuild, systemVersion: systemVersion) }
         .max { UInt64($0.build)! < UInt64($1.build)! }
       guard let found else {
@@ -216,7 +209,6 @@ final class UpdateController: ObservableObject {
         return
       }
       release = found
-      downloadedArchive = stagedRelease == found ? stagedArchive : nil
       message = downloadedArchive == nil ? "An update is available." : "Update downloaded. Ready to install."
       if automaticallyDownload && downloadedArchive == nil && (!automatic || checkAutomatically) {
         await download(found)
@@ -226,6 +218,23 @@ final class UpdateController: ObservableObject {
     } catch {
       if !Task.isCancelled { message = error.localizedDescription }
     }
+  }
+
+  /// Keep the bounded byte stream and XML parsing off the main actor.
+  nonisolated private static func fetchFeed(using session: URLSession) async throws -> [UpdateRelease] {
+    var request = URLRequest(url: Self.feedURL)
+    request.timeoutInterval = 30
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    let (bytes, response) = try await session.bytes(for: request)
+    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+      response.expectedContentLength <= Self.maximumFeedSize else { throw UpdateError.invalidResponse }
+    var data = Data()
+    for try await byte in bytes {
+      guard data.count < Self.maximumFeedSize else { throw UpdateError.invalidFeed }
+      data.append(byte)
+    }
+    try Task.checkCancellation()
+    return try Self.parseFeed(data)
   }
 
   private func download(_ release: UpdateRelease) async {
@@ -250,7 +259,7 @@ final class UpdateController: ObservableObject {
         throw UpdateError.invalidResponse
       }
       try Task.checkCancellation()
-      try stageArchive(at: temporary, release: release)
+      try await stageArchive(at: temporary, release: release)
       progress = 1
       message = "Update downloaded. Ready to install."
     } catch is CancellationError {
@@ -260,27 +269,41 @@ final class UpdateController: ObservableObject {
     }
   }
 
-  // The only publication point: neither partial downloads nor unverified files reach the installer.
-  func stageArchive(at source: URL, release: UpdateRelease) throws {
-    try verifyArchive(at: source, release: release)
-    let files = FileManager.default
-    try files.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-    let target = cacheDirectory.appendingPathComponent("TrayNook-\(release.version)-\(release.build)-\(UUID().uuidString).zip")
+  // Publish only after both copies pass verification and the metadata commit succeeds.
+  func stageArchive(at source: URL, release: UpdateRelease) async throws {
+    let target = try await verifiedCopy(of: source, release: release)
     do {
-      try files.copyItem(at: source, to: target)
-      try verifyArchive(at: target, release: release)
+      try Task.checkCancellation()
       try JSONEncoder().encode(CachedUpdate(release: release, archiveName: target.lastPathComponent))
         .write(to: metadataURL, options: .atomic)
     } catch {
-      try? files.removeItem(at: target)
+      removeCachedArchive(target)
       throw error
     }
     let previous = stagedArchive
     stagedArchive = target
     stagedRelease = release
     self.release = release
-    downloadedArchive = target
     if let previous, previous != target { removeCachedArchive(previous) }
+  }
+
+  /// Copying and checking signatures can touch hundreds of MiB. Only the caller publishes the result.
+  nonisolated private func verifiedCopy(of source: URL, release: UpdateRelease) async throws -> URL {
+    try Task.checkCancellation()
+    try verifyArchive(at: source, release: release)
+    try Task.checkCancellation()
+    let files = FileManager.default
+    try files.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    let target = cacheDirectory.appendingPathComponent("TrayNook-\(release.version)-\(release.build)-\(UUID().uuidString).zip")
+    do {
+      try files.copyItem(at: source, to: target)
+      try Task.checkCancellation()
+      try verifyArchive(at: target, release: release)
+      return target
+    } catch {
+      try? files.removeItem(at: target)
+      throw error
+    }
   }
 
   private var metadataURL: URL { cacheDirectory.appendingPathComponent("release.json") }
@@ -308,10 +331,9 @@ final class UpdateController: ObservableObject {
     }
     guard cached.release.isNewer(thanVersion: currentVersion, build: currentBuild, systemVersion: systemVersion),
       (try? verifyArchive(at: archive, release: cached.release)) != nil else { return }
-    release = cached.release
-    stagedRelease = cached.release
     stagedArchive = archive
-    downloadedArchive = archive
+    stagedRelease = cached.release
+    release = cached.release
     message = "Update downloaded. Ready to install."
   }
 
@@ -321,7 +343,7 @@ final class UpdateController: ObservableObject {
     try? FileManager.default.removeItem(at: archive)
   }
 
-  private func verifyArchive(at archive: URL, release: UpdateRelease) throws {
+  nonisolated private func verifyArchive(at archive: URL, release: UpdateRelease) throws {
     try release.validate()
     guard let publicKey else { throw UpdateError.invalidSignature }
     let values = try archive.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -333,7 +355,7 @@ final class UpdateController: ObservableObject {
       publicKey.isValidSignature(signature, for: data) else { throw UpdateError.invalidSignature }
   }
 
-  static func parseFeed(_ data: Data) throws -> [UpdateRelease] {
+  nonisolated static func parseFeed(_ data: Data) throws -> [UpdateRelease] {
     guard data.count <= maximumFeedSize, let xml = String(data: data, encoding: .utf8),
       !xml.localizedCaseInsensitiveContains("<!DOCTYPE"), !xml.localizedCaseInsensitiveContains("<!ENTITY")
     else { throw UpdateError.invalidFeed }

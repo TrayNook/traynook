@@ -58,14 +58,14 @@ struct UpdateControllerTests {
   }
 
   @Test("Signed staging survives launch; tampering never reaches the explicit installer")
-  func cacheAndInstall() throws {
+  func cacheAndInstall() async throws {
     let fixture = try UpdateFixture()
     defer { fixture.clean() }
     let controller = fixture.controller()
     let release = try fixture.release()
     var installations = 0
     controller.installRelease = { _, _ in installations += 1 }
-    try controller.stageArchive(at: fixture.archive, release: release)
+    try await controller.stageArchive(at: fixture.archive, release: release)
     #expect(installations == 0)
     let staged = try #require(controller.downloadedArchive)
     let restored = fixture.controller()
@@ -88,27 +88,69 @@ struct UpdateControllerTests {
   }
 
   @Test("Failed signature verification preserves the previous verified staged archive")
-  func invalidSignature() throws {
+  func invalidSignature() async throws {
     let fixture = try UpdateFixture()
     defer { fixture.clean() }
     let controller = fixture.controller()
     let first = try fixture.release()
-    try controller.stageArchive(at: fixture.archive, release: first)
+    try await controller.stageArchive(at: fixture.archive, release: first)
     let staged = try #require(controller.downloadedArchive)
     let impostor = Curve25519.Signing.PrivateKey()
     let invalid = try fixture.release(version: "1.2.0", build: "3", signingKey: impostor)
-    #expect(throws: (any Error).self) { try controller.stageArchive(at: fixture.archive, release: invalid) }
+    await #expect(throws: (any Error).self) {
+      try await controller.stageArchive(at: fixture.archive, release: invalid)
+    }
     #expect(controller.downloadedArchive == staged)
     #expect(controller.release == first)
     #expect(FileManager.default.fileExists(atPath: staged.path))
   }
 
-  @Test("Launching an installed or newer build removes its obsolete cached update", arguments: ["2", "3"])
-  func removesInstalledArchive(currentBuild: String) throws {
+  @Test("Checking again after a failed install verification must offer a fresh download")
+  func invalidArchiveStaysUnavailable() async throws {
     let fixture = try UpdateFixture()
     defer { fixture.clean() }
     let controller = fixture.controller()
-    try controller.stageArchive(at: fixture.archive, release: fixture.release())
+    defer { controller.stop() }
+    let release = try fixture.release()
+    try await controller.stageArchive(at: fixture.archive, release: release)
+    let staged = try #require(controller.downloadedArchive)
+    try Data(repeating: 0, count: fixture.payload.count).write(to: staged)
+    controller.installRelease = { _, _ in Issue.record("An invalid archive cannot reach the installer") }
+    controller.install()
+    #expect(controller.downloadedArchive == nil)
+
+    await UpdateNetwork.shared.reset(feed: fixture.feed(release))
+    controller.checkNow()
+    #expect(await waitUntil { controller.message == "An update is available." && !controller.isChecking })
+    #expect(controller.downloadedArchive == nil)
+    #expect(await UpdateNetwork.shared.requestCount == 1)
+
+    try await controller.stageArchive(at: fixture.archive, release: release)
+    #expect(controller.downloadedArchive != nil)
+    #expect(!FileManager.default.fileExists(atPath: staged.path))
+  }
+
+  @Test("Cancelling staging keeps the previously verified archive and metadata")
+  func cancelledStaging() async throws {
+    let fixture = try UpdateFixture()
+    defer { fixture.clean() }
+    let controller = fixture.controller()
+    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
+    let first = try #require(controller.downloadedArchive)
+    let next = try fixture.release(version: "1.2.0", build: "3")
+    let task = Task { try await controller.stageArchive(at: fixture.archive, release: next) }
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(controller.downloadedArchive == first)
+    #expect(fixture.controller().downloadedArchive == first)
+  }
+
+  @Test("Launching an installed or newer build removes its obsolete cached update", arguments: ["2", "3"])
+  func removesInstalledArchive(currentBuild: String) async throws {
+    let fixture = try UpdateFixture()
+    defer { fixture.clean() }
+    let controller = fixture.controller()
+    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
     let staged = try #require(controller.downloadedArchive)
     let metadata = staged.deletingLastPathComponent().appendingPathComponent("release.json")
     let unrelated = staged.deletingLastPathComponent().appendingPathComponent("keep.zip")
@@ -123,12 +165,12 @@ struct UpdateControllerTests {
   }
 
   @Test("A future cached update remains available after returning to a compatible OS")
-  func preservesIncompatibleArchive() throws {
+  func preservesIncompatibleArchive() async throws {
     let fixture = try UpdateFixture()
     defer { fixture.clean() }
     let controller = fixture.controller(systemVersion: "14.0")
     let release = try fixture.release(minimum: "14.0")
-    try controller.stageArchive(at: fixture.archive, release: release)
+    try await controller.stageArchive(at: fixture.archive, release: release)
     let staged = try #require(controller.downloadedArchive)
     let metadata = staged.deletingLastPathComponent().appendingPathComponent("release.json")
 
@@ -192,7 +234,7 @@ struct UpdateControllerTests {
   }
 
   @Test("Automatic download persists separately and disabling it retains the staged archive")
-  func independentPreferences() throws {
+  func independentPreferences() async throws {
     let fixture = try UpdateFixture()
     defer { fixture.clean() }
     let controller = fixture.controller()
@@ -200,7 +242,7 @@ struct UpdateControllerTests {
     controller.checkAutomatically = false
     controller.automaticallyDownload = true
     #expect(!fixture.controller().checkAutomatically && fixture.controller().automaticallyDownload)
-    try controller.stageArchive(at: fixture.archive, release: fixture.release())
+    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
     let staged = controller.downloadedArchive
     controller.automaticallyDownload = false
     #expect(controller.downloadedArchive == staged)
