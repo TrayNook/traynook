@@ -28,10 +28,11 @@ struct SavedPlacementEditingTests {
     model.permissionGranted = true
     model.scanComplete = true
     model.undoManager.groupsByEvent = false
-    #expect(model.canChoosePlacement("us.zoom.xos"))
-    #expect(!model.canChoosePlacement("example.unknown"))
-    #expect(!model.canChoosePlacement(model.ownBundle))
-    #expect(!model.canChoosePlacement("com.apple.controlcenter"))
+    #expect(model.canChoosePlacement(for: original.items[0]))
+    #expect(!model.canChoosePlacement(for: SavedItem(id: model.ownBundle)))
+    #expect(!model.canChoosePlacement(for: original.items[2]))
+    model.setPlacement("example.unknown", .dropdown)
+    #expect(model.layout == original)
     model.setPlacement("com.apple.controlcenter", .dropdown)
     #expect(model.layout == original)
 
@@ -77,16 +78,16 @@ struct SavedPlacementEditingTests {
     let blocked = model.layout
     model.items = [ClassifiedSourceItem(observation: live.observation, identity: live.identity,
       manageability: ManageabilityAssessment(status: .protected, reason: "fixture"))]
-    #expect(!model.canChoosePlacement("us.zoom.xos"))
+    #expect(!model.canChoosePlacement(for: original.items[0]))
     model.setPlacement("us.zoom.xos", .alwaysHidden)
     #expect(model.layout == blocked)
 
     model.items = [live, live]
-    #expect(!model.canChoosePlacement("us.zoom.xos"))
+    #expect(!model.canChoosePlacement(for: original.items[0]))
     model.items = [ClassifiedSourceItem(observation: live.observation,
       identity: IdentityAssessment(status: .ambiguous, provisionalKey: nil, reason: "fixture"),
       manageability: live.manageability)]
-    #expect(!model.canChoosePlacement("us.zoom.xos"))
+    #expect(!model.canChoosePlacement(for: original.items[0]))
     model.setPlacement("us.zoom.xos", .alwaysHidden)
     #expect(model.layout == blocked)
   }

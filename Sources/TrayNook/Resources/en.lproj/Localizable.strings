@@ -126,7 +126,6 @@
 "Finish the current item interaction before changing item order." = "Finish the current item interaction before changing item order.";
 "The menu-bar items changed or are not safely visible. Refresh, then retry their order." = "The menu-bar items changed or are not safely visible. Refresh, then retry their order.";
 "macOS did not accept the saved item order. Keep the pointer still, then retry." = "macOS did not accept the saved item order. Keep the pointer still, then retry.";
-"Dropdown preview" = "Dropdown preview";
 "No items" = "No items";
 "Preview" = "Preview";
 "Layout preview" = "Layout preview";

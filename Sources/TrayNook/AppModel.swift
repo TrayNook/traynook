@@ -14,21 +14,16 @@ final class AppModel: ObservableObject {
   }
   @Published var items: [ClassifiedSourceItem] = [] {
     didSet {
-      if items != oldValue { observationRevision &+= 1 }
-      let oldOwners = Dictionary(grouping: oldValue, by: { $0.observation.bundleIdentifier ?? "" })
-        .mapValues { Set($0.map(\.observation.processIdentifier)) }
-      let owners = Dictionary(grouping: items, by: { $0.observation.bundleIdentifier ?? "" })
-        .mapValues { Set($0.map(\.observation.processIdentifier)) }
-      for bundle in Set(oldOwners.keys).union(owners.keys) where oldOwners[bundle] != owners[bundle] {
+      guard items != oldValue else { return }
+      observationRevision &+= 1
+      let next = InventoryIndex(items)
+      for bundle in next.changedOwners(since: inventory) {
         applicationIcons.invalidate(bundle: bundle)
       }
-      liveItemsByKey = Dictionary(grouping: items, by: \.identity.persistentKey)
-        .reduce(into: [:]) { lookup, entry in
-          if let key = entry.key, entry.value.count == 1 { lookup[key] = entry.value[0] }
-        }
+      inventory = next
     }
   }
-  private var liveItemsByKey: [String: ClassifiedSourceItem] = [:]
+  private var inventory = InventoryIndex([])
   @Published var permissionGranted = false {
     didSet { if permissionGranted != oldValue { observationRevision &+= 1 } }
   }
@@ -61,7 +56,12 @@ final class AppModel: ObservableObject {
     didSet { if selectedTab == 2 && oldValue != 2 { refreshLoginStatus() } }
   }
   @Published var loginEnabled: Bool
-  @Published var screenRecordingGranted = ProxyImageCapture.isAuthorized
+  @Published var screenRecordingGranted = ProxyImageCapture.isAuthorized {
+    didSet {
+      // Even an incomplete AX scan can report revocation before image refresh runs.
+      if !screenRecordingGranted && !proxyImages.isEmpty { proxyImages = [:] }
+    }
+  }
   /// Keyed by persistent identity. Session-only cache of each dropdown item's
   /// last onscreen capture while menu-bar glyphs are enabled and authorized.
   @Published var proxyImages: [String: ProxyImage] = [:]
@@ -184,18 +184,16 @@ final class AppModel: ObservableObject {
       && !pendingPlacementKeys.contains(key)
   }
 
-  func canChoosePlacement(_ key: String) -> Bool {
-    let bundle = Self.bundle(ofKey: key)
-    guard layout.items.contains(where: { $0.id == key }),
-      bundle != ownBundle, !bundle.hasPrefix("com.apple.") else { return false }
-    let matches = items.filter { $0.identity.persistentKey == key }
-    if let item = matches.first { return matches.count == 1 && isManageable(item) }
-    // An unresolved live identity must not be treated as a closed application.
-    return !items.contains { $0.observation.bundleIdentifier == bundle && $0.identity.persistentKey == nil }
+  func canChoosePlacement(for saved: SavedItem) -> Bool {
+    let bundle = Self.bundle(ofKey: saved.id)
+    guard bundle != ownBundle, !bundle.hasPrefix("com.apple.") else { return false }
+    if let live = liveItem(saved.id) { return isManageable(live) }
+    return !inventory.isUnresolved(saved.id, bundle: bundle)
   }
-  var ownBundle: String { Bundle.main.bundleIdentifier ?? "io.github.mahenzon.TrayNook.dev" }
+
+  let ownBundle = Bundle.main.bundleIdentifier ?? "io.github.mahenzon.TrayNook.dev"
   var dropdownItems: [ClassifiedSourceItem] {
-    layout.items.filter { $0.placement == .dropdown }.compactMap { liveItem($0.id) }
+    layout.items.compactMap { $0.placement == .dropdown ? liveItem($0.id) : nil }
   }
 
   /// Saved identities are `bundle` or `bundle#discriminator`; see IdentityAssessor.
@@ -204,7 +202,7 @@ final class AppModel: ObservableObject {
   }
 
   func liveItem(_ key: String) -> ClassifiedSourceItem? {
-    liveItemsByKey[key]
+    inventory[key]
   }
 
   func isManageable(_ item: ClassifiedSourceItem) -> Bool {
@@ -217,11 +215,12 @@ final class AppModel: ObservableObject {
   /// Siblings of one app are named by their runtime AX text for display only.
   func name(for key: String) -> String {
     let bundle = Self.bundle(ofKey: key)
-    let appName = liveItem(key)?.observation.applicationName
+    let observation = liveItem(key)?.observation
+    let appName = observation?.applicationName
       ?? applicationIcons.applicationURL(for: bundle)?
         .deletingPathExtension().lastPathComponent ?? bundle
     guard key != bundle else { return appName }
-    let metadata = liveItem(key)?.observation.metadata
+    let metadata = observation?.metadata
     let detail = [metadata?.label, metadata?.title, metadata?.help]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .first { !$0.isEmpty && $0.count <= 40 }
@@ -273,8 +272,11 @@ final class AppModel: ObservableObject {
     }
     // Never interleave window-list reads and captures with a native operation.
     guard !busy, !native.isBusy else { return }
-    let dropdownKeys = Set(layout.items.filter { $0.placement == .dropdown }.map(\.id))
-    var next = proxyImages.filter { dropdownKeys.contains($0.key) }
+    var next = proxyImages
+    if !next.isEmpty {
+      let dropdownKeys = Set(layout.items.lazy.filter { $0.placement == .dropdown }.map(\.id))
+      for key in proxyImages.keys where !dropdownKeys.contains(key) { next.removeValue(forKey: key) }
+    }
     var changed = next.count != proxyImages.count
     for (key, window) in native.proxyCaptureWindows(for: dropdownItems, readWindows: readWindows) {
       guard let captured = capture(window.binding.id, window.frame, next[key])
@@ -299,7 +301,7 @@ final class AppModel: ObservableObject {
       let status = placementStatuses[saved.id] { return status }
     guard let item = liveItem(saved.id) else {
       let bundle = Self.bundle(ofKey: saved.id)
-      if items.contains(where: { $0.observation.bundleIdentifier == bundle && $0.identity.persistentKey == nil }) {
+      if inventory.isUnresolved(saved.id, bundle: bundle) {
         return L("Multiple items — kept visible")
       }
       return applicationIcons.applicationURL(for: bundle) == nil
@@ -520,7 +522,6 @@ final class AppModel: ObservableObject {
   struct PreparedInventory {
     let observed: [ClassifiedSourceItem]
     let statusWindows: [StatusWindowState]?
-    let watchingLayout: Bool
     let changes: [KeyedChange]
     let known: Set<String>
     let hidden: Set<String>
@@ -594,14 +595,13 @@ final class AppModel: ObservableObject {
     let watchingLayout = concealed || reapplyNotBefore != nil || recoveringLayout
     let changes = watchingLayout ? Self.keyedChanges(from: previousItems, to: observed) : []
     let known = Set(layout.items.map(\.id))
-    let hidden = Set(layout.items.filter { $0.placement != .menuBar }.map(\.id))
+    let hidden = layout.hiddenKeys
     for change in changes where Self.rebindsProcess(change, hidden: hidden) {
-      if let key = change.key,
-        let item = observed.first(where: { $0.observation.runtimeID == change.change.currentRuntimeID }) {
-        native.adoptProcess(key: key, pid: item.observation.processIdentifier)
+      if let key = change.key, let pid = change.currentPID {
+        native.adoptProcess(key: key, pid: pid)
       }
     }
-    return PreparedInventory(observed: observed, statusWindows: snapshot.statusWindows, watchingLayout: watchingLayout,
+    return PreparedInventory(observed: observed, statusWindows: snapshot.statusWindows,
       changes: changes, known: known, hidden: hidden)
   }
 
@@ -610,8 +610,9 @@ final class AppModel: ObservableObject {
     let changes = prepared.changes
     let known = prepared.known
     let hidden = prepared.hidden
-    let verifiedVisible = Self.verifiedVisibleSourceKeys(observed, inspection: inspection)
-    let reviewChanges = changes.filter { Self.inventoryRequiresReview([$0]) }
+    let verifiedVisible = changes.isEmpty && hiddenSourceRepairs.isEmpty
+      ? [] : Self.verifiedVisibleSourceKeys(observed, inspection: inspection)
+    let reviewChanges = changes.filter(\.requiresReview)
     if waitingForDisplayInventory, !reviewChanges.isEmpty,
       reviewChanges.allSatisfy({ $0.isRankedSibling && $0.windowReplaced
         && $0.change.kind != .removed && !$0.survivorsRekeyed }),
@@ -629,52 +630,41 @@ final class AppModel: ObservableObject {
     if let order = inspection.menuBarOrder, menuBarPreviewOrder != order { menuBarPreviewOrder = order }
     // Polling diff: hidden sources rebind, other additions reconcile, and
     // ambiguous identities stop for review, including during recovery.
-    if prepared.watchingLayout {
-      if Self.inventoryRequiresReveal(changes, known: known, hidden: hidden, verifiedVisible: verifiedVisible) {
-        let needsReview = Self.inventoryRequiresReview(changes)
-        let affected = changes.filter {
-          Self.inventoryRequiresReveal([$0], known: known, hidden: hidden, verifiedVisible: verifiedVisible)
-        }.compactMap { $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier }
-        if needsReview {
-          reveal(cause: .identityReview, affectedBundles: affected)
-          message = L("Menu-bar items changed. Review the layout before hiding again.")
-        } else if !recoveringLayout {
-          revealForInventoryRecovery(.identityChanged, affectedBundles: affected)
-        }
-        // Log each actual trigger separately: order changes used to fill the
-        // log entry and truncate the source that caused the reveal.
-        for change in changes where Self.inventoryRequiresReveal([change], known: known,
-          hidden: hidden, verifiedVisible: verifiedVisible) {
-          modelLog.notice("inventory change: \(change.change.kind.rawValue, privacy: .public) key=\(change.key ?? "ambiguous", privacy: .public) review=\(needsReview)")
-        }
+    let triggers = changes.filter {
+      $0.requiresReveal(known: known, hidden: hidden, verifiedVisible: verifiedVisible)
+    }
+    if !triggers.isEmpty {
+      let needsReview = !reviewChanges.isEmpty
+      let affected = triggers.compactMap { $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier }
+      if needsReview {
+        reveal(cause: .identityReview, affectedBundles: affected)
+        message = L("Menu-bar items changed. Review the layout before hiding again.")
+      } else if !recoveringLayout {
+        revealForInventoryRecovery(.identityChanged, affectedBundles: affected)
+      }
+      // Log each actual trigger separately so order changes cannot bury the cause.
+      for change in triggers {
+        modelLog.notice("inventory change: \(change.change.kind.rawValue, privacy: .public) key=\(change.key ?? "ambiguous", privacy: .public) review=\(needsReview)")
       }
     }
     previousItems = observed
     if items != observed { items = observed }
-    refreshProxyImages()
+    refreshProxyImages(authorized: screenRecordingGranted)
     if !recoveryRequired {
-      let known = Set(layout.items.map(\.id))
-      let additions = observed.compactMap { $0.identity.persistentKey }
-        .filter { !known.contains($0) }
-      var added = Set<String>()
-      for key in additions where added.insert(key).inserted {
-        layout.items.append(SavedItem(id: key))
+      let next = inventory.reconciling(layout, known: known)
+      if layout != next {
+        layout = next
+        persist()
       }
-      // System items are never manageable; a transient one (Control Centre's
-      // camera indicator) is forgotten as soon as it is gone.
-      let stale = layout.items.filter { Self.bundle(ofKey: $0.id).hasPrefix("com.apple.") && liveItem($0.id) == nil }
-      if !stale.isEmpty { layout.items.removeAll { saved in stale.contains { $0.id == saved.id } } }
-      if !added.isEmpty || !stale.isEmpty { persist() }
     }
     lastCompleteStatusWindows = prepared.statusWindows
-    validateConcealment { inspection.items[$0.observation.runtimeID]?.behindBoundary }
-    repairReturnedHiddenSources(changes, inspection: inspection)
+    validateConcealment(hidden: hidden) { inspection.items[$0.observation.runtimeID]?.behindBoundary }
+    repairReturnedHiddenSources(changes, inspection: inspection, hidden: hidden, verifiedVisible: verifiedVisible)
   }
 
-  func repairReturnedHiddenSources(_ changes: [KeyedChange], inspection: NativeMenuBarController.Inspection) {
-    guard concealed, !recoveryRequired else { return }
-    let hidden = Set(layout.items.filter { $0.placement != .menuBar }.map(\.id))
-    let verifiedVisible = Self.verifiedVisibleSourceKeys(items, inspection: inspection)
+  func repairReturnedHiddenSources(_ changes: [KeyedChange], inspection: NativeMenuBarController.Inspection,
+    hidden: Set<String>, verifiedVisible: Set<String>) {
+    guard concealed, !recoveryRequired, !changes.isEmpty || !hiddenSourceRepairs.isEmpty else { return }
     hiddenSourceRepairs = hiddenSourceRepairs.filter { key, repair in
       guard hidden.contains(key), let item = liveItem(key), isManageable(item), repair.matches(item) else { return false }
       return inspection.items[item.observation.runtimeID]?.behindBoundary != true
@@ -690,15 +680,17 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func validateConcealment(using side: (ClassifiedSourceItem) -> Bool?) {
+  func validateConcealment(hidden: Set<String>? = nil, using side: (ClassifiedSourceItem) -> Bool?) {
     guard concealed else { unsafeScans = 0; return }
+    let hidden = hidden ?? layout.hiddenKeys
     // Sample each source once: re-reading changing geometry can disagree with the decision.
     var needsReview = false
     var affected: [String] = []
     let unsafe = items.compactMap { item -> String? in
       let behind = side(item)
-      let assigned = isManageable(item) && layout.items.contains { $0.id == item.identity.persistentKey && $0.placement != .menuBar }
-      guard behind == nil || (behind == true && !assigned) else { return nil }
+      guard behind != false else { return nil }
+      let assigned = item.identity.persistentKey.map(hidden.contains) == true && isManageable(item)
+      guard behind == nil || !assigned else { return nil }
       if let bundle = item.observation.bundleIdentifier { affected.append(bundle) }
       if behind == true { needsReview = true }
       let frame = item.observation.frame.map { "\($0.x),\($0.y) \($0.width)x\($0.height)" } ?? "no frame"
@@ -820,65 +812,6 @@ final class AppModel: ObservableObject {
       reason: reason, metrics: snapshot.metrics, scanAgeMilliseconds: age * 1000)
   }
 
-  /// An inventory change together with the persistent key it concerns.
-  struct KeyedChange {
-    let change: SnapshotChange
-    let key: String?
-    /// Same identity, same process, different status window: a ranked
-    /// sibling may have taken over another sibling's key.
-    let windowReplaced: Bool
-    /// A removed sibling left fewer than two items, so the survivor's key
-    /// collapses to the plain bundle identifier without a visible change.
-    let survivorsRekeyed: Bool
-
-    var isSibling: Bool { key?.contains("#") == true }
-    var isRankedSibling: Bool { key?.contains("#w") == true }
-  }
-
-  static func keyedChanges(from previous: [ClassifiedSourceItem], to current: [ClassifiedSourceItem]) -> [KeyedChange] {
-    SnapshotDiffer().changes(from: previous, to: current).map { change in
-      let before = previous.first { $0.observation.runtimeID == change.previousRuntimeID }
-      let after = current.first { $0.observation.runtimeID == change.currentRuntimeID }
-      let bundle = before?.observation.bundleIdentifier
-      return KeyedChange(change: change, key: (after ?? before)?.identity.persistentKey,
-        windowReplaced: before != nil && after != nil
-          && before!.observation.processIdentifier == after!.observation.processIdentifier
-          && before!.observation.statusWindowIdentifier != after!.observation.statusWindowIdentifier,
-        survivorsRekeyed: change.kind == .removed && bundle != nil
-          && current.contains { $0.observation.bundleIdentifier == bundle && $0.identity.persistentKey == bundle })
-    }
-  }
-
-  /// A source the user placed outside Menu Bar may restart or relaunch without
-  /// reopening the hidden section; the controller just adopts its new process.
-  static func rebindsProcess(_ change: KeyedChange, hidden: Set<String>) -> Bool {
-    guard let key = change.key, hidden.contains(key), !change.windowReplaced else { return false }
-    switch change.change.kind {
-    case .processReplaced, .created: return true
-    default: return false
-    }
-  }
-
-  static func hiddenSourceRepairKeys(_ changes: [KeyedChange], hidden: Set<String>,
-    verifiedVisible: Set<String>) -> Set<String> {
-    guard !inventoryRequiresReview(changes) else { return [] }
-    return Set(changes.compactMap { change in
-      guard let key = change.key, hidden.contains(key),
-        rebindsProcess(change, hidden: hidden) || (change.windowReplaced && !change.isRankedSibling),
-        verifiedVisible.contains(key) else { return nil }
-      return key
-    })
-  }
-
-  static func verifiedVisibleSourceKeys(_ items: [ClassifiedSourceItem],
-    inspection: NativeMenuBarController.Inspection) -> Set<String> {
-    Set(items.compactMap { item -> String? in
-      guard item.observation.isOnscreen == true, item.observation.statusWindowIdentifier != nil,
-        inspection.items[item.observation.runtimeID]?.isVerifiedVisible == true else { return nil }
-      return item.identity.persistentKey
-    })
-  }
-
   @MainActor struct HiddenSourceRepair {
     let source: ClassifiedSourceItem
     private(set) var attempts = 0
@@ -900,37 +833,6 @@ final class AppModel: ObservableObject {
     func canAttempt(now: Date) -> Bool { attempts < 3 && now >= notBefore }
 
     mutating func deferTransientFailure() { attempts = max(0, attempts - 1) }
-  }
-
-  /// Reveal when something could be hidden that the user did not place there:
-  /// an unknown source, a Menu Bar source that is not verified visible, an
-  /// ambiguous group change, a sibling leaving, or a ranked sibling's window
-  /// changing. Ranks are assumed stable across a relaunch (ADR 0009).
-  static func inventoryRequiresReveal(_ changes: [KeyedChange], known: Set<String>,
-    hidden: Set<String>, verifiedVisible: Set<String>) -> Bool {
-    if inventoryRequiresReview(changes) { return true }
-    return changes.contains { change in
-      guard let key = change.key else { return false } // runtime-only window rows
-      // System items are never hidden by TrayNook; one appearing (Control
-      // Centre's camera indicator) changes nothing about the hidden section.
-      if key.hasPrefix("com.apple.") && change.change.kind == .created { return false }
-      switch change.change.kind {
-      case .created:
-        if change.isSibling && !known.contains(key) { return true }
-        return !hidden.contains(key) && !verifiedVisible.contains(key)
-      case .processReplaced: return !hidden.contains(key) && !verifiedVisible.contains(key)
-      case .removed, .orderChanged, .runtimeMetadataChanged, .ambiguousInventoryChanged: return false
-      }
-    }
-  }
-
-  static func inventoryRequiresReview(_ changes: [KeyedChange]) -> Bool {
-    changes.contains { change in
-      if change.change.kind == .ambiguousInventoryChanged { return true }
-      // Re-keyed siblings can inherit another source's saved placement.
-      if change.isRankedSibling && (change.change.kind == .removed || change.windowReplaced) { return true }
-      return change.isSibling && change.change.kind == .removed && change.survivorsRekeyed
-    }
   }
 
   func environmentChanged(_ reason: String) {
@@ -1121,14 +1023,13 @@ final class AppModel: ObservableObject {
   }
 
   func setPlacement(_ key: String, _ placement: Placement) {
-    guard canEditPlacement(key), canChoosePlacement(key),
-      let previous = layout.items.first(where: { $0.id == key })?.placement,
-      previous != placement else { return }
+    guard canEditPlacement(key), let saved = layout.items.first(where: { $0.id == key }),
+      saved.placement != placement, canChoosePlacement(for: saved) else { return }
     let item = liveItem(key)
     var next = layout
     next.place(key, in: placement)
     guard replaceLayout(next, undoable: true) else { return }
-    if let item { applyPlacementChange(key, from: previous, item: item) }
+    if let item { applyPlacementChange(key, from: saved.placement, item: item) }
   }
 
   func retryPlacement(_ key: String) {
@@ -1431,7 +1332,7 @@ final class AppModel: ObservableObject {
       try await self.native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markFailure)
     }, conceal: {
       markFailure(.init(.finalConcealment))
-      let hidden = Set(layout.items.filter { $0.placement != .menuBar }.map(\.id))
+      let hidden = layout.hiddenKeys
       if hidden.isEmpty {
         self.native.reveal()
       } else {
@@ -2027,7 +1928,7 @@ final class AppModel: ObservableObject {
       model.scanComplete = true
       model.concealed = true
       if displayPending { model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
-      let prepared = PreparedInventory(observed: mirrored, statusWindows: [], watchingLayout: true,
+      let prepared = PreparedInventory(observed: mirrored, statusWindows: [],
         changes: keyedChanges(from: original, to: mirrored), known: Set(saved.items.map(\.id)),
         hidden: ["example.pair#w0"])
       let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [

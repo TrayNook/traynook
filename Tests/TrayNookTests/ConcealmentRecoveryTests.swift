@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 @testable import InventoryIdentityCore
 import Testing
 
@@ -8,6 +9,26 @@ import Testing
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct ConcealmentRecoveryTests {
+  @Test("One accepted scan publishes all layout additions and removals together")
+  func batchesLayoutChanges() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let expected = model.layout
+    model.layout.items = [SavedItem(id: "com.apple.transient")]
+    var publications: [SavedLayout] = []
+    let subscription = model.$layout.dropFirst().sink { publications.append($0) }
+    defer { subscription.cancel() }
+
+    let snapshot = fixture.snapshot()
+    model.accept(snapshot)
+    model.accept(snapshot)
+
+    let discovered = SavedLayout(items: expected.items.map { SavedItem(id: $0.id) })
+    #expect(publications == [discovered])
+    #expect(model.layout == discovered)
+  }
+
   @Test("Suspension before a placement task starts still clears every pending placement")
   func suspensionClearsQueuedPlacement() async throws {
     let fixture = Fixture()
@@ -186,7 +207,7 @@ struct ConcealmentRecoveryTests {
         statusWindowIdentifier: 102),
     ])
     let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: fixture.windows,
-      watchingLayout: true, changes: AppModel.keyedChanges(from: original, to: observed),
+      changes: AppModel.keyedChanges(from: original, to: observed),
       known: Set(model.layout.items.map(\.id)), hidden: [Fixture.hidden])
     let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
       "fixture:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
@@ -719,7 +740,8 @@ struct ConcealmentRecoveryTests {
     let inspection = NativeMenuBarController.Inspection(setupMessage: nil,
       items: [returned.observation.runtimeID: .init(behindBoundary: false,
         isClipped: false, isVerifiedVisible: true)])
-    model.repairReturnedHiddenSources(changes, inspection: inspection)
+    model.repairReturnedHiddenSources(changes, inspection: inspection, hidden: saved.hiddenKeys,
+      verifiedVisible: AppModel.verifiedVisibleSourceKeys(model.items, inspection: inspection))
     #expect(model.pendingPlacementKeys == [Fixture.hidden])
     #expect(model.concealed)
     #expect(model.layout == saved)

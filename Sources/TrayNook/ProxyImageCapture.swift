@@ -8,11 +8,6 @@ struct ProxyImage {
   let image: NSImage
   let pixelWidth: Int
   let pixels: [UInt8]
-  /// Light glyphs mean the source draws for a dark menu bar.
-  let hasLightGlyphs: Bool
-  /// Monochrome glyphs (template icons) are drawn in the label color, like
-  /// the menu bar does; colored icons keep their pixels.
-  let isMonochrome: Bool
 }
 
 enum ProxyImageCapture {
@@ -48,13 +43,10 @@ enum ProxyImageCapture {
     guard cgImage.width > 1, cgImage.height > 1, let pixels = rgba(of: cgImage) else { return nil }
     if let previous, previous.image.size == size, previous.pixelWidth == cgImage.width,
       previous.pixels == pixels { return nil }
-    guard let light = glyphsAreLight(rgba: pixels, width: cgImage.width, height: cgImage.height)
-    else { return nil }
+    guard let monochrome = glyphsAreMonochrome(rgba: pixels) else { return nil }
     let image = NSImage(cgImage: cgImage, size: size)
-    let monochrome = glyphsAreMonochrome(rgba: pixels)
     image.isTemplate = monochrome
-    return ProxyImage(image: image, pixelWidth: cgImage.width, pixels: pixels,
-      hasLightGlyphs: light, isMonochrome: monochrome)
+    return ProxyImage(image: image, pixelWidth: cgImage.width, pixels: pixels)
   }
 
   private static func rgba(of image: CGImage) -> [UInt8]? {
@@ -69,10 +61,11 @@ enum ProxyImageCapture {
     return drawn ? pixels : nil
   }
 
-  /// True when almost no opaque pixel carries color (a template glyph).
-  static func glyphsAreMonochrome(rgba: [UInt8]) -> Bool {
+  /// A template has fewer than 5% colored pixels. An empty sample has no glyph to replace the cache.
+  static func glyphsAreMonochrome(rgba: [UInt8]) -> Bool? {
+    guard rgba.count.isMultiple(of: 4) else { return nil }
     var opaque = 0, colored = 0
-    for offset in stride(from: 0, to: rgba.count - 3, by: 4) {
+    for offset in stride(from: 0, to: rgba.count, by: 4) {
       let alpha = Int(rgba[offset + 3])
       guard alpha >= 128 else { continue }
       opaque += 1
@@ -80,23 +73,6 @@ enum ProxyImageCapture {
       // Premultiplied: a spread above ~12% of alpha is real color, not antialiasing.
       if max(abs(r - g), abs(g - b), abs(r - b)) * 255 > 30 * alpha { colored += 1 }
     }
-    return opaque == 0 || colored * 20 < opaque
-  }
-
-  /// Majority luminance of the opaque pixels. nil when the capture is empty,
-  /// which usually means the window has no backing store yet.
-  static func glyphsAreLight(rgba: [UInt8], width: Int, height: Int) -> Bool? {
-    guard width > 0, height > 0, rgba.count == width * height * 4 else { return nil }
-    var light = 0, dark = 0
-    for offset in stride(from: 0, to: rgba.count, by: 4) {
-      let alpha = Int(rgba[offset + 3])
-      guard alpha >= 128 else { continue }
-      // Premultiplied components lie in 0...alpha. Compare the weighted sum
-      // against half brightness scaled by alpha instead of dividing first.
-      let weighted = 299 * Int(rgba[offset]) + 587 * Int(rgba[offset + 1]) + 114 * Int(rgba[offset + 2])
-      if weighted * 255 >= 128 * 1000 * alpha { light += 1 } else { dark += 1 }
-    }
-    guard light + dark > 0 else { return nil }
-    return light >= dark
+    return opaque == 0 ? nil : colored * 20 < opaque
   }
 }

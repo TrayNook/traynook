@@ -17,22 +17,22 @@ struct LayoutPreviewView: View {
   }
 
   private var layout: SavedLayout { drag.draft ?? model.previewLayout }
+  private func displayedPlacement(_ saved: SavedItem) -> Placement? {
+    guard let live = model.liveItem(saved.id) else { return nil }
+    return model.isManageable(live) ? saved.placement : .menuBar
+  }
+
   func items(in placement: Placement) -> [SavedItem] {
-    layout.items.filter { saved in
-      guard let live = model.liveItem(saved.id) else { return false }
-      let protected = !model.isManageable(live)
-      switch placement {
-      case .menuBar: return saved.placement == .menuBar || protected
-      case .dropdown: return saved.placement == .dropdown && !protected
-      case .alwaysHidden: return saved.placement == .alwaysHidden && !protected
-      }
-    }
+    layout.items.filter { displayedPlacement($0) == placement }
   }
 
   var body: some View {
-    let menuBarItems = items(in: .menuBar)
-    let dropdownItems = items(in: .dropdown)
-    let hiddenItems = items(in: .alwaysHidden)
+    let layout = self.layout
+    var lanes: [Placement: [SavedItem]] = [:]
+    for saved in layout.items {
+      if let zone = displayedPlacement(saved) { lanes[zone, default: []].append(saved) }
+    }
+    let dropdownItems = lanes[.dropdown] ?? []
     let controlCount = max(dropdownItems.count, model.dropdownItems.count) + 1
     let columns = DropdownView.columnCount(rowCapacity: layout.rowCapacity,
       controlCount: controlCount, maximumWidth: min(700, availableWidth - 88))
@@ -50,9 +50,9 @@ struct LayoutPreviewView: View {
       if !model.permissionGranted || !model.scanComplete {
         Text(L("Waiting for a fresh inventory")).font(.caption).foregroundStyle(.secondary)
       }
-      menuBar(menuBarItems)
+      menuBar(lanes[.menuBar] ?? [])
       dropdown(dropdownItems, columns: columns, height: min(176, CGFloat(rows * 44 + 28)))
-      alwaysHidden(hiddenItems)
+      alwaysHidden(lanes[.alwaysHidden] ?? [])
       VStack(alignment: .leading, spacing: 4) {
         Text(L("Drag icons to reorder or move between zones. Escape cancels."))
         Text(L("Menu Bar follows observed order. Hidden sections show saved placements."))
@@ -160,7 +160,8 @@ struct LayoutPreviewView: View {
   private func previewIcon(_ item: SavedItem, in placement: Placement, size: CGFloat, cell: CGFloat) -> some View {
     let protected = model.liveItem(item.id).map { !model.isManageable($0) } ?? true
     let image = model.icon(for: item.id)
-    let help = model.name(for: item.id) + " — " + (protected ? L("Protected — kept visible") : item.placement.title)
+    let name = model.name(for: item.id)
+    let help = name + " — " + (protected ? L("Protected — kept visible") : item.placement.title)
       + (protected ? "" : " — " + L("Drag to reorder or move"))
     return Image(nsImage: image).resizable().frame(width: size, height: size)
       .overlay(alignment: .bottomTrailing) {
@@ -200,7 +201,7 @@ struct LayoutPreviewView: View {
       }
       .help(help)
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel(model.name(for: item.id) + " — "
+      .accessibilityLabel(name + " — "
         + (protected ? Placement.menuBar.title : item.placement.title) + " — " + L("Preview"))
   }
 }

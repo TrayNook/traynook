@@ -4,10 +4,16 @@ import InventoryIdentityCore
 
 struct SettingsView: View {
   @ObservedObject var model: AppModel
-  @ObservedObject var updates = UpdateController()
+  // Only UpdateSettingsView needs to redraw for download progress.
+  let updates: UpdateController
   @State private var confirmReset = false
   @AppStorage(ProxyImageCapture.preferenceKey) private var showGlyphs = false
   @State private var showItemDetails = true
+
+  init(model: AppModel, updates: UpdateController = UpdateController()) {
+    self.model = model
+    self.updates = updates
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -203,13 +209,19 @@ private struct ItemDetailsView: View {
   private let rowSpacing: CGFloat = 8
 
   /// Rows the user can reorder in a section: locked items are folded away.
-  private func laneItems(_ zone: Placement) -> [SavedItem] {
-    let items = model.layout.items.filter { saved in
-      saved.placement == zone && !(model.liveItem(saved.id).map { !model.isManageable($0) } ?? false)
+  private func laneRows(_ zone: Placement) -> (shown: [SavedItem], locked: [SavedItem]) {
+    var shown: [SavedItem] = []
+    var locked: [SavedItem] = []
+    for saved in model.layout.items where saved.placement == zone {
+      if let live = model.liveItem(saved.id), !model.isManageable(live) {
+        locked.append(saved)
+      } else {
+        shown.append(saved)
+      }
     }
-    guard reorder.zone == zone, let order = reorder.order else { return items }
-    let byKey = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-    return order.compactMap { byKey[$0] }
+    guard reorder.zone == zone, let order = reorder.order else { return (shown, locked) }
+    let byKey = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) })
+    return (order.compactMap { byKey[$0] }, locked)
   }
 
   private func reorderHandle(for key: String, in zone: Placement) -> some View {
@@ -226,7 +238,7 @@ private struct ItemDetailsView: View {
   private func dragChanged(_ key: String, in zone: Placement, translation: CGFloat) {
     guard model.canEdit else { reorder.cancel(); return }
     if reorder.key == nil {
-      guard reorder.begin(key, layout: model.layout, lane: laneItems(zone), rowHeights: rowHeights,
+      guard reorder.begin(key, layout: model.layout, lane: laneRows(zone).shown, rowHeights: rowHeights,
         rowSpacing: rowSpacing, commit: { model.setOrder($0, undoable: true) }) else { return }
     }
     guard reorder.key == key else { return }
@@ -243,22 +255,21 @@ private struct ItemDetailsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       ForEach(Placement.allCases) { zone in
-        let savedItems = model.layout.items.filter { $0.placement == zone }
-        let shown = laneItems(zone)
-        let locked = savedItems.filter { saved in !shown.contains { $0.id == saved.id } }
+        let (shown, locked) = laneRows(zone)
+        let count = shown.count + locked.count
         VStack(alignment: .leading, spacing: rowSpacing) {
           HStack {
             Text(zone.title).font(.headline)
-            Text("\(savedItems.count)").foregroundStyle(.secondary)
+            Text("\(count)").foregroundStyle(.secondary)
             Spacer()
             if zone == .menuBar { Label(L("TrayNook stays here"), systemImage: "tray.full").font(.caption).foregroundStyle(.secondary) }
           }
-          if savedItems.isEmpty {
+          if count == 0 {
             Text(L("No items here yet")).foregroundStyle(.secondary).padding(.vertical, 8)
           }
           // Rows slide apart live while one is dragged by its handle.
           ForEach(shown) { item in
-            itemRow(item, handle: AnyView(reorderHandle(for: item.id, in: zone)))
+            itemRow(item, reorderable: true)
               .modifier(DetailReorderRow(pointer: reorder.pointer, dragged: reorder.key == item.id))
               .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeights[item.id] = $0 }
           }
@@ -286,10 +297,10 @@ private struct ItemDetailsView: View {
     .onDisappear { reorder.cancel() }
   }
 
-  private func itemRow(_ saved: SavedItem, handle: AnyView = AnyView(EmptyView())) -> some View {
+  private func itemRow(_ saved: SavedItem, reorderable: Bool = false) -> some View {
     HStack(spacing: 10) {
       ItemDetailsContent(model: model, saved: saved).equatable()
-      handle
+      if reorderable { reorderHandle(for: saved.id, in: saved.placement) }
     }
     .disabled(!model.canEditPlacement(saved.id))
     .padding(.vertical, 3)
@@ -307,11 +318,12 @@ private struct ItemDetailsContent: View, @preconcurrency Equatable {
 
   var body: some View {
     let live = model.liveItem(saved.id)
-    let canChoosePlacement = model.canChoosePlacement(saved.id)
+    let canChoosePlacement = model.canChoosePlacement(for: saved)
+    let name = model.name(for: saved.id)
     return HStack(spacing: 10) {
       Image(nsImage: model.icon(for: saved.id)).resizable().frame(width: 26, height: 26).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
-        Text(model.name(for: saved.id)).lineLimit(1)
+        Text(name).lineLimit(1)
         Text(model.status(for: saved)).font(.caption).foregroundStyle(.secondary)
       }
       Spacer()
@@ -326,7 +338,7 @@ private struct ItemDetailsContent: View, @preconcurrency Equatable {
         }
         Picker(L("Placement"), selection: Binding(get: { saved.placement }, set: { model.setPlacement(saved.id, $0) })) {
           ForEach(Placement.allCases) { Text($0.title).tag($0) }
-        }.labelsHidden().frame(width: 145).accessibilityLabel(L("Placement") + ": " + model.name(for: saved.id))
+        }.labelsHidden().frame(width: 145).accessibilityLabel(L("Placement") + ": " + name)
       } else if live != nil {
         Image(systemName: "lock").accessibilityLabel(L("Protected — kept visible"))
       }
@@ -339,28 +351,28 @@ struct DropdownView: View {
   let maximumWidth: CGFloat
   var focusesSettings = false
   var onDismiss: () -> Void = {}
+  @AppStorage(ProxyImageCapture.preferenceKey) private var showGlyphs = false
+  @FocusState private var settingsFocused: Bool
+  @AccessibilityFocusState private var settingsAccessibilityFocused: Bool
+
   static func columnCount(rowCapacity: Int, controlCount: Int, maximumWidth: CGFloat) -> Int {
     max(1, min(rowCapacity, controlCount, Int((maximumWidth - 24) / 44)))
   }
   static func contentWidth(columns: Int, hasFooter: Bool) -> CGFloat {
     max(hasFooter ? 180 : 0, CGFloat(columns * 44 + 20))
   }
-  private var columns: Int {
-    Self.columnCount(rowCapacity: model.layout.rowCapacity,
-      controlCount: model.dropdownItems.count + 1, maximumWidth: maximumWidth)
-  }
-  private var gridHeight: CGFloat {
-    let rows = (model.dropdownItems.count + 1 + columns - 1) / columns
-    return CGFloat(rows * 34 + (rows - 1) * 8 + 4)
-  }
-  private var showsEmptyGuidance: Bool {
-    model.canEdit && !model.layout.items.contains { $0.placement == .dropdown }
-  }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    let items = model.dropdownItems
+    let controlCount = items.count + 1
+    let columns = Self.columnCount(rowCapacity: model.layout.rowCapacity,
+      controlCount: controlCount, maximumWidth: maximumWidth)
+    let rows = (controlCount + columns - 1) / columns
+    let gridHeight = CGFloat(rows * 34 + (rows - 1) * 8 + 4)
+    let showsEmptyGuidance = model.canEdit && !model.layout.items.contains { $0.placement == .dropdown }
+    return VStack(alignment: .leading, spacing: 10) {
       ScrollView {
-        DropdownIcons(model: model, columns: columns, focusesSettings: focusesSettings)
+        grid(items, columns: columns)
       }.frame(height: min(300, gridHeight))
       if showsEmptyGuidance {
         Text(L("Add items to Dropdown in Settings.")).font(.caption).foregroundStyle(.secondary)
@@ -370,58 +382,39 @@ struct DropdownView: View {
     .frame(width: Self.contentWidth(columns: columns, hasFooter: showsEmptyGuidance))
     .onExitCommand(perform: onDismiss)
   }
-}
 
-struct DropdownIcons: View {
-  @ObservedObject var model: AppModel
-  @AppStorage(ProxyImageCapture.preferenceKey) private var showGlyphs = false
-  @FocusState private var settingsFocused: Bool
-  @AccessibilityFocusState private var settingsAccessibilityFocused: Bool
-  let columns: Int
-  var interactive = true
-  var focusesSettings = false
-
-  var body: some View {
+  private func grid(_ items: [ClassifiedSourceItem], columns: Int) -> some View {
     LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 8), count: columns), alignment: .center, spacing: 8) {
-      if interactive {
-        Button { model.showSettings?() } label: {
-          Image(systemName: "gearshape").font(.system(size: 21)).frame(width: 34, height: 34)
-        }.help(L("Open Settings")).accessibilityLabel(L("Open Settings"))
-          .focused($settingsFocused)
-          .accessibilityFocused($settingsAccessibilityFocused)
-          .task {
-            guard focusesSettings else { return }
-            settingsFocused = true
-            settingsAccessibilityFocused = true
-          }
-      } else {
+      Button { model.showSettings?() } label: {
         Image(systemName: "gearshape").font(.system(size: 21)).frame(width: 34, height: 34)
-          .accessibilityLabel(L("Settings preview"))
-      }
-      ForEach(model.dropdownItems, id: \.observation.runtimeID) { item in
-        let bundle = item.identity.persistentKey ?? ""
-        if interactive {
-          Button { model.activate(item) } label: {
-            proxy(item, bundle: bundle)
-          }
-          .disabled(!model.canEdit || !model.isManageable(item))
-          .help(showGlyphs && model.proxyImages[bundle] != nil && item.observation.isOnscreen != true
-            ? model.name(for: bundle) + " — " + L("as last seen in the menu bar") : model.name(for: bundle))
-          .accessibilityLabel(model.name(for: bundle))
-          .contextMenu {
-            Button(L("Open Secondary Menu")) { model.activate(item, secondary: true) }
-              .disabled(!model.canEdit || !model.isManageable(item))
-          }
-        } else {
-          Image(nsImage: model.icon(for: bundle)).resizable().frame(width: 26, height: 26).padding(4)
-            .opacity(model.isManageable(item) ? 1 : 0.4)
-            .help(model.name(for: bundle))
-            .accessibilityLabel(model.name(for: bundle) + " — " + L("Dropdown preview"))
+      }.help(L("Open Settings")).accessibilityLabel(L("Open Settings"))
+        .focused($settingsFocused)
+        .accessibilityFocused($settingsAccessibilityFocused)
+        .task {
+          guard focusesSettings else { return }
+          settingsFocused = true
+          settingsAccessibilityFocused = true
+        }
+      ForEach(items, id: \.observation.runtimeID) { item in
+        let key = item.identity.persistentKey ?? ""
+        let name = model.name(for: key)
+        let enabled = model.canEdit && model.isManageable(item)
+        let captured = showGlyphs ? model.proxyImages[key] : nil
+        Button { model.activate(item) } label: {
+          proxy(key, captured: captured)
+        }
+        .disabled(!enabled)
+        .help(captured != nil && item.observation.isOnscreen != true
+          ? name + " — " + L("as last seen in the menu bar") : name)
+        .accessibilityLabel(name)
+        .contextMenu {
+          Button(L("Open Secondary Menu")) { model.activate(item, secondary: true) }
+            .disabled(!enabled)
         }
       }
     }.buttonStyle(.borderless).padding(2)
-    .task(id: interactive && showGlyphs) {
-      guard interactive, showGlyphs else { return }
+    .task(id: showGlyphs && model.screenRecordingGranted) {
+      guard showGlyphs, model.screenRecordingGranted else { return }
       while !Task.isCancelled {
         model.refreshProxyImages()
         try? await Task.sleep(for: .seconds(1))
@@ -431,20 +424,17 @@ struct DropdownIcons: View {
 
   /// The app icon by default: large and recognizable. The item's last onscreen
   /// menu-bar pixels (Screen Recording) only when the user prefers them.
-  @ViewBuilder private func proxy(_ item: ClassifiedSourceItem, bundle: String) -> some View {
-    if showGlyphs, let captured = model.proxyImages[bundle] {
-      // ponytail: fixed 34pt cell; wide text items scale down. Variable-width
-      // cells if that reads badly on real bars.
-      // Template glyphs take the label color like in the menu bar; colored
-      // icons keep their pixels. No backdrop either way.
+  @ViewBuilder private func proxy(_ key: String, captured: ProxyImage?) -> some View {
+    if let captured {
+      // Template glyphs follow the menu bar label color. Wide text scales to the fixed cell.
       Image(nsImage: captured.image)
-        .renderingMode(captured.isMonochrome ? .template : .original)
+        .renderingMode(captured.image.isTemplate ? .template : .original)
         .resizable().aspectRatio(contentMode: .fit)
         .foregroundStyle(Color.primary)
         .frame(maxWidth: 30, maxHeight: 22)
         .frame(width: 34, height: 34)
     } else {
-      Image(nsImage: model.icon(for: bundle)).resizable().frame(width: 26, height: 26).padding(4)
+      Image(nsImage: model.icon(for: key)).resizable().frame(width: 26, height: 26).padding(4)
     }
   }
 }

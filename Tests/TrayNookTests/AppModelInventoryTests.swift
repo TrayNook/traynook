@@ -10,8 +10,11 @@ struct AppModelInventoryTests {
   private let known: Set<String> = ["example.timer", "example.known", "example.bar"]
   private let hidden: Set<String> = ["example.timer", "example.known"]
 
-  private func reveals(_ changes: [AppModel.KeyedChange], visible: Set<String> = []) -> Bool {
-    AppModel.inventoryRequiresReveal(changes, known: known, hidden: hidden, verifiedVisible: visible)
+  private func reveals(_ changes: [AppModel.KeyedChange], known: Set<String>? = nil,
+    hidden: Set<String>? = nil, visible: Set<String> = []) -> Bool {
+    changes.contains {
+      $0.requiresReveal(known: known ?? self.known, hidden: hidden ?? self.hidden, verifiedVisible: visible)
+    }
   }
 
   @Test("An unchanged multi-item system app does not reopen the hidden section")
@@ -267,14 +270,14 @@ struct AppModelInventoryTests {
     let pairKeys: Set<String> = ["example.pair#w0", "example.pair#w1"]
     let appearing = AppModel.keyedChanges(from: [], to: pair)
     #expect(Set(appearing.compactMap(\.key)) == pairKeys)
-    #expect(AppModel.inventoryRequiresReveal(appearing, known: pairKeys, hidden: [], verifiedVisible: pairKeys) == false)
-    #expect(AppModel.inventoryRequiresReveal(appearing, known: ["example.pair#w0"], hidden: [], verifiedVisible: pairKeys))
+    #expect(reveals(appearing, known: pairKeys, hidden: [], visible: pairKeys) == false)
+    #expect(reveals(appearing, known: ["example.pair#w0"], hidden: [], visible: pairKeys))
     #expect(appearing.allSatisfy { AppModel.rebindsProcess($0, hidden: pairKeys) })
 
     // One sibling goes away: the survivor would silently take rank 0.
     let survivor = assessor.classify([item(bundle: "example.pair", pid: 40, index: 1, window: 11)])
     let removal = AppModel.keyedChanges(from: pair, to: survivor)
-    #expect(AppModel.inventoryRequiresReveal(removal, known: pairKeys.union(["example.pair"]), hidden: pairKeys, verifiedVisible: []))
+    #expect(reveals(removal, known: pairKeys.union(["example.pair"]), hidden: pairKeys, visible: []))
     #expect(AppModel.inventoryRequiresReview(removal))
 
     // A sibling is recreated with a newer window: ranks swap with no created/removed change.
@@ -284,14 +287,14 @@ struct AppModelInventoryTests {
     ])
     let swap = AppModel.keyedChanges(from: pair, to: recreated)
     #expect(swap.contains { $0.windowReplaced })
-    #expect(AppModel.inventoryRequiresReveal(swap, known: pairKeys, hidden: pairKeys, verifiedVisible: []))
+    #expect(reveals(swap, known: pairKeys, hidden: pairKeys, visible: []))
     #expect(AppModel.inventoryRequiresReview(swap))
     #expect(!swap.contains { AppModel.rebindsProcess($0, hidden: pairKeys) })
 
     // From one item to two: the plain key disappears and two unknown keys appear.
     let single = assessor.classify([item(bundle: "example.pair", pid: 40, index: 0, window: 10)])
     let growth = AppModel.keyedChanges(from: single, to: pair)
-    #expect(AppModel.inventoryRequiresReveal(growth, known: ["example.pair"], hidden: ["example.pair"], verifiedVisible: []))
+    #expect(reveals(growth, known: ["example.pair"], hidden: ["example.pair"], visible: []))
   }
 
   @Test("An identifier-keyed sibling leaving reveals, since the survivor is re-keyed")
@@ -305,7 +308,7 @@ struct AppModelInventoryTests {
     let survivor = assessor.classify([item(bundle: "example.pair", pid: 40, index: 0, identifier: "foo", window: 10)])
     #expect(survivor[0].identity.persistentKey == "example.pair")
     let removal = AppModel.keyedChanges(from: pair, to: survivor)
-    #expect(AppModel.inventoryRequiresReveal(removal, known: keys, hidden: keys, verifiedVisible: []))
+    #expect(reveals(removal, known: keys, hidden: keys, visible: []))
     #expect(AppModel.inventoryRequiresReview(removal))
 
     // A transient system sibling (Control Centre's camera indicator) leaving a
@@ -320,10 +323,10 @@ struct AppModelInventoryTests {
       item(bundle: "com.apple.controlcenter", pid: 41, index: 1, identifier: "wifi", window: 21),
     ])
     let systemKeys = Set(trio.compactMap(\.identity.persistentKey))
-    #expect(!AppModel.inventoryRequiresReveal(AppModel.keyedChanges(from: trio, to: duo), known: systemKeys, hidden: [], verifiedVisible: []))
-    #expect(!AppModel.inventoryRequiresReveal(AppModel.keyedChanges(from: duo, to: trio), known: systemKeys, hidden: [], verifiedVisible: systemKeys))
+    #expect(!reveals(AppModel.keyedChanges(from: trio, to: duo), known: systemKeys, hidden: [], visible: []))
+    #expect(!reveals(AppModel.keyedChanges(from: duo, to: trio), known: systemKeys, hidden: [], visible: systemKeys))
     // Even unknown and not yet verified visible: a system item cannot be hidden by us.
-    #expect(!AppModel.inventoryRequiresReveal(AppModel.keyedChanges(from: duo, to: trio), known: [], hidden: [], verifiedVisible: []))
+    #expect(!reveals(AppModel.keyedChanges(from: duo, to: trio), known: [], hidden: [], visible: []))
   }
 
   @Test("Replacing a ranked window without changing its rank still requires review")
@@ -344,7 +347,7 @@ struct AppModelInventoryTests {
     #expect(changes.first?.key == "example.pair#w1")
     #expect(changes.first?.windowReplaced == true)
     #expect(AppModel.inventoryRequiresReview(changes))
-    #expect(AppModel.inventoryRequiresReveal(changes, known: keys, hidden: keys, verifiedVisible: []))
+    #expect(reveals(changes, known: keys, hidden: keys, visible: []))
     #expect(!changes.contains { AppModel.rebindsProcess($0, hidden: keys) })
   }
 

@@ -7,37 +7,30 @@ import Testing
 
 @Suite("Proxy image capture")
 struct ProxyImageCaptureTests {
-  @Test("Majority luminance of opaque pixels picks the backdrop; transparent pixels are ignored")
-  func glyphBrightness() {
-    // 2x2 premultiplied RGBA: white, black, transparent white, half-alpha white.
-    let mixed: [UInt8] = [
-      255, 255, 255, 255,
-      0, 0, 0, 255,
-      255, 255, 255, 0,
-      128, 128, 128, 128,
-    ]
-    #expect(ProxyImageCapture.glyphsAreLight(rgba: mixed, width: 2, height: 2) == true)
-    let darkMajority: [UInt8] = [
-      255, 255, 255, 255,
-      0, 0, 0, 255,
-      0, 0, 0, 255,
-      40, 40, 40, 255,
-    ]
-    #expect(ProxyImageCapture.glyphsAreLight(rgba: darkMajority, width: 2, height: 2) == false)
-    let empty: [UInt8] = [255, 255, 255, 0, 0, 0, 0, 0]
-    #expect(ProxyImageCapture.glyphsAreLight(rgba: empty, width: 2, height: 1) == nil)
-    #expect(ProxyImageCapture.glyphsAreLight(rgba: empty, width: 3, height: 1) == nil)
+  @Test("Empty, transparent and incomplete samples cannot replace a cached glyph")
+  func emptySamples() {
+    for pixels: [UInt8] in [[], [255, 255, 255, 0], [127, 0, 0, 127], [255, 255, 255]] {
+      #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: pixels) == nil)
+    }
+  }
+
+  @Test("Five percent colored pixels keeps the original colors, ignoring translucent edges")
+  func colorThreshold() {
+    let white: [UInt8] = [255, 255, 255, 255]
+    let red: [UInt8] = [128, 0, 0, 128]
+    let atThreshold = red + Array(repeating: white, count: 19).flatMap { $0 }
+    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: atThreshold) == false)
+    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: atThreshold + white + [127, 0, 0, 127]) == true)
   }
 
   @Test("Grey and white glyphs are monochrome; a red icon is not; antialiased edges do not count")
   func monochromeDetection() {
     let white: [UInt8] = [255, 255, 255, 255, 128, 128, 128, 255, 0, 0, 0, 0]
-    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: white))
+    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: white) == true)
     let red: [UInt8] = [255, 0, 0, 255, 255, 0, 0, 255]
-    #expect(!ProxyImageCapture.glyphsAreMonochrome(rgba: red))
+    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: red) == false)
     let faintlyTinted: [UInt8] = [200, 200, 210, 255]
-    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: faintlyTinted))
-    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: []))
+    #expect(ProxyImageCapture.glyphsAreMonochrome(rgba: faintlyTinted) == true)
   }
 
   @Test("An unchanged or empty capture preserves the glyph, but a new point size updates it")
@@ -45,7 +38,9 @@ struct ProxyImageCaptureTests {
     let frame = ItemFrame(x: 100, y: 6, width: 24, height: 24)
     let white = try sampleImage(.white)
     let first = try #require(ProxyImageCapture.prepare(white, frame: frame, previous: nil))
+    #expect(first.image.isTemplate)
     #expect(ProxyImageCapture.prepare(white, frame: frame, previous: first) == nil)
+    #expect(ProxyImageCapture.prepare(try sampleImage(.red), frame: frame, previous: first)?.image.isTemplate == false)
     #expect(ProxyImageCapture.prepare(try sampleImage(.clear), frame: frame, previous: first) == nil)
     let resized = ItemFrame(x: 100, y: 6, width: 12, height: 12)
     #expect(ProxyImageCapture.prepare(white, frame: resized, previous: first)?.image.size
@@ -79,7 +74,21 @@ struct ProxyImageCaptureTests {
           capture: { _, frame, previous in ProxyImageCapture.prepare(image, frame: frame, previous: previous) })
         #expect(publications == expected)
       }
-      #expect(model.proxyImages["example.source"]?.isMonochrome == false)
+      #expect(model.proxyImages["example.source"]?.image.isTemplate == false)
+    }
+  }
+
+  @Test("Permission loss clears cached pixels even when the inventory cannot finish",
+    .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
+  @MainActor
+  func permissionRevoked() {
+    withNativeController { native in
+      let model = AppModel(native: native, store: nil)
+      model.screenRecordingGranted = true
+      model.proxyImages["example.source"] = ProxyImage(image: NSImage(size: NSSize(width: 12, height: 12)),
+        pixelWidth: 1, pixels: [255, 255, 255, 255])
+      model.screenRecordingGranted = false
+      #expect(model.proxyImages.isEmpty)
     }
   }
 
@@ -91,7 +100,7 @@ struct ProxyImageCaptureTests {
       let model = AppModel(native: native, store: nil)
       model.layout.items = [SavedItem(id: "example.source", placement: .dropdown)]
       model.proxyImages["example.source"] = ProxyImage(image: NSImage(size: NSSize(width: 12, height: 12)),
-        pixelWidth: 1, pixels: [255, 255, 255, 255], hasLightGlyphs: true, isMonochrome: true)
+        pixelWidth: 1, pixels: [255, 255, 255, 255])
 
       model.refreshProxyImages(showGlyphs: true, authorized: true)
       #expect(model.proxyImages["example.source"] != nil)

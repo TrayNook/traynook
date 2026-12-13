@@ -24,6 +24,10 @@ struct SavedLayout: Codable, Equatable {
   var rowCapacity = 10
   var items: [SavedItem] = []
 
+  var hiddenKeys: Set<String> {
+    Set(items.lazy.filter { $0.placement != .menuBar }.map(\.id))
+  }
+
   func validated() throws -> Self {
     guard version == 1, (1...30).contains(rowCapacity),
       Set(items.map(\.id)).count == items.count,
