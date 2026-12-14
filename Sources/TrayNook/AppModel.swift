@@ -444,7 +444,7 @@ final class AppModel: ObservableObject {
   }
 
   private func verifyConcealmentDuringInventoryFailure(_ failure: DiagnosticHistory.InventoryFailure,
-    inspectionRefusal: DiagnosticHistory.NativeInspectionRefusal? = nil) async {
+    inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil) async {
     let requiringScan = failure == .discoveryDeadline
     guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy else { return }
     let generation = scanGeneration
@@ -953,7 +953,7 @@ final class AppModel: ObservableObject {
   private enum RevealCause {
     case userReveal, environmentChange, identityChanged, geometryUnavailable, identityReview, operationFailure
     case inventoryUnavailable(DiagnosticHistory.InventoryFailure,
-      inspectionRefusal: DiagnosticHistory.NativeInspectionRefusal? = nil)
+      inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil)
   }
 
   private func revealForInventoryRecovery(_ cause: RevealCause, affectedBundles: [String] = []) {
@@ -978,7 +978,7 @@ final class AppModel: ObservableObject {
 
   private func recordConcealmentReveal(_ cause: RevealCause) -> DiagnosticsReport.Reason {
     let (reason, code, inventoryFailure, refusal): (DiagnosticsReport.Reason, DiagnosticHistory.Reason,
-      DiagnosticHistory.InventoryFailure?, DiagnosticHistory.NativeInspectionRefusal?) = switch cause {
+      DiagnosticHistory.InventoryFailure?, DiagnosticHistory.NativeInspectionFailure?) = switch cause {
     case .userReveal: (.userReveal, .userReveal, nil, nil)
     case .environmentChange: (.environmentChange, .environmentChange, nil, nil)
     case .inventoryUnavailable(let failure, let detail): (.inventoryUnavailable, .inventoryUnavailable, failure, detail)
@@ -989,7 +989,7 @@ final class AppModel: ObservableObject {
     }
     if concealed {
       diagnosticHistory.record(.concealment, outcome: .changed, reason: code, inventoryFailure: inventoryFailure,
-        nativeInspectionRefusal: refusal)
+        nativeInspectionFailure: refusal)
     }
     return reason
   }

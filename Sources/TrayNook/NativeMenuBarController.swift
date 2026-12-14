@@ -159,21 +159,21 @@ final class NativeMenuBarController: NSObject {
 
   /// Observational reads may wait off-main; input actions never consume this result.
   func inspectLatest(_ items: [ClassifiedSourceItem]) async
-    -> Result<Inspection, DiagnosticHistory.NativeInspectionRefusal> {
-    guard !isBusy, !Task.isCancelled else { return .failure(.operationState) }
+    -> Result<Inspection, DiagnosticHistory.NativeInspectionFailure> {
+    guard !isBusy, !Task.isCancelled else { return .failure(.init(.operationState)) }
     guard let seed = environmentSeed() else { return .success(inspect(items, in: nil)) }
     let sourceIDs = items.compactMap(\.observation.statusWindowIdentifier)
     let requestedIDs = Array(Set(seed.windowIDs + sourceIDs)).sorted()
     let windows = await metadataReader.read(requestedIDs)
-    guard !Task.isCancelled, !isBusy else { return .failure(.operationState) }
-    guard environmentSeed() == seed else { return .failure(.environmentChanged) }
+    guard !Task.isCancelled, !isBusy else { return .failure(.init(.operationState)) }
+    guard environmentSeed() == seed else { return .failure(.init(.environmentChanged)) }
     if let windows {
       if let refusal = Self.windowBindingRefusal(of: items, in: windows) {
         return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(refusal)
       }
       return .success(inspect(items, seed: seed, windows: windows))
     }
-    return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(.metadataUnavailable)
+    return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(.init(.metadataUnavailable))
   }
 
   private func inspect(_ items: [ClassifiedSourceItem], seed: MenuBarEnvironmentSeed,
@@ -202,17 +202,20 @@ final class NativeMenuBarController: NSObject {
   }
 
   static func windowBindingRefusal(of items: [ClassifiedSourceItem], in windows: [WindowMetadata])
-    -> DiagnosticHistory.NativeInspectionRefusal? {
+    -> DiagnosticHistory.NativeInspectionFailure? {
     let byID = Dictionary(grouping: windows, by: \.id)
     for item in items {
       let observation = item.observation
       guard let id = observation.statusWindowIdentifier else { continue }
-      guard let matches = byID[id] else { return .windowMissing }
-      guard matches.count == 1 else { return .windowAmbiguous }
+      guard let matches = byID[id] else { return .init(.windowMissing) }
+      guard matches.count == 1 else { return .init(.windowAmbiguous) }
       let window = matches[0]
       // The scanner and the targeted read both get source visibility from WindowServer.
-      guard window.pid == observation.processIdentifier else { return .ownerChanged }
-      if let visible = observation.isOnscreen, visible != window.isVisible { return .visibilityChanged }
+      guard window.pid == observation.processIdentifier else { return .init(.ownerChanged) }
+      if let visible = observation.isOnscreen, visible != window.isVisible {
+        return .init(visibilityChange: window.isVisible ? .becameOnscreen : .becameOffscreen,
+          bundleIdentifier: observation.bundleIdentifier)
+      }
     }
     return nil
   }

@@ -12,6 +12,34 @@ struct BackgroundInventoryTests {
   private let unverifiedInventoryRevealMessage =
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
 
+  @Test("A visibility refusal records the changed owner and direction from the rejected inspection")
+  func visibilityChangeHistory() async throws {
+    let windows = try #require(TimeoutInventory.snapshot().statusWindows).map { window in
+      WindowMetadata(id: window.windowIdentifier, pid: window.processIdentifier,
+        frame: CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height),
+        isVisible: window.processIdentifier != 102)
+    }
+    let fixture = try await InventoryFixture(sourceWindows: windows)
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let pending = Task { await model.acceptLatest(TimeoutInventory.snapshot()) }
+    try await waitUntil { fixture.load.calls == 1 }
+    model.concealed = true
+    fixture.load.release()
+    #expect(await pending.value == false)
+    #expect(!model.concealed && !model.canApplyLayout && model.reapplyNotBefore != nil)
+    #expect(model.layout == saved)
+    #expect(fixture.load.calls == 1)
+    try await expectRevealCause(in: fixture, equals: "nativeInspectionUnavailable",
+      inspectionRefusal: "visibilityChanged")
+    let url = try #require(fixture.history.url)
+    let events = try await DiagnosticHistory(url: url).read()
+    let reveal = try #require(events.first { $0.category == .concealment })
+    #expect(reveal.bundleIdentifier == "example.slow")
+    #expect(reveal.nativeVisibilityChange == .becameOffscreen)
+  }
+
   @Test("Metadata timeouts reveal safely, preserve the layout, and allow a later healthy inventory",
     arguments: [false, true])
   func metadataTimeoutRecovers(concealed: Bool) async throws {
@@ -251,7 +279,8 @@ private final class InventoryFixture {
   private let preferenceKeys: [String]
   private let previousPreferences: [String: Any]
 
-  init(metadataTimeout: Duration = WindowMetadataReader.defaultReadTimeout) async throws {
+  init(metadataTimeout: Duration = WindowMetadataReader.defaultReadTimeout,
+    sourceWindows: [WindowMetadata] = []) async throws {
     for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
       try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
         "Quit TrayNook before creating the isolated inventory test controls.")
@@ -267,7 +296,10 @@ private final class InventoryFixture {
     })
     launcher = NSStatusBar.system.statusItem(withLength: 24)
     let native = NativeMenuBarController(launcher: launcher,
-      metadataReader: WindowMetadataReader(timeout: metadataTimeout, load: load.read))
+      metadataReader: WindowMetadataReader(timeout: metadataTimeout) { [load] ids in
+        let sourceIDs = Set(sourceWindows.map(\.id))
+        return load.read(ids.filter { !sourceIDs.contains($0) }) + sourceWindows.filter { ids.contains($0.id) }
+      })
     native.reveal(keepBoundaryVisible: true)
     let permission = Permission()
     self.permission = permission

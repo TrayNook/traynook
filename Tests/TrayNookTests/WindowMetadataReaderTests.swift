@@ -40,14 +40,15 @@ struct WindowMetadataTests {
     let bound = source(window: 10)
     #expect(NativeMenuBarController.windowBindingRefusal(of: [source(window: nil)], in: []) == nil)
     #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [original]) == nil)
-    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: []) == .windowMissing)
-    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [replaced]) == .ownerChanged)
-    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [original, original]) == .windowAmbiguous)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: []) == .init(.windowMissing))
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [replaced]) == .init(.ownerChanged))
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [bound], in: [original, original]) == .init(.windowAmbiguous))
     let onscreen = source(window: 10, onscreen: true)
     #expect(NativeMenuBarController.windowBindingRefusal(of: [onscreen], in: [visible]) == nil)
-    #expect(NativeMenuBarController.windowBindingRefusal(of: [onscreen], in: [original]) == .visibilityChanged)
+    #expect(NativeMenuBarController.windowBindingRefusal(of: [onscreen], in: [original])
+      == .init(visibilityChange: .becameOffscreen, bundleIdentifier: "example.fixture"))
     #expect(NativeMenuBarController.windowBindingRefusal(of: [source(window: 10, onscreen: false)],
-      in: [visible]) == .visibilityChanged)
+      in: [visible]) == .init(visibilityChange: .becameOnscreen, bundleIdentifier: "example.fixture"))
   }
 
   private func dictionary(id: UInt32, frame: CGRect, visible: Bool) -> [String: Any] {
@@ -286,7 +287,7 @@ struct LatestNativeInspectionTests {
     launcher.length = 64
     try await waitUntil { launcher.button?.bounds.width != width }
     probe.release()
-    #expect(await resized.value == .failure(.environmentChanged))
+    #expect(await resized.value == .failure(.init(.environmentChanged)))
 
     let sourceID = UInt32.max
     let sources = IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "100:fixture",
@@ -298,12 +299,13 @@ struct LatestNativeInspectionTests {
     try await waitUntil { probe.calls.count == 3 }
     #expect(probe.calls.last?.contains(sourceID) == true)
     probe.release()  // The fresh window metadata reports it visible.
-    #expect(await visibilityChanged.value == .failure(.visibilityChanged))
+    #expect(await visibilityChanged.value
+      == .failure(.init(visibilityChange: .becameOnscreen, bundleIdentifier: "example.fixture")))
 
     let revealed = Task { await native.inspectLatest([]) }
     try await waitUntil { probe.calls.count == 4 }
     native.reveal()
-    #expect(await revealed.value == .failure(.environmentChanged))
+    #expect(await revealed.value == .failure(.init(.environmentChanged)))
     probe.release()
     #expect(probe.maximumConcurrent == 1)
   }

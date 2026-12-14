@@ -148,6 +148,32 @@ struct DiagnosticHistoryTests {
     #expect(try Data(contentsOf: url).starts(with: original))
   }
 
+  @Test("Legacy visibility refusals survive a restart and new ones sanitize the affected owner")
+  func visibilityChangePrivacy() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("history.jsonl")
+    let original = Data("""
+      {"schemaVersion":1}
+      {"timestamp":\(now.timeIntervalSinceReferenceDate),"category":"concealment","outcome":"changed","reason":"inventoryUnavailable","inventoryFailure":"nativeInspectionUnavailable","nativeInspectionRefusal":"visibilityChanged"}
+
+      """.utf8)
+    try original.write(to: url)
+    let history = DiagnosticHistory(url: url, now: { now })
+    history.record(.concealment, outcome: .changed, reason: .inventoryUnavailable,
+      inventoryFailure: .nativeInspectionUnavailable,
+      nativeInspectionFailure: .init(visibilityChange: .becameOnscreen, bundleIdentifier: "Private item title"))
+    _ = try await history.read()
+    let events = try await DiagnosticHistory(url: url, now: { now }).read()
+    #expect(events.map(\.nativeInspectionRefusal) == [.visibilityChanged, .visibilityChanged])
+    #expect(events.map(\.nativeVisibilityChange) == [nil, .becameOnscreen])
+    #expect(events.allSatisfy { $0.bundleIdentifier == nil })
+    let stored = try Data(contentsOf: url)
+    #expect(stored.starts(with: original))
+    #expect(!String(decoding: stored, as: UTF8.self).contains("Private"))
+  }
+
   @Test("Selected return refusal details are optional in schema-one history")
   func preservesSelectedReturnRefusal() async throws {
     let directory = temporaryDirectory()
