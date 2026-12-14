@@ -275,7 +275,7 @@ struct SettingsView: View {
         }
         DisclosureGroup(L("About TrayNook")) {
           VStack(alignment: .leading, spacing: 12) {
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
             Text("TrayNook \(version) (\(build))")
               .font(.headline)

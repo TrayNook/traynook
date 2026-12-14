@@ -12,7 +12,7 @@ if [[ "$distribution" != adhoc && "$distribution" != notarized ]]; then
     echo "TRAYNOOK_DISTRIBUTION must be adhoc or notarized." >&2
     exit 2
 fi
-version=${TRAYNOOK_VERSION:-1.0.0}
+version=${TRAYNOOK_VERSION:-$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$root/Support/Info.plist")}
 build_number=${TRAYNOOK_BUILD:-1}
 update_public_key=${TRAYNOOK_UPDATE_PUBLIC_KEY:-}
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_number" =~ ^[1-9][0-9]*$ ]]; then

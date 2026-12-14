@@ -14,6 +14,7 @@ scripts = Path(sys.argv[1])
 metadata = scripts / "release-metadata.sh"
 for tag, version, prerelease in [
     ("v1.0.0", "1.0.0", "false"),
+    ("v1.1.0", "1.1.0", "false"),
     ("v0.12.3-alpha.1", "0.12.3", "true"),
     ("v1.0.0-beta.12", "1.0.0", "true"),
     ("v2.3.4-rc.2", "2.3.4", "true"),

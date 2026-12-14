@@ -29,7 +29,9 @@ notary_options=(--keychain-profile "$profile")
 if [[ -n "${TRAYNOOK_NOTARY_KEYCHAIN:-}" ]]; then
     notary_options+=(--keychain "$TRAYNOOK_NOTARY_KEYCHAIN")
 fi
-release_version=${TRAYNOOK_RELEASE_VERSION:-${TRAYNOOK_VERSION:-1.0.0}}
+TRAYNOOK_VERSION=${TRAYNOOK_VERSION:-$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$root/Support/Info.plist")}
+export TRAYNOOK_VERSION
+release_version=${TRAYNOOK_RELEASE_VERSION:-$TRAYNOOK_VERSION}
 "$root/Scripts/release-metadata.sh" "v$release_version" > /dev/null
 if [[ "$release_version" != *-* && ( -z "${TRAYNOOK_UPDATE_PRIVATE_KEY_FILE:-}" || ! -f "${TRAYNOOK_UPDATE_PRIVATE_KEY_FILE:-}" ) ]]; then
     echo "Stable releases require TRAYNOOK_UPDATE_PRIVATE_KEY_FILE (exported Sparkle private key)." >&2

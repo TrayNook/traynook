@@ -15,7 +15,7 @@ source = Path(sys.argv[1]).read_text()
 
 
 def check(*, existing=True, detected="", explicit=None, query_fails=False, mode="dev", public_key=None,
-          distribution=None, release_identity=None):
+          distribution=None, release_identity=None, version_override=None):
     with tempfile.TemporaryDirectory(prefix="traynook-signing-") as temporary:
         root = Path(temporary)
         scripts = root / "Scripts"
@@ -70,6 +70,7 @@ fi
 if [[ "$1" == -create ]]; then cp "$2" "${@: -1}"; fi
 ''',
             "plutil": '''#!/bin/bash
+if [[ "$1" == -extract && "$2" == CFBundleShortVersionString ]]; then echo 1.1.0; fi
 printf '%s\\t' "$@" >> "$TRAYNOOK_TEST_PLUTIL_LOG"
 printf '\\n' >> "$TRAYNOOK_TEST_PLUTIL_LOG"
 ''',
@@ -112,6 +113,8 @@ done
             environment["TRAYNOOK_DISTRIBUTION"] = distribution
         if public_key is not None:
             environment["TRAYNOOK_UPDATE_PUBLIC_KEY"] = public_key
+        if version_override is not None:
+            environment["TRAYNOOK_VERSION"] = version_override
         result = subprocess.run(["/bin/bash", str(target), mode], env=environment, capture_output=True, text=True)
         notarized = mode == "release" and distribution == "notarized"
         if mode == "release":
@@ -162,6 +165,7 @@ done
             assert ("anchor apple generic" in (root / "codesign-log").read_text()) == notarized
             expected_distribution = (distribution or "adhoc") if mode == "release" else "development"
             assert f"-replace\tTrayNookDistribution\t-string\t{expected_distribution}\t" in (root / "plutil-log").read_text()
+            assert f"-replace\tCFBundleShortVersionString\t-string\t{version_override or '1.1.0'}\t" in (root / "plutil-log").read_text()
 
 
 check()
@@ -174,6 +178,7 @@ check(mode="release")
 check(existing=False, public_key="invalid-key")
 public_key = base64.b64encode(bytes(32)).decode()
 check(mode="release", public_key=public_key)
+check(mode="release", public_key=public_key, version_override="1.2.3")
 check(mode="release", distribution="adhoc", public_key=public_key, explicit="ignored-dev-certificate", release_identity="ignored-release-certificate")
 check(mode="release", distribution="notarized", public_key=public_key, release_identity="release-certificate")
 check(mode="release", distribution="notarized", public_key=public_key)
