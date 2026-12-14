@@ -128,9 +128,17 @@ reason code; debounce polls and repeated revealed-state cleanup add no such even
 For a `nativeInspectionUnavailable` reveal, the optional `nativeInspectionRefusal`
 field distinguishes a changed environment or operation state, unavailable
 metadata, a missing or ambiguous window, and an owner or visibility change.
-An unavailable read alone cannot establish a timeout. Older records omit this
-field. The diagnostic uses the same sample that triggered the decision and
-adds no window identifiers or extra queries.
+An unavailable read alone cannot establish a timeout.
+
+For `visibilityChanged`, compare the scanner's WindowServer observation with
+the later targeted read. `nativeVisibilityChange` records `becameOnscreen` or
+`becameOffscreen` for the first mismatch. `bundleIdentifier` identifies that
+source's owner when available and valid. This comparison requires a unique
+window with the same process on both reads. It adds no queries or stored
+window IDs. A mismatch alone cannot establish what caused the change or
+whether it lasted. Older records can omit these fields. To exercise the
+reveal and history readback with TrayNook quit, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.
 
 An incomplete Accessibility inventory can still support saved-layout recovery.
 For a `scanIncomplete` sample, `protectedTimeouts: true` means every failing
