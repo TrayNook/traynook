@@ -153,6 +153,7 @@ struct ConcealmentRecoveryTests {
     for _ in 0..<4 { #expect(!model.acceptScanStatus(incomplete)) }
     let retry = try #require(model.reapplyNotBefore)
 
+    try await fixture.waitForStableControls()
     #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
     for _ in 0..<3 {
       #expect(await model.acceptLatest(fixture.snapshot()))
@@ -208,6 +209,7 @@ struct ConcealmentRecoveryTests {
     let saved = model.layout
     for _ in 0..<4 { _ = model.acceptScanStatus(fixture.snapshot(complete: false, windows: nil)) }
     let retry = try #require(model.reapplyNotBefore)
+    try await fixture.waitForStableControls()
     let partial = TimeoutInventory.snapshot()
     #expect(await model.acceptLatest(partial))
     #expect(!model.scanComplete && !model.canEdit)
@@ -248,6 +250,7 @@ struct ConcealmentRecoveryTests {
     model.items = []
     model.scanComplete = false
     model.concealed = false
+    try await fixture.waitForStableControls()
     let partial = TimeoutInventory.snapshot()
     #expect(await model.acceptLatest(partial))
     #expect(model.canApplyLayout && !model.canEdit)
@@ -1170,6 +1173,20 @@ private final class Fixture {
   private let launcher: NSStatusItem
   private let preferenceKeys: [String]
   private let previousPreferences: [String: Any]
+
+  // AppKit still creates and removes mirrored launcher windows after the fixture
+  // hides its controls. Settle them before testing an unrelated inventory change.
+  func waitForStableControls() async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while true {
+      try await Task.sleep(for: .milliseconds(50))
+      switch await model.native.inspectLatest([]) {
+      case .success: return
+      case .failure(let failure):
+        guard failure.refusal == .environmentChanged, ContinuousClock.now < deadline else { throw failure }
+      }
+    }
+  }
 
   var windows: [StatusWindowState] {
     model.items.map { item in
