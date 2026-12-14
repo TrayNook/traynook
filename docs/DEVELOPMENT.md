@@ -156,6 +156,15 @@ change and the hidden windows still match. This check authorizes no input.
 To replay both cases with the app quit, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'TimeoutInventoryTests|ConcealmentRecoveryTests'`.
 
+A `display.changed` event during activation can mean that the active menu-bar
+row moved between connected displays as focus changed. If the first scan
+detects this before promotion, TrayNook discards the old geometry and prepares
+once more. The new scan must verify concealment and the original source
+identity before any move. A screen configuration notification still cancels
+preparation. TrayNook never retries the click itself. To replay the model
+with simulated delivery, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ConcealmentRecoveryTests/activationFollowsActiveRow`.
+
 The default history expires entries after seven days. The 1 MiB cap can evict
 older entries sooner. Writes run on a serial utility queue, and the file is
 private to the current user. Malformed, newer-schema, oversized, or inaccessible
