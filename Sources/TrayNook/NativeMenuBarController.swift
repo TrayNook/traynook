@@ -1120,7 +1120,8 @@ final class NativeMenuBarController: NSObject {
 
   /// Promote just this source while the separator remains expanded. A return
   /// record is retained until its original slot or a safe fallback is verified.
-  func prepareActivation(_ original: ClassifiedSourceItem) async throws -> ClassifiedSourceItem {
+  func prepareActivation(_ original: ClassifiedSourceItem,
+    validateInventory: @MainActor (InventorySnapshot) throws -> Void = { _ in }) async throws -> ClassifiedSourceItem {
     guard !isBusy, pendingActivation == nil else {
       throw MenuBarFailure(L("Finish the current item interaction before opening another item."))
     }
@@ -1139,16 +1140,20 @@ final class NativeMenuBarController: NSObject {
     }
     var prepared = try await stableTarget(original, token: token,
       allowingClipped: true, allowingConcealed: true)
-    if prepared.environment.safeFrame.contains(prepared.item.observation.frame!),
-      prepared.item.observation.isOnscreen != false {
-      preparedForActivation = true
-      return prepared.item
+    var alreadyVisible: Bool {
+      prepared.environment.safeFrame.contains(prepared.item.observation.frame!)
+        && prepared.item.observation.isOnscreen != false
     }
-    if !Self.physicalInputIsIdle(recentMovement: true) {
+    if !alreadyVisible && !Self.physicalInputIsIdle(recentMovement: true) {
       try await waitForIdleInput(token: token)
       // An actual input wait can outlive the snapshot used for capacity checks.
       prepared = try await stableTarget(original, token: token,
         allowingClipped: true, allowingConcealed: true)
+    }
+    try validateInventory(prepared.snapshot)
+    if alreadyVisible {
+      preparedForActivation = true
+      return prepared.item
     }
     let source = prepared.item.observation
     let identity = prepared.item.identity
@@ -2269,7 +2274,9 @@ final class NativeMenuBarController: NSObject {
       throw MenuBarFailure(L("Allow TrayNook in System Settings → Privacy & Security → Accessibility, then try again."))
     }
     guard stable, readiness != .unavailable else { throw NativeMenuActionError.inventoryUnavailable }
-    noteInventory(snapshot)
+    // The WindowServer read preceded AX discovery. A row switch invalidates
+    // the operation token and this snapshot before any target can use it.
+    if noteInventory(snapshot) { try checkOperation(token) }
     return snapshot
   }
 

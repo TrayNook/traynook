@@ -54,6 +54,8 @@ final class AppModel: ObservableObject {
   private var lastCompleteStatusWindows: [StatusWindowState]?
   private var waitingForDisplayInventory = false
   private var displayChangeRevision = 0
+  private var operationDisplayRevision = 0
+  private var canFollowActiveRow = false
   private var unsafeScans = 0
   private(set) var lastReveal: DiagnosticsReport.Event?
   private var operationInitialReveal: DiagnosticsReport.Event?
@@ -176,14 +178,15 @@ final class AppModel: ObservableObject {
     native.onSessionSuspend = { [weak self] reason in self?.environmentChanged(reason) }
     native.onMenuBarRowChange = { [weak self] in
       guard let self, self.concealed || self.native.isConcealed || self.applyingFullLayout else { return }
-      self.revalidateDisplayInventory(cancelCurrentScan: false)
+      self.revalidateDisplayInventory(rowChangedDuringScan: true)
     }
   }
 
-  var canApplyLayout: Bool {
-    permissionGranted && layoutReadiness != .unavailable && !busy && !recoveryRequired
+  private var layoutAvailable: Bool {
+    permissionGranted && layoutReadiness != .unavailable && !recoveryRequired
       && !waitingForDisplayInventory && !sessionSuspended
   }
+  var canApplyLayout: Bool { layoutAvailable && !busy }
   var canEdit: Bool { canApplyLayout && scanComplete }
   func canEditPlacement(_ key: String) -> Bool {
     permissionGranted && scanComplete && !recoveryRequired && !waitingForDisplayInventory && !sessionSuspended
@@ -896,7 +899,7 @@ final class AppModel: ObservableObject {
     if wasSuspended {
       let shouldRestore = restoreAfterResume
       restoreAfterResume = false
-      revalidateDisplayInventory(cancelCurrentScan: true)
+      revalidateDisplayInventory()
       if shouldRestore && !recoveryRequired { reapplyNotBefore = Date() }
       diagnosticHistory.record(.lifecycle, outcome: .resumed)
       modelLog.notice("session resumed: \(reason, privacy: .public); requesting fresh inventory")
@@ -906,7 +909,7 @@ final class AppModel: ObservableObject {
     if reason == NSWorkspace.didWakeNotification.rawValue
       || reason == NSWorkspace.sessionDidBecomeActiveNotification.rawValue { return }
     if reason == NSApplication.didChangeScreenParametersNotification.rawValue {
-      revalidateDisplayInventory(cancelCurrentScan: true)
+      revalidateDisplayInventory()
       modelLog.notice("display parameters changed; retaining concealment while inventory settles")
       return
     }
@@ -918,13 +921,15 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func revalidateDisplayInventory(cancelCurrentScan: Bool) {
+  private func revalidateDisplayInventory(rowChangedDuringScan: Bool = false) {
     let shouldResumeLayout = applyingFullLayout && operationTask?.isCancelled == false
       && layout.items.contains { $0.placement != .menuBar }
     displayChangeRevision &+= 1
     observationRevision &+= 1
-    if cancelCurrentScan { cancelScan() }
-    if !native.hasPendingActivation { operationTask?.cancel() }
+    if !rowChangedDuringScan { cancelScan() }
+    if !native.hasPendingActivation && !(rowChangedDuringScan && canFollowActiveRow) {
+      operationTask?.cancel()
+    }
     pendingMenuBarOrder = nil
     lastCompleteStatusWindows = nil
     nativeItemStates = [:]
@@ -1445,6 +1450,40 @@ final class AppModel: ObservableObject {
     }
   }
 
+  func prepareActivation(_ item: ClassifiedSourceItem,
+    prepare: (ClassifiedSourceItem, @MainActor (InventorySnapshot) throws -> Void) async throws -> ClassifiedSourceItem,
+    revalidate: @escaping @MainActor (InventorySnapshot) -> Void) async throws -> ClassifiedSourceItem {
+    // Deactivating the dropdown can move the AX row to another connected display.
+    // Only the first pre-promotion scan may follow it. Screen notifications,
+    // explicit Reveal and session changes still cancel the operation.
+    let revision = displayChangeRevision
+    do {
+      canFollowActiveRow = true
+      defer { canFollowActiveRow = false }
+      return try await prepare(item) { _ in }
+    } catch NativeMenuActionError.inventoryUnavailable {
+      try Task.checkCancellation()
+      guard displayChangeRevision != revision, waitingForDisplayInventory,
+        !native.hasPendingActivation else { throw NativeMenuActionError.inventoryUnavailable }
+    }
+
+    operationDisplayRevision = displayChangeRevision
+    // Use the new preparation's bracketed scan. A separate AX pass would wait
+    // for every owner again and could describe a different row.
+    return try await prepare(item) { snapshot in
+      try Task.checkCancellation()
+      guard currentAccessibilityPermission(), snapshot.layoutReadiness != .unavailable
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      revalidate(snapshot)
+      try Task.checkCancellation()
+      guard concealed, layoutAvailable, let key = item.identity.persistentKey, let current = liveItem(key),
+        isManageable(current), NativeMenuBarController.preservesSourceIdentity(original: item, current: current)
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      message = nil
+      modelLog.notice("verified new active menu-bar row before promotion")
+    }
+  }
+
   func activate(_ item: ClassifiedSourceItem, secondary: Bool = false) {
     guard canApplyLayout, isManageable(item) else { return }
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
@@ -1460,8 +1499,10 @@ final class AppModel: ObservableObject {
       try await self.native.waitForActivationReadiness(item, secondary: secondary)
       refusal = .preparation
       let prepared: ClassifiedSourceItem
-      do { prepared = try await self.native.prepareActivation(item) }
-      catch {
+      do {
+        prepared = try await self.prepareActivation(item, prepare: self.native.prepareActivation,
+          revalidate: self.accept)
+      } catch {
         // No activation was delivered, so a partially promoted source can return safely.
         self.watchPanel(of: 0, opened: [], dismissed: true)
         throw error
@@ -1585,7 +1626,7 @@ final class AppModel: ObservableObject {
     panelWatch = nil
   }
 
-  private func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
+  func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
     showSettingsOnFailure: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
     savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
@@ -1612,7 +1653,7 @@ final class AppModel: ObservableObject {
       diagnosticHistory.record(diagnosticCategory, outcome: .started,
         operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID)
     }
-    let displayRevision = displayChangeRevision
+    operationDisplayRevision = displayChangeRevision
     operationInitialReveal = previousReveal
     let affected = affectedBundles + (native.pendingActivationBundleIdentifier.map { [$0] } ?? [])
     busy = true
@@ -1630,12 +1671,12 @@ final class AppModel: ObservableObject {
       }
       catch is CancellationError {
         diagnosticOutcome = .cancelled
-        if revealOnFailure, displayRevision == displayChangeRevision { native.reveal() }
+        if revealOnFailure, operationDisplayRevision == displayChangeRevision { native.reveal() }
       }
       catch NativeMenuActionError.inputNotIdle {
         diagnosticOutcome = .deferred
         diagnosticReason = .inputNotIdle
-        if displayRevision == displayChangeRevision {
+        if operationDisplayRevision == displayChangeRevision {
           failed = true
           if lastReveal == previousReveal {
             recordOperationFailure(NativeMenuActionError.inputNotIdle, context: diagnosticContext, affectedBundles: affected)
@@ -1646,7 +1687,7 @@ final class AppModel: ObservableObject {
       catch {
         diagnosticOutcome = NativeMenuBarController.shouldRetrySelectedReturn(after: error) ? .deferred : .failed
         diagnosticReason = NativeMenuBarController.diagnosticReason(error)
-        if displayRevision == displayChangeRevision {
+        if operationDisplayRevision == displayChangeRevision {
           failed = true
           if lastReveal == previousReveal {
             recordOperationFailure(error, context: diagnosticContext, affectedBundles: affected)

@@ -108,6 +108,76 @@ struct ConcealmentRecoveryTests {
     #expect(persisted.map(\.activationRefusal) == [nil, .readiness])
   }
 
+  enum ActivationChange: CaseIterable {
+    case none, row, secondRow, screenNotification, reveal, incompleteScan, replacedOwner, staleGeometry, unrelatedFailure
+  }
+
+  @Test("Only a verified change of active row before promotion preserves the click",
+    arguments: ActivationChange.allCases)
+  func activationFollowsActiveRow(_ change: ActivationChange) async throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    let item = try #require(model.liveItem(Fixture.hidden))
+    let snapshot = fixture.snapshot(complete: change != .incompleteScan)
+    scanner.set(fixture.snapshot())
+    let changeRow = try #require(model.native.onMenuBarRowChange)
+    var preparations = 0
+    var validations = 0
+    var deliveries = 0
+    model.runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "activation") {
+      let prepared = try await model.prepareActivation(item, prepare: { original, validate in
+        preparations += 1
+        #expect(original == item)
+        if (preparations == 1 && change != .none) || change == .secondRow {
+          switch change {
+          case .screenNotification:
+            model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+          case .unrelatedFailure: break
+          default:
+            // AX discovery switched rows, invalidating the earlier WindowServer read.
+            changeRow()
+            if change == .reveal { model.reveal() }
+          }
+          try Task.checkCancellation()
+          throw NativeMenuActionError.inventoryUnavailable
+        }
+        try validate(snapshot)
+        return item
+      }, revalidate: { fresh in
+        validations += 1
+        #expect(!model.scanComplete)
+        #expect(model.acceptScanStatus(fresh))
+        if change == .replacedOwner {
+          let old = item.observation
+          model.items[0] = IdentityAssessor().classify([RawSourceItemObservation(
+            runtimeID: "replacement", processIdentifier: 999, bundleIdentifier: old.bundleIdentifier,
+            applicationName: old.applicationName, role: old.role, frame: old.frame, actions: old.actions,
+            metadata: old.metadata, observedOrder: old.observedOrder, isOnscreen: false)])[0]
+        }
+        model.validateConcealment { change == .staleGeometry ? nil : $0.identity.persistentKey == Fixture.hidden }
+      })
+      #expect(prepared == item)
+      try await AppModel.deliverActivationOnce(activate: { started in
+        started()
+        deliveries += 1
+      }, cleanupUndelivered: { Issue.record("No source was promoted by the fixture") })
+    }
+    try await waitUntil { !model.busy }
+    #expect(deliveries == ([.none, .row].contains(change) ? 1 : 0))
+    let retried = [.row, .secondRow, .incompleteScan, .replacedOwner, .staleGeometry].contains(change)
+    #expect(preparations == (retried ? 2 : 1))
+    #expect(validations == ([.row, .replacedOwner, .staleGeometry].contains(change) ? 1 : 0))
+    if change == .row {
+      #expect(model.lastReveal == nil)
+      #expect(model.message == nil)
+    }
+    if change == .reveal { #expect(model.lastReveal?.reason == .userReveal) }
+    if change == .incompleteScan { #expect(model.message == NativeMenuActionError.inventoryUnavailable.localizedDescription) }
+  }
+
   @Test("Incomplete scans record one reason and only clean up a revealed section when needed")
   func repeatedIncompleteScansDuringRecovery() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-reveal-history-\(UUID())")
