@@ -1409,6 +1409,7 @@ final class NativeMenuBarController: NSObject {
           try await Self.moveSelectedReturn(from: environment, waitForIdle: {
             stage = .operationState
             try await self.waitForIdleInput(token: token)
+            guard Self.returnPointerIsQuiet() else { throw NativeMenuActionError.inputNotIdle }
           }, revalidate: {
             let current = try self.stableRestorationTarget(pending.source, binding: pending.sourceWindow,
               token: token, markStage: { stage = $0 })
@@ -1769,33 +1770,20 @@ final class NativeMenuBarController: NSObject {
       return CGPoint(x: min(max(point.x, display.minX), display.maxX - 1),
         y: min(max(point.y, display.y), display.maxY - 1))
     }
-    var lastPointer = pointer
     hideCursor()
     defer {
       releasePointer()
-      if let current = CGEvent(source: nil)?.location, Self.near(current, lastPointer),
-        Self.physicalInputIsIdle(recentMovement: false) { CGWarpMouseCursorPosition(pointer) }
       showCursor()
     }
-    lastPointer = expectedPointer(at: downPoint)
-    try await sendTargeted(down, pid: source.pid, onPosting: {
-      guard token == self.generation, let current = CGEvent(source: nil)?.location,
-        Self.near(current, pointer), Self.physicalInputIsIdle(recentMovement: false) else { return false }
-      self.pendingRelease = recoveryUp
-      self.pendingReleasePID = source.pid
-      return true
-    })
-    // Stop borrowing the pointer while the source processes its down event.
-    // Never return it over a newer user position.
-    if let current = CGEvent(source: nil)?.location, Self.near(current, lastPointer),
-      Self.physicalInputIsIdle(recentMovement: false) {
-      CGWarpMouseCursorPosition(pointer)
-      lastPointer = pointer
-    }
+    try await sendTargeted(down, pid: source.pid, token: token, from: pointer,
+      to: expectedPointer(at: downPoint), onPosting: {
+        self.pendingRelease = recoveryUp
+        self.pendingReleasePID = source.pid
+      })
     // ponytail: forwarding is not app processing; zero dwell loses reorders.
     // Keep the macOS 15-tested 50 ms until a processing acknowledgment exists.
     try await pause(0.05, token: token)
-    guard let current = CGEvent(source: nil)?.location, Self.near(current, lastPointer) else {
+    guard let current = CGEvent(source: nil)?.location, Self.near(current, pointer) else {
       throw NativeMenuActionError.inputInterrupted
     }
     try requireIdleInput(checkingPointer: false)
@@ -1810,25 +1798,60 @@ final class NativeMenuBarController: NSObject {
     }
     let endPoint = CGPoint(x: afterAnchor ? releaseFrame.maxX - 1 : releaseFrame.minX, y: releaseFrame.midY)
     let up = try targetedEvent(.leftMouseUp, at: endPoint, window: anchor, sourcePID: source.pid)
-    lastPointer = expectedPointer(at: endPoint)
-    try await sendTargeted(up, pid: source.pid, onPosting: {
-      guard token == self.generation, let latest = CGEvent(source: nil)?.location,
-        Self.near(latest, current), Self.physicalInputIsIdle(recentMovement: false) else { return false }
-      return true
-    }, onDelivered: {
-      self.pendingRelease = nil
-      self.pendingReleasePID = nil
-    })
+    try await sendTargeted(up, pid: source.pid, token: token, from: pointer,
+      to: expectedPointer(at: endPoint), onDelivered: {
+        self.pendingRelease = nil
+        self.pendingReleasePID = nil
+      })
     try checkOperation(token)
   }
 
-  private func sendTargeted(_ event: CGEvent, pid: Int32,
-    onPosting: (() -> Bool)? = nil, onDelivered: (() -> Void)? = nil) async throws {
-    let relay = TargetedMenuBarEventRelay(event: event, pid: pid,
-      onPosting: onPosting, onDelivered: onDelivered)
-    activeEventRelay = relay
-    defer { if activeEventRelay === relay { activeEventRelay = nil } }
-    try await relay.send()
+  // Restore in the delivery callback. Waiting for the relay's next poll lets
+  // the user's next mouse delta start at the status item instead of the origin.
+  static func withTargetedPointer(from origin: CGPoint, to target: CGPoint,
+    position: @escaping () -> CGPoint? = { CGEvent(source: nil)?.location },
+    idle: @escaping () -> Bool = { physicalInputIsIdle(recentMovement: true) },
+    warp: @escaping (CGPoint) -> CGError = CGWarpMouseCursorPosition,
+    send: @MainActor (_ posting: @escaping () -> Bool, _ delivered: @escaping () -> Void) async throws -> Void
+  ) async throws {
+    var posted = false
+    func restore() {
+      guard posted else { return }
+      guard idle() else { posted = false; return }
+      guard let current = position() else { return }
+      guard near(current, target) else {
+        // WindowServer can still report the origin at delivery. Any other
+        // position belongs to the user, even if they later cross the target.
+        if !near(current, origin) { posted = false }
+        return
+      }
+      if warp(origin) == .success { posted = false }
+    }
+    // Cover a cancelled relay or a position update that lagged delivery.
+    defer { restore() }
+    try await send({
+      guard idle(), let current = position(), near(current, origin) else { return false }
+      posted = true
+      return true
+    }, restore)
+  }
+
+  private func sendTargeted(_ event: CGEvent, pid: Int32, token: Int,
+    from origin: CGPoint, to target: CGPoint,
+    onPosting: (() -> Void)? = nil, onDelivered: (() -> Void)? = nil) async throws {
+    try await Self.withTargetedPointer(from: origin, to: target) { posting, delivered in
+      let relay = TargetedMenuBarEventRelay(event: event, pid: pid, onPosting: {
+        guard token == self.generation, posting() else { return false }
+        onPosting?()
+        return true
+      }, onDelivered: {
+        onDelivered?()
+        delivered()
+      })
+      activeEventRelay = relay
+      defer { if activeEventRelay === relay { activeEventRelay = nil } }
+      try await relay.send()
+    }
   }
 
   func move(_ item: ClassifiedSourceItem, toHidden: Bool) async throws {
@@ -2385,6 +2408,15 @@ final class NativeMenuBarController: NSObject {
       try await pause(0.1, token: token)
     }
     try requireIdleInput(checkingKeys: checkingKeys, checkingPointer: checkingPointer)
+  }
+
+  /// A menu can close on mouse-up just as the user begins moving elsewhere.
+  /// Allow a half-second pause before starting a return, including retries.
+  static func returnPointerIsQuiet(secondsSince: (CGEventType) -> TimeInterval = {
+    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0)
+  }) -> Bool {
+    [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+      .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp].allSatisfy { secondsSince($0) >= 0.5 }
   }
 
   static func physicalInputIsIdle(recentMovement: Bool, checkingKeys: Bool = true) -> Bool {

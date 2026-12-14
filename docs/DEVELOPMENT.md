@@ -165,6 +165,15 @@ preparation. TrayNook never retries the click itself. To replay the model
 with simulated delivery, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ConcealmentRecoveryTests/activationFollowsActiveRow`.
 
+After dismissal, automatic return waits for 500 ms without pointer movement,
+dragging, scrolling or a button release. The icon can stay visible while the
+user is moving the mouse. The native move still uses the system pointer.
+TrayNook restores its position when each tagged event is delivered, before the
+next relay poll, and leaves a newer user position alone. Run
+`Scripts/test.sh --filter TargetedMenuBarEventRelayTests` to replay the timing
+with simulated pointer positions. The native cancellation check above covers
+real event delivery with a disposable source.
+
 The default history expires entries after seven days. The 1 MiB cap can evict
 older entries sooner. Writes run on a serial utility queue, and the file is
 private to the current user. Malformed, newer-schema, oversized, or inaccessible

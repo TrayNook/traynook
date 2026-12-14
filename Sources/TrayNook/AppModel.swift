@@ -113,7 +113,7 @@ final class AppModel: ObservableObject {
     guard native.hasPendingActivation, !busy, !waitingForDisplayInventory else { return }
     modelLog.notice("dropdown closed; returning the promoted item")
     runOperation(restoreSettingsFocus: false, revealOnFailure: false, diagnosticContext: "selectedReturn") {
-      try await self.returnPromotedItem()
+      try await self.returnPromotedItem(automatically: true)
       self.message = nil
     }
   }
@@ -1539,7 +1539,7 @@ final class AppModel: ObservableObject {
       }
       if dismissed {
         refusal = .selectedReturn
-        try await self.returnPromotedItem()
+        try await self.returnPromotedItem(automatically: true)
       } else {
         self.message = L("This app stays visible while its panel is in use. Open TrayNook again to return it to the hidden section.")
         backgroundObservation = self.watchPanel(of: pid,
@@ -1550,8 +1550,10 @@ final class AppModel: ObservableObject {
 
   /// Once the panel the activation opened is gone, return the item on its own
   /// so the next click on the tray icon opens the dropdown directly.
-  private func returnPromotedItem() async throws {
-    if waitingForDisplayInventory {
+  private func returnPromotedItem(automatically: Bool = false) async throws {
+    // Let the user finish the gesture that dismissed the menu. The existing
+    // panel watcher can wait without holding the dropdown busy.
+    if waitingForDisplayInventory || (automatically && !NativeMenuBarController.returnPointerIsQuiet()) {
       watchPanel(of: 0, opened: [], dismissed: true)
       return
     }
@@ -1585,7 +1587,7 @@ final class AppModel: ObservableObject {
             dismissed = current.isDisjoint(with: opened)
           }
         }
-        guard dismissed else { continue }
+        guard dismissed, NativeMenuBarController.returnPointerIsQuiet() else { continue }
         do {
           try await NativeMenuBarController.retrySelectedReturn(isPending: { [weak self] in
             self?.native.hasPendingActivation == true
