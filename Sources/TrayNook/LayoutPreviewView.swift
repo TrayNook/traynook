@@ -1,22 +1,35 @@
 import AppKit
 import SwiftUI
 
-/// Observed menu-bar order and saved homes; dragging edits a local draft until the drop.
+/// The preview keeps the physical menu bar order and shows saved destinations for hidden apps.
 struct LayoutPreviewView: View {
   @ObservedObject var model: AppModel
-  @StateObject private var drag = PreviewDragSession()
+  private let showAll: Bool
+  @StateObject private var savedReorder = DetailReorderSession()
+  @StateObject private var drag: PreviewDragSession
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.layoutDirection) private var layoutDirection
-  @State private var availableWidth: CGFloat = 650
   @State private var iconFrames: [String: CGRect] = [:]
   @State private var zoneFrames: [Placement: CGRect] = [:]
+  @State private var hovered: String?
+  @State private var selection: String?
+  @FocusState private var focused: String?
 
-  init(model: AppModel, drag: PreviewDragSession = PreviewDragSession()) {
+  init(model: AppModel, showAll: Bool = false, drag: PreviewDragSession = PreviewDragSession()) {
     self.model = model
+    self.showAll = showAll
     _drag = StateObject(wrappedValue: drag)
   }
 
-  private var layout: SavedLayout { drag.draft ?? model.previewLayout }
+  private var layout: SavedLayout {
+    if let draft = drag.draft { return draft }
+    let current = model.previewLayout
+    if let order = savedReorder.order { return current.reordering(order) ?? current }
+    return current
+  }
+
+  private var dragging: Bool { drag.key != nil || savedReorder.key != nil }
+
   private func displayedPlacement(_ saved: SavedItem) -> Placement? {
     guard let live = model.liveItem(saved.id) else { return nil }
     return model.isManageable(live) ? saved.placement : .menuBar
@@ -26,46 +39,32 @@ struct LayoutPreviewView: View {
     layout.items.filter { displayedPlacement($0) == placement }
   }
 
+  /// Keep one list in saved order. Revealing system and offline rows never duplicates an app.
+  func rows(in placement: Placement) -> [SavedItem] {
+    layout.items.filter { item in
+      guard let destination = displayedPlacement(item) else { return showAll && item.placement == placement }
+      return destination == placement && (showAll || !item.id.hasPrefix("com.apple."))
+    }
+  }
+
   var body: some View {
-    let layout = self.layout
-    var lanes: [Placement: [SavedItem]] = [:]
-    for saved in layout.items {
-      if let zone = displayedPlacement(saved) { lanes[zone, default: []].append(saved) }
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Placement.allCases) { zone in
+        if zone != .menuBar { Divider() }
+        section(zone, rows: rows(in: zone))
+      }
     }
-    let dropdownItems = lanes[.dropdown] ?? []
-    let controlCount = max(dropdownItems.count, model.dropdownItems.count) + 1
-    let columns = DropdownView.columnCount(rowCapacity: layout.rowCapacity,
-      controlCount: controlCount, maximumWidth: min(700, availableWidth - 88))
-    let rows = (controlCount + columns - 1) / columns
-    return VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text(L("Layout preview")).font(.headline)
-        Spacer()
-        Stepper(value: Binding(get: { model.layout.rowCapacity }, set: { model.setRowCapacity($0) }), in: 1...30) {
-          Text(L("Controls per dropdown row") + ": \(model.layout.rowCapacity)").font(.caption)
-        }
-        .fixedSize().disabled(model.recoveryRequired || model.busy || drag.key != nil)
-        .help(L("The settings button occupies the first slot. Rows wrap earlier on narrow displays."))
+    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
+    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color(nsColor: .separatorColor).opacity(0.6)))
+    .background(PreviewDragSurface(session: drag) { direction in
+      guard let selection, let item = model.layout.items.first(where: { $0.id == selection }) else { return false }
+      if let direction {
+        step(selection, in: item.placement, direction: direction)
+      } else {
+        self.selection = nil
       }
-      if model.usingProtectedTimeouts {
-        Text(L("Unresponsive apps stay visible. Editing resumes when they respond."))
-          .font(.caption).foregroundStyle(.secondary)
-      } else if !model.permissionGranted || !model.scanComplete {
-        Text(L("Waiting for a fresh inventory")).font(.caption).foregroundStyle(.secondary)
-      }
-      menuBar(lanes[.menuBar] ?? [])
-      dropdown(dropdownItems, columns: columns, height: min(176, CGFloat(rows * 44 + 28)))
-      alwaysHidden(lanes[.alwaysHidden] ?? [])
-      VStack(alignment: .leading, spacing: 4) {
-        Text(L("Drag icons to reorder or move between zones. Escape cancels."))
-        Text(L("Menu Bar follows observed order. Hidden sections show saved placements."))
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .font(.caption).foregroundStyle(.secondary)
-    }
-    .padding(14)
-    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-    .background(PreviewDragSurface(session: drag))
+      return true
+    })
     .coordinateSpace(name: "preview-drag")
     .overlay(alignment: .topLeading) {
       if let image = drag.image, drag.key != nil {
@@ -73,139 +72,215 @@ struct LayoutPreviewView: View {
       }
     }
     .accessibilityIdentifier("layout-preview")
+    .preference(key: SettingsHeight.self, value: SettingsHeight(dragging: dragging))
     .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.85), value: drag.draft)
     .onPreferenceChange(PreviewIconFrames.self) { iconFrames = $0 }
     .onPreferenceChange(PreviewZoneFrames.self) { zoneFrames = $0 }
-    .onChange(of: model.layout) { _ in drag.cancel() }
-    .onChange(of: model.menuBarPreviewOrder) { _ in drag.cancel() }
-    .onChange(of: model.canEdit) { editable in if !editable { drag.cancel() } }
-    .onDisappear { drag.cancel() }
+    .onChange(of: model.layout) { _ in cancelDrag() }
+    .onChange(of: model.menuBarPreviewOrder) { _ in cancelDrag() }
+    .onChange(of: model.canEdit) { editable in if !editable { cancelDrag() } }
+    .onChange(of: showAll) { _ in cancelDrag() }
+    .onDisappear { cancelDrag() }
   }
 
-  private func menuBar(_ items: [SavedItem]) -> some View {
-    let launcherIndex = model.menuBarPreviewOrder?.launcherIndex(in: items.map(\.id)) ?? items.endIndex
-    return HStack(spacing: 12) {
-      Text(L("Menu Bar")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-      Spacer(minLength: 0)
-      ScrollView(.horizontal) {
-        HStack(spacing: 4) {
-          ForEach(items[..<launcherIndex]) { item in previewIcon(item, in: .menuBar, size: 20, cell: 32) }
-          Image(systemName: "tray.full").font(.system(size: 20))
-            .frame(width: 32, height: 30)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
-            .accessibilityLabel(L("TrayNook launcher preview"))
-          ForEach(items[launcherIndex...]) { item in previewIcon(item, in: .menuBar, size: 20, cell: 32) }
+  private func cancelDrag() {
+    drag.cancel()
+    savedReorder.cancel()
+  }
+
+  private func section(_ zone: Placement, rows: [SavedItem]) -> some View {
+    let launcher = model.menuBarPreviewOrder?.launcherIndex(in: rows.map(\.id)) ?? rows.endIndex
+    return VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 7) {
+        Text(zone.title).font(.headline)
+        Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
+        Spacer()
+        if let selection, rows.contains(where: { $0.id == selection }), model.canEdit && !dragging {
+          Text(L("↑ ↓ Reorder    ← → Move")).font(.callout).foregroundStyle(.secondary)
         }
-        .padding(.vertical, 3)
       }
-      .frame(width: min(CGFloat((items.count + 1) * 36), max(32, availableWidth - 100)))
-      .scrollIndicators(.hidden)
-      // The physical menu-bar order is left-to-right in every interface language.
-      .environment(\.layoutDirection, .leftToRight)
-    }
-    .padding(.horizontal, 12).padding(.vertical, 6)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-    .modifier(PreviewDropZone(placement: .menuBar, drag: drag))
-  }
-
-  private func dropdown(_ items: [SavedItem], columns: Int, height: CGFloat) -> some View {
-    GeometryReader { geometry in
-      HStack(alignment: .top) {
-        Text(L("Dropdown")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-          .padding(.top, 17)
-        Spacer(minLength: 12)
-        ScrollView {
-          LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 8), count: columns),
-            alignment: .center, spacing: 8) {
-            Image(systemName: "gearshape").font(.system(size: 21)).frame(width: 36, height: 36)
-              .accessibilityLabel(L("Settings preview"))
-            ForEach(items) { item in
-              previewIcon(item, in: .dropdown, size: 26, cell: 36)
-            }
-          }.padding(12)
-        }
-        .frame(width: DropdownView.contentWidth(columns: columns, hasFooter: false))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(nsColor: .separatorColor).opacity(0.35)))
+      .padding(.horizontal, 8).padding(.bottom, 5)
+      if rows.isEmpty {
+        Text(model.canEdit ? L("Drop an app here") : L("No items"))
+          .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 8).frame(minHeight: 34)
       }
-      .modifier(PreviewDropZone(placement: .dropdown, drag: drag, outlineAtRest: false))
-      .onAppear { availableWidth = geometry.size.width }
-      .onChange(of: geometry.size.width) { width in availableWidth = width }
+      if showAll && zone == .menuBar {
+        ForEach(rows[..<launcher]) { row($0, in: zone) }
+        HStack(spacing: 10) {
+          Image(systemName: "lock").frame(width: 14)
+          Image(systemName: "tray.full").font(.system(size: 18)).frame(width: 24)
+          Text(L("TrayNook"))
+          Spacer()
+          Text(L("TrayNook stays here")).font(.callout)
+        }
+        .foregroundStyle(.secondary).padding(.horizontal, 8).frame(minHeight: 36)
+        .accessibilityElement(children: .combine)
+        ForEach(rows[launcher...]) { row($0, in: zone) }
+      } else {
+        ForEach(rows) { row($0, in: zone) }
+      }
     }
-    .frame(height: height)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 10).padding(.vertical, 10)
+    .modifier(PreviewDropZone(placement: zone, drag: drag))
   }
 
-  private func alwaysHidden(_ items: [SavedItem]) -> some View {
-    HStack(spacing: 10) {
-      Label(L("Always Hidden"), systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
-        .help(L("Kept out of the menu bar and dropdown until you choose Show Items."))
-      ScrollView(.horizontal) {
-        HStack(spacing: 4) {
-          ForEach(items) { item in previewIcon(item, in: .alwaysHidden, size: 26, cell: 32) }
-          if items.isEmpty {
-            Text(L("No items")).font(.caption).foregroundStyle(.tertiary)
-          }
-        }
-      }.scrollIndicators(.hidden)
-    }
-    .frame(minHeight: 36)
-    .padding(.horizontal, 4)
-    .modifier(PreviewDropZone(placement: .alwaysHidden, drag: drag, outlineAtRest: false))
+  private func move(_ key: String, _ move: PreviewMove) {
+    guard !dragging, model.commitPreviewMove(key, to: move.destination,
+      before: move.before, usingDisplayedOrder: true) else { return }
+    selection = key
+    if focused != nil { focused = key }
+  }
+
+  private func step(_ key: String, in zone: Placement, direction: MoveCommandDirection) {
+    let keys = items(in: zone).filter { model.canChoosePlacement(for: $0) }.map(\.id)
+    guard let change = PreviewMove.step(direction, id: key, from: zone, order: keys,
+      rightToLeft: layoutDirection == .rightToLeft) else { return }
+    move(key, change)
   }
 
   private func insertionKey(at point: CGPoint, in placement: Placement) -> String? {
     let candidates = items(in: placement).filter { $0.id != drag.key && $0.placement == placement }
       .compactMap { item in iconFrames[item.id].map { (key: item.id, frame: $0) } }
-    return PreviewDropTarget.insertionKey(at: point, items: candidates,
-      rightToLeft: placement != .menuBar && layoutDirection == .rightToLeft)
+    return PreviewDropTarget.insertionKey(at: point, items: candidates)
   }
 
-  private func previewIcon(_ item: SavedItem, in placement: Placement, size: CGFloat, cell: CGFloat) -> some View {
-    let protected = model.liveItem(item.id).map { !model.isManageable($0) } ?? true
-    let image = model.icon(for: item.id)
+  private func row(_ item: SavedItem, in zone: Placement) -> some View {
+    let live = model.liveItem(item.id) != nil
+    let movable = model.canChoosePlacement(for: item)
     let name = model.name(for: item.id)
-    let help = name + " — " + (protected ? L("Protected — kept visible") : item.placement.title)
-      + (protected ? "" : " — " + L("Drag to reorder or move"))
-    return Image(nsImage: image).resizable().frame(width: size, height: size)
-      .overlay(alignment: .bottomTrailing) {
-        if protected {
-          Image(systemName: "lock.fill").font(.system(size: 8))
-            .padding(2).background(.background, in: Circle()).offset(x: 5, y: 3)
-        }
+    let title = PreviewLabel.title(for: item.id, name: name)
+    let selected = selection == item.id && !dragging
+    let mismatch = model.placementMismatch(item)
+    let status = model.status(for: item)
+    let help = name + " — " + status
+    let select = {
+      selection = selected ? nil : item.id
+      if let target = drag.keyboardTarget { target.window?.makeFirstResponder(target) }
+    }
+    return HStack(spacing: 10) {
+      HStack(spacing: 10) {
+        Image(systemName: movable ? "line.3.horizontal" : "lock")
+          .font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 14)
+        Image(nsImage: model.icon(for: item.id)).resizable().scaledToFit().frame(width: 24, height: 24)
+          .opacity(live ? 1 : 0.6)
+        Text(verbatim: title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
       }
-      .frame(width: cell, height: 36)
-      .opacity(drag.key == item.id ? 0 : 1)
-      .background {
-        if drag.key == item.id {
-          RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.12))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-        }
-      }
-      .background(GeometryReader { geometry in
-        Color.clear.preference(key: PreviewIconFrames.self,
-          value: [item.id: geometry.frame(in: .named("preview-drag"))])
-      })
+      .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+      .contentShape(Rectangle())
+      .help(help)
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(help)
+      .accessibilityAddTraits(selected ? .isSelected : [])
       .overlay {
-        if !protected && model.canEdit {
-          PreviewDragSource(key: item.id, toolTip: help) { down, event in
-            guard model.canEdit, let original = model.liveItem(item.id), let frame = iconFrames[item.id] else { return }
-            guard drag.begin(item.id, layout: model.previewLayout, commit: { key, zone, anchor in
-              guard let current = model.liveItem(key),
-                NativeMenuBarController.preservesSourceIdentity(original: original, current: current) else { return false }
-              return model.commitPreviewMove(key, to: zone, before: anchor, usingDisplayedOrder: true)
-            }) else { return }
-            _ = drag.track(from: down, event: event, image: image, cell: frame) { point in
-              if let zone = Placement.allCases.first(where: { zoneFrames[$0]?.contains(point) == true }) {
-                drag.move(to: zone, before: insertionKey(at: point, in: zone))
-              } else if let zone = drag.hoveredZone { drag.leave(zone) }
-            }
+        if movable && model.canEdit {
+          if live {
+            dragSource(item, help: help, select: select)
+          } else {
+            Color.clear.contentShape(Rectangle())
+              .gesture(savedDrag(item, in: zone)).help(L("Drag to reorder"))
           }
         }
       }
-      .help(help)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(name + " — "
-        + (protected ? Placement.menuBar.title : item.placement.title) + " — " + L("Preview"))
+      .focusable(live && movable && model.canEdit)
+      .focused($focused, equals: item.id)
+      .onMoveCommand { step(item.id, in: zone, direction: $0) }
+      .onExitCommand { selection = nil; focused = nil }
+      if !live || !movable || mismatch || model.isClipped(item) {
+        Text(status).font(.callout).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if !live {
+        Button(L("Forget")) { model.forget(item.id) }
+          .disabled(!model.canEditPlacement(item.id) || dragging)
+      } else if model.pendingPlacementKeys.contains(item.id) {
+        ProgressView().controlSize(.small)
+      } else if mismatch {
+        Button(L("Retry")) { model.retryPlacement(item.id) }.disabled(dragging)
+      }
+      if movable {
+        RowPlacementPicker(model: model, item: item, name: name,
+          enabled: model.canEditPlacement(item.id) && !dragging).equatable()
+      }
+    }
+    .padding(.horizontal, 8)
+    .background {
+      if drag.key == item.id || selected {
+        RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.12))
+          .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor,
+            style: StrokeStyle(lineWidth: 1.5, dash: selected ? [] : [3, 2])))
+      } else if hovered == item.id && !dragging && movable {
+        RoundedRectangle(cornerRadius: 6).fill(.quaternary)
+      }
+    }
+    .onHover { inside in
+      if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
+    }
+    .background(GeometryReader { geometry in
+      Color.clear.preference(key: PreviewIconFrames.self,
+        value: [item.id: geometry.frame(in: .named("preview-drag"))])
+    })
+    .modifier(DetailReorderRow(pointer: savedReorder.pointer, dragged: savedReorder.key == item.id))
+  }
+
+  /// Saved apps have no live menu-bar target. Reorder only their section without a native move.
+  private func savedDrag(_ item: SavedItem, in zone: Placement) -> some Gesture {
+    DragGesture(minimumDistance: 3, coordinateSpace: .global)
+      .onChanged { value in
+        guard model.canEdit, drag.key == nil, model.liveItem(item.id) == nil else { savedReorder.cancel(); return }
+        if savedReorder.key == nil {
+          let lane = rows(in: zone).filter { model.canChoosePlacement(for: $0) }
+          guard savedReorder.begin(item.id, layout: model.layout, lane: lane, rowHeights: iconFrames.mapValues(\.height),
+            rowSpacing: 0, commit: { model.setOrder($0, undoable: true) }) else { return }
+        }
+        savedReorder.update(translation: value.translation.height)
+      }
+      .onEnded { _ in
+        guard model.canEdit && model.liveItem(item.id) == nil else { savedReorder.cancel(); return }
+        savedReorder.finish(currentLayout: model.layout)
+      }
+  }
+
+  private func dragSource(_ item: SavedItem, help: String, select: @escaping () -> Void) -> some View {
+    PreviewDragSource(key: item.id, toolTip: help, select: select) { down, event in
+      guard model.canEdit, !dragging, let original = model.liveItem(item.id) else { return }
+      guard drag.begin(item.id, layout: model.previewLayout, commit: { key, zone, anchor in
+        guard let current = model.liveItem(key),
+          NativeMenuBarController.preservesSourceIdentity(original: original, current: current),
+          model.commitPreviewMove(key, to: zone, before: anchor, usingDisplayedOrder: true) else { return false }
+        selection = key
+        return true
+      }) else { return }
+      _ = drag.track(from: down, event: event, image: model.icon(for: item.id)) { point in
+        if let zone = Placement.allCases.first(where: { zoneFrames[$0]?.contains(point) == true }) {
+          drag.move(to: zone, before: insertionKey(at: point, in: zone))
+        } else if let zone = drag.hoveredZone { drag.leave(zone) }
+      }
+    }.accessibilityHidden(true)
+  }
+}
+
+/// A pointer crossing another row shouldn't rebuild every native pop-up button.
+private struct RowPlacementPicker: View, Equatable {
+  let model: AppModel
+  let item: SavedItem
+  let name: String
+  let enabled: Bool
+
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.model === rhs.model && lhs.item == rhs.item && lhs.name == rhs.name && lhs.enabled == rhs.enabled
+  }
+
+  var body: some View {
+    Picker(L("Placement"), selection: Binding(get: { item.placement }, set: { placement in
+      if enabled { model.setPlacement(item.id, placement) }
+    })) {
+      ForEach(Placement.allCases) { Text($0.title).tag($0) }
+    }
+    .labelsHidden().frame(width: 152)
+    .accessibilityLabel(L("Placement") + ": " + name)
+    .disabled(!enabled)
   }
 }
 
@@ -226,13 +301,12 @@ private struct PreviewZoneFrames: PreferenceKey {
 private struct PreviewDropZone: ViewModifier {
   let placement: Placement
   @ObservedObject var drag: PreviewDragSession
-  var outlineAtRest = true
 
   func body(content: Content) -> some View {
     content
       .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(
         drag.key != nil && drag.hoveredZone == placement ? Color.accentColor
-          : (outlineAtRest ? Color(nsColor: .separatorColor).opacity(0.35) : .clear),
+          : .clear,
         lineWidth: drag.key != nil && drag.hoveredZone == placement ? 2 : 1).allowsHitTesting(false))
       .background(GeometryReader { geometry in
         Color.clear.preference(key: PreviewZoneFrames.self,

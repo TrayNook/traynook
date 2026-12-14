@@ -6,30 +6,40 @@ struct SettingsView: View {
   @ObservedObject var model: AppModel
   // Only UpdateSettingsView needs to redraw for download progress.
   let updates: UpdateController
+  private let windowSize: SettingsWindowSize?
   @State private var confirmReset = false
   @AppStorage(ProxyImageCapture.preferenceKey) private var showGlyphs = false
-  @State private var showItemDetails = true
+  @State private var showItemDetails: Bool
 
-  init(model: AppModel, updates: UpdateController = UpdateController()) {
+  init(model: AppModel, updates: UpdateController = UpdateController(), detailsExpanded: Bool = false,
+    windowSize: SettingsWindowSize? = nil) {
+    self.windowSize = windowSize
     self.model = model
     self.updates = updates
+    _showItemDetails = State(initialValue: detailsExpanded)
+  }
+
+  private var needsSetup: Bool {
+    !model.permissionGranted && model.layout.items.isEmpty && !model.recoveryRequired
   }
 
   var body: some View {
     VStack(spacing: 0) {
       Picker(L("Settings"), selection: $model.selectedTab) {
-        Label(L("Layout"), systemImage: "rectangle.3.group").tag(0)
-        Label(L("Permissions"), systemImage: "hand.raised").tag(1)
-        Label(L("General"), systemImage: "gearshape").tag(2)
+        Text(L("Layout")).tag(0)
+        Text(L("Permissions")).tag(1)
+        Text(L("General")).tag(2)
       }
-      .pickerStyle(.segmented).labelsHidden().frame(width: 360).padding(.top, 18)
+      .pickerStyle(.segmented).labelsHidden().frame(width: 336).padding(.vertical, 14)
+      Divider()
       Group {
         switch model.selectedTab {
         case 1: permissions
         case 2: general
-        default: layout
+        default:
+          if needsSetup { SettingsScrollView { welcome } } else { layout }
         }
-      }.padding(16).frame(maxHeight: .infinity)
+      }.frame(maxWidth: .infinity, maxHeight: .infinity)
       if model.recoveryRequired {
         HStack {
           Label(L("Layout recovery is required. Reset the saved layout to resume editing."), systemImage: "exclamationmark.triangle")
@@ -37,23 +47,28 @@ struct SettingsView: View {
           Button(L("Reset Layout…")) { confirmReset = true }.disabled(model.busy)
         }.padding(12).background(.quaternary)
       }
-      if let message = model.message {
+      if let message = model.message, model.permissionGranted || model.recoveryRequired || model.selectedTab != 0 {
         HStack(alignment: .top) {
           Image(systemName: "info.circle")
-          Text(message).font(.callout).textSelection(.enabled)
+          Text(message).font(.callout).textSelection(.enabled).lineLimit(4).help(message)
           Spacer(minLength: 0)
         }.padding(12).background(.quaternary)
       }
-      HStack {
-        Button(L("Reveal All Items")) { model.reveal() }
-          .help(L("Reveal every item and cancel any action in progress"))
-        Spacer()
-        if model.busy || model.scanning { ProgressView().controlSize(.small) }
-        Button(L("Refresh")) { model.refresh(invalidateIcons: true) }.disabled(model.busy || model.scanning)
-        Button(L("Quit TrayNook")) { NSApp.terminate(nil) }
-      }.padding(14)
+      if model.selectedTab != 0 || needsSetup {
+        Divider()
+        HStack {
+          visibilityButton
+          Spacer()
+          refreshButton
+          Button(L("Quit TrayNook")) { NSApp.terminate(nil) }
+        }.padding(14)
+      }
     }
-    .frame(minWidth: 760, minHeight: 590)
+    .frame(minWidth: 760, minHeight: SettingsWindowSize.minimumHeight)
+    .background(GeometryReader { proxy in
+      Color.clear.preference(key: SettingsHeight.self, value: SettingsHeight(root: proxy.size.height))
+    })
+    .onPreferenceChange(SettingsHeight.self) { size in windowSize?.update(size) }
     .background(Color(nsColor: .windowBackgroundColor))
     .alert(L("Reset saved layout?"), isPresented: $confirmReset) {
       Button(L("Cancel"), role: .cancel) {}
@@ -63,55 +78,127 @@ struct SettingsView: View {
     }
   }
 
+  @ViewBuilder private var visibilityButton: some View {
+    if let action = model.visibilityAction, action != .resume || model.permissionGranted {
+      Button(action.title) { model.performVisibilityAction(action) }
+        .disabled(action == .resume && !model.canApplyLayout)
+        .help(action == .resume ? L("Apply Saved Layout") : L("Reveal every item and cancel any action in progress"))
+    }
+  }
+
+  private var refreshButton: some View {
+    Button(L("Refresh")) { model.refresh(invalidateIcons: true) }
+      .disabled(model.busy || model.scanning)
+  }
+
+  private var welcome: some View {
+    VStack(spacing: 14) {
+      Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 76, height: 76).accessibilityHidden(true)
+      Text(L("Organize your menu bar")).font(.title2.bold())
+      Text(L("Keep essentials in sight, put occasional apps in the dropdown, and hide the rest."))
+      Text(L("TrayNook uses Accessibility to move icons and open their menus. You decide where each icon goes."))
+        .foregroundStyle(.secondary)
+      Button(L("Allow Accessibility…")) { model.requestAccessibility() }
+        .buttonStyle(.borderedProminent).controlSize(.large)
+      Text(L("Screen Recording is optional. App icons work without it."))
+        .font(.callout).foregroundStyle(.secondary)
+    }
+    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 380).padding()
+  }
+
   private var layout: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(L("Choose where each app appears. Changes apply automatically."))
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      if let setup = model.nativeSetupMessage {
-        Label(setup, systemImage: "arrow.left.and.right").font(.callout)
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(model.canEdit && model.visibilityAction != .resume ? L("Arrange icons") : L("Saved layout"))
+            .font(.title2.weight(.semibold))
+          Text(layoutHint).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 8)
+        if model.busy || model.scanning { ProgressView().controlSize(.small) }
+        if !model.permissionGranted {
+          Button(L("Allow Accessibility…")) { model.requestAccessibility() }.buttonStyle(.borderedProminent)
+        }
+        visibilityButton
+        Menu {
+          refreshButton
+          Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canApplyLayout)
+          Button(L("Dropdown Settings…")) { model.selectedTab = 2 }
+          Divider()
+          Button(L("Move All to Menu Bar")) { model.restoreAll() }
+            .disabled(!model.canEdit || model.layout.hiddenKeys.isEmpty)
+          Button(L("Reset Layout…"), role: .destructive) { confirmReset = true }.disabled(model.busy)
+          Divider()
+          Button(L("Quit TrayNook")) { NSApp.terminate(nil) }
+        } label: {
+          Image(systemName: "ellipsis").frame(width: 22)
+        }
+        .menuIndicator(.hidden).fixedSize().accessibilityLabel(L("More layout actions")).help(L("More layout actions"))
       }
-      HStack {
-        Button(model.concealed ? L("Show Items") : L("Hide Items")) { model.toggleConcealment() }
-          .disabled(!model.concealed && !model.canApplyLayout)
-        Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canApplyLayout)
+      SettingsScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          if let setup = model.nativeSetupMessage {
+            HStack {
+              Label(setup, systemImage: "arrow.left.and.right").font(.callout)
+              Spacer()
+              Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canApplyLayout)
+            }
+          }
+          LayoutPreviewView(model: model, showAll: showItemDetails || !model.permissionGranted)
+        }.padding(.horizontal, 2).padding(.vertical, 3)
+      }
+      HStack(spacing: 10) {
+        if model.permissionGranted {
+          Toggle(isOn: $showItemDetails) {
+            Text(String(format: L("Show all items (%d)"), model.layout.items.count))
+          }
+          .toggleStyle(.checkbox)
+          .help(L("Include protected items and saved apps that aren’t running."))
+        }
         Spacer()
-        Button(L("Restore All to Menu Bar")) { model.restoreAll() }
-          .disabled(model.busy || model.recoveryRequired)
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          LayoutPreviewView(model: model)
-          DisclosureGroup(L("Item details"), isExpanded: $showItemDetails) {
-            ItemDetailsView(model: model).padding(.top, 8)
-          }
-          if model.layout.items.isEmpty {
-            Text(L("Grant Accessibility, then refresh to discover your menu-bar items."))
-              .foregroundStyle(.secondary).padding(.vertical, 12)
-          }
-          HStack {
-            Button(L("Reset Layout…")) { confirmReset = true }.disabled(model.busy)
-            Text(L("Removes saved placements and order.")).font(.caption).foregroundStyle(.secondary)
-          }
+        if model.permissionGranted && !model.recoveryRequired {
+          Text(L("Changes save automatically.")).font(.callout).foregroundStyle(.secondary)
+        }
+        if model.undoManager.canUndo {
+          Button(L("Undo")) { model.undoManager.undo() }
+            .buttonStyle(.link).disabled(model.busy || model.recoveryRequired)
+        }
+        if model.undoManager.canRedo {
+          Button(L("Redo")) { model.undoManager.redo() }
+            .buttonStyle(.link).disabled(model.busy || model.recoveryRequired)
         }
       }
-      Text(L("Opening an item brings only that item into view. It returns when its menu closes. Other hidden items stay hidden."))
-        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }.padding(12)
+    }.padding(.horizontal, 26).padding(.vertical, 20)
+  }
+
+  private var layoutHint: String {
+    if model.recoveryRequired { return L("Your saved layout could not be read.") }
+    if !model.permissionGranted { return L("Allow Accessibility to edit your saved layout.") }
+    if model.busy { return L("Updating the menu bar…") }
+    if model.usingProtectedTimeouts { return L("Unresponsive apps stay visible. Editing resumes when they respond.") }
+    if !model.scanComplete { return L("Checking menu-bar items…") }
+    if model.reapplyNotBefore != nil { return L("Your layout is saved. TrayNook will retry when the menu bar is ready.") }
+    if model.visibilityAction == .resume { return L("Items are visible. Opening the tray resumes your saved layout.") }
+    return L("Drag to reorder or choose a destination beside each app.")
   }
 
   private var permissions: some View {
-    ScrollView {
+    SettingsScrollView {
       VStack(alignment: .leading, spacing: 20) {
         GroupBox {
           VStack(alignment: .leading, spacing: 12) {
-            Text(L("TrayNook needs Accessibility to identify menu-bar items, apply your chosen placements, and open items from the dropdown. Until permission is granted, it leaves your menu bar visible."))
+            Text(L("TrayNook uses Accessibility to move icons and open their menus. You decide where each icon goes."))
               .fixedSize(horizontal: false, vertical: true)
             HStack {
-              if !model.permissionGranted { Button(L("Grant Accessibility…")) { model.requestAccessibility() } }
-              Button(L("Open System Settings…")) { model.openAccessibilitySettings() }
+              if model.permissionGranted {
+                Button(L("Open System Settings…")) { model.openAccessibilitySettings() }
+              } else {
+                Button(L("Allow Accessibility…")) { model.requestAccessibility() }.buttonStyle(.borderedProminent)
+              }
             }
             if !model.permissionGranted {
-              Text(L("Add this whole app in Privacy & Security → Accessibility. After rebuilding an ad-hoc development app, you may need to remove the old entry and grant the new build. Then click Refresh."))
+              Text(L("In Privacy & Security → Accessibility, turn on TrayNook. Your icons will appear in Layout."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
           }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
@@ -134,7 +221,7 @@ struct SettingsView: View {
         } label: {
           permissionHeading(L("Screen Recording"), granted: model.screenRecordingGranted)
         }
-      }.padding(12)
+      }.padding(24)
     }
   }
 
@@ -147,15 +234,20 @@ struct SettingsView: View {
   }
 
   private var general: some View {
-    ScrollView {
+    SettingsScrollView {
       VStack(alignment: .leading, spacing: 20) {
         GroupBox(L("Startup")) {
           Toggle(L("Launch at Login"), isOn: Binding(get: { model.loginEnabled }, set: { model.setLoginEnabled($0) }))
             .frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
-        UpdateSettingsView(updates: updates)
         GroupBox(L("Dropdown appearance")) {
           VStack(alignment: .leading, spacing: 10) {
+            Stepper(value: Binding(get: { model.layout.rowCapacity }, set: { model.setRowCapacity($0) }), in: 1...30) {
+              Text(String(format: L("Controls per dropdown row: %d"), model.layout.rowCapacity))
+            }.disabled(model.recoveryRequired || model.busy)
+            Text(L("The settings button occupies the first slot. Rows wrap earlier on narrow displays."))
+              .font(.callout).foregroundStyle(.secondary)
+            Divider()
             Toggle(L("Show menu-bar glyphs instead of app icons in the dropdown"), isOn: $showGlyphs)
               .disabled(!model.screenRecordingGranted)
               .onChange(of: showGlyphs) { model.refreshProxyImages(showGlyphs: $0) }
@@ -170,7 +262,8 @@ struct SettingsView: View {
             }
           }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
-        GroupBox(L("Diagnostics")) {
+        UpdateSettingsView(updates: updates)
+        DisclosureGroup(L("Diagnostics")) {
           VStack(alignment: .leading, spacing: 10) {
             Text(L("Copies compatibility and recovery details, including affected-app bundle identifiers. No full app inventory, item labels, window titles, or images. Nothing is uploaded automatically."))
               .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -180,7 +273,7 @@ struct SettingsView: View {
               .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
-        GroupBox(L("About TrayNook")) {
+        DisclosureGroup(L("About TrayNook")) {
           VStack(alignment: .leading, spacing: 12) {
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
@@ -194,154 +287,7 @@ struct SettingsView: View {
               .font(.callout).fixedSize(horizontal: false, vertical: true)
           }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
-      }.padding(12)
-    }
-  }
-}
-
-/// Local drag updates leave settings-wide native geometry and the preview untouched.
-private struct ItemDetailsView: View {
-  @ObservedObject var model: AppModel
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var showLocked = false
-  @StateObject private var reorder = DetailReorderSession()
-  @State private var rowHeights: [String: CGFloat] = [:]
-  private let rowSpacing: CGFloat = 8
-
-  /// Rows the user can reorder in a section: locked items are folded away.
-  private func laneRows(_ zone: Placement) -> (shown: [SavedItem], locked: [SavedItem]) {
-    var shown: [SavedItem] = []
-    var locked: [SavedItem] = []
-    for saved in model.layout.items where saved.placement == zone {
-      if let live = model.liveItem(saved.id), !model.isManageable(live) {
-        locked.append(saved)
-      } else {
-        shown.append(saved)
-      }
-    }
-    guard reorder.zone == zone, let order = reorder.order else { return (shown, locked) }
-    let byKey = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) })
-    return (order.compactMap { byKey[$0] }, locked)
-  }
-
-  private func reorderHandle(for key: String, in zone: Placement) -> some View {
-    Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
-      .frame(width: 22, height: 26).contentShape(Rectangle())
-      .allowsHitTesting(model.canEdit)
-      .help(L("Drag to reorder"))
-      .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-        .onChanged { value in dragChanged(key, in: zone, translation: value.translation.height) }
-        .onEnded { _ in dragEnded() })
-      .accessibilityHidden(true)
-  }
-
-  private func dragChanged(_ key: String, in zone: Placement, translation: CGFloat) {
-    guard model.canEdit else { reorder.cancel(); return }
-    if reorder.key == nil {
-      guard reorder.begin(key, layout: model.layout, lane: laneRows(zone).shown, rowHeights: rowHeights,
-        rowSpacing: rowSpacing, commit: { model.setOrder($0, undoable: true) }) else { return }
-    }
-    guard reorder.key == key else { return }
-    withAnimation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.85)) { reorder.update(translation: translation) }
-  }
-
-  private func dragEnded() {
-    withAnimation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.85)) {
-      if model.canEdit { reorder.finish(currentLayout: model.layout) }
-      else { reorder.cancel() }
-    }
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      ForEach(Placement.allCases) { zone in
-        let (shown, locked) = laneRows(zone)
-        let count = shown.count + locked.count
-        VStack(alignment: .leading, spacing: rowSpacing) {
-          HStack {
-            Text(zone.title).font(.headline)
-            Text("\(count)").foregroundStyle(.secondary)
-            Spacer()
-            if zone == .menuBar { Label(L("TrayNook stays here"), systemImage: "tray.full").font(.caption).foregroundStyle(.secondary) }
-          }
-          if count == 0 {
-            Text(L("No items here yet")).foregroundStyle(.secondary).padding(.vertical, 8)
-          }
-          // Rows slide apart live while one is dragged by its handle.
-          ForEach(shown) { item in
-            itemRow(item, reorderable: true)
-              .modifier(DetailReorderRow(pointer: reorder.pointer, dragged: reorder.key == item.id))
-              .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeights[item.id] = $0 }
-          }
-          // Locked items carry no decision; one row stands for all of them.
-          if !locked.isEmpty {
-            DisclosureGroup(isExpanded: $showLocked) {
-              ForEach(locked) { item in itemRow(item) }
-            } label: {
-              HStack(spacing: 10) {
-                Image(systemName: "lock").frame(width: 26)
-                Text(L("System items")).lineLimit(1)
-                Text("\(locked.count)").foregroundStyle(.secondary)
-                Spacer()
-                Text(L("Protected — kept visible")).font(.caption).foregroundStyle(.secondary)
-              }
-            }
-          }
-        }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-      }
-    }
-    .onChange(of: model.layout) { _ in reorder.cancel() }
-    .onChange(of: model.canEdit) { editable in if !editable { reorder.cancel() } }
-    .onDisappear { reorder.cancel() }
-  }
-
-  private func itemRow(_ saved: SavedItem, reorderable: Bool = false) -> some View {
-    HStack(spacing: 10) {
-      ItemDetailsContent(model: model, saved: saved).equatable()
-      if reorderable { reorderHandle(for: saved.id, in: saved.placement) }
-    }
-    .disabled(!model.canEditPlacement(saved.id))
-    .padding(.vertical, 3)
-  }
-}
-
-/// Local reordering reuses row content; model publications still refresh native status.
-private struct ItemDetailsContent: View, @preconcurrency Equatable {
-  @ObservedObject var model: AppModel
-  let saved: SavedItem
-
-  static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.saved == rhs.saved && lhs.model === rhs.model
-  }
-
-  var body: some View {
-    let live = model.liveItem(saved.id)
-    let canChoosePlacement = model.canChoosePlacement(for: saved)
-    let name = model.name(for: saved.id)
-    return HStack(spacing: 10) {
-      Image(nsImage: model.icon(for: saved.id)).resizable().frame(width: 26, height: 26).accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(name).lineLimit(1)
-        Text(model.status(for: saved)).font(.caption).foregroundStyle(.secondary)
-      }
-      Spacer()
-      if live == nil {
-        Button(L("Forget")) { model.forget(saved.id) }.disabled(model.busy)
-      }
-      if canChoosePlacement {
-        if live != nil, model.pendingPlacementKeys.contains(saved.id) {
-          ProgressView().controlSize(.small)
-        } else if let live, !model.busy && model.observedBoundarySide(of: live) != (saved.placement != .menuBar) {
-          Button(L("Retry")) { model.retryPlacement(saved.id) }
-        }
-        Picker(L("Placement"), selection: Binding(get: { saved.placement }, set: { model.setPlacement(saved.id, $0) })) {
-          ForEach(Placement.allCases) { Text($0.title).tag($0) }
-        }.labelsHidden().frame(width: 145).accessibilityLabel(L("Placement") + ": " + name)
-      } else if live != nil {
-        Image(systemName: "lock").accessibilityLabel(L("Protected — kept visible"))
-      }
+      }.padding(24)
     }
   }
 }
@@ -369,17 +315,17 @@ struct DropdownView: View {
       controlCount: controlCount, maximumWidth: maximumWidth)
     let rows = (controlCount + columns - 1) / columns
     let gridHeight = CGFloat(rows * 34 + (rows - 1) * 8 + 4)
-    let showsEmptyGuidance = model.canEdit && !model.layout.items.contains { $0.placement == .dropdown }
+    let guidance = model.dropdownGuidance
     return VStack(alignment: .leading, spacing: 10) {
       ScrollView {
         grid(items, columns: columns)
       }.frame(height: min(300, gridHeight))
-      if showsEmptyGuidance {
-        Text(L("Add items to Dropdown in Settings.")).font(.caption).foregroundStyle(.secondary)
+      if let guidance {
+        Text(guidance).font(.caption).foregroundStyle(.secondary)
       }
     }
     .padding(12)
-    .frame(width: Self.contentWidth(columns: columns, hasFooter: showsEmptyGuidance))
+    .frame(width: Self.contentWidth(columns: columns, hasFooter: guidance != nil))
     .onExitCommand(perform: onDismiss)
   }
 

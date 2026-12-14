@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   private var launcher: NSStatusItem!
   private var model: AppModel!
   private var settingsWindow: NSWindow?
+  private var settingsSize: SettingsWindowSize?
   private let updates = UpdateController()
   private lazy var updateInstaller = UpdateInstaller()
   private let popover = NSPopover()
@@ -193,10 +194,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       addMenuItem(menu, L("Open Settings"), #selector(openSettings), key: ",")
       addMenuItem(menu, updates.release == nil ? L("Check for Updates…") : L("Update Available…"), #selector(checkForUpdates))
       menu.items.last?.isEnabled = updates.isAvailable
-      addMenuItem(menu, model.concealed ? L("Show Items") : L("Hide Items"), #selector(toggleItems))
-      menu.items.last?.isEnabled = model.concealed || model.canApplyLayout
+      if let action = model.visibilityAction {
+        addMenuItem(menu, action.title, action == .resume ? #selector(resumeLayout) : #selector(revealItems))
+        menu.items.last?.isEnabled = action != .resume || model.canApplyLayout
+      }
       menu.addItem(.separator())
-      addMenuItem(menu, L("Reveal All Items"), #selector(revealItems))
       addMenuItem(menu, L("Quit TrayNook"), #selector(quit), key: "q")
       launcher.menu = menu
       button.performClick(nil)
@@ -268,16 +270,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   }
 
   @objc func openSettings() {
+    // Capture the invoking display before closing the popover or activating the app.
+    let pointer = NSEvent.mouseLocation
+    let display = NSScreen.screens.first { $0.frame.contains(pointer) }
+      ?? popover.contentViewController?.view.window?.screen ?? launcher.button?.window?.screen ?? NSScreen.main
     if !smokeTest { model.invalidateApplicationIcons() }
     model.selectedTab = 0
     dropdownRequest += 1
     popover.performClose(nil)
     if model?.busy == true { model.reveal() }
     if settingsWindow == nil {
-      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 650),
+      let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 540),
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
       window.title = L("TrayNook Settings")
-      window.contentViewController = NSHostingController(rootView: SettingsView(model: model, updates: updates))
+      let size = SettingsWindowSize(window: window)
+      settingsSize = size
+      window.contentViewController = NSHostingController(rootView: SettingsView(model: model, updates: updates,
+        windowSize: size))
       window.isReleasedWhenClosed = false
       window.delegate = self
       window.center()
@@ -286,13 +295,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
     // Visible in Cmd-Tab and the Dock only while Settings is open.
     NSApp.setActivationPolicy(.regular)
-    settingsWindow?.deminiaturize(nil)
     settingsWindow?.collectionBehavior.insert(.moveToActiveSpace)
+    if let display { settingsSize?.prepareToShow(on: display) }
+    settingsWindow?.deminiaturize(nil)
     settingsWindow?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  @objc private func toggleItems() { model.toggleConcealment() }
+  @objc private func resumeLayout() { model.performVisibilityAction(.resume) }
   @objc private func revealItems() { model.reveal() }
   @objc private func quit() { NSApp.terminate(nil) }
   @objc private func checkForUpdates() {

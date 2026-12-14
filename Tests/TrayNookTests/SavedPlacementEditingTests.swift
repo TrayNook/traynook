@@ -28,6 +28,7 @@ struct SavedPlacementEditingTests {
     model.permissionGranted = true
     model.scanComplete = true
     model.undoManager.groupsByEvent = false
+    #expect(model.dropdownGuidance == L("Add icons to Dropdown in Layout."))
     #expect(model.canChoosePlacement(for: original.items[0]))
     #expect(!model.canChoosePlacement(for: SavedItem(id: model.ownBundle)))
     #expect(!model.canChoosePlacement(for: original.items[2]))
@@ -43,6 +44,9 @@ struct SavedPlacementEditingTests {
       #expect(model.layout.items.first { $0.id == "us.zoom.xos" }?.placement == placement)
       #expect(try store.load() == model.layout)
       #expect(!model.busy)
+      if placement == .dropdown {
+        #expect(model.dropdownGuidance == L("No dropdown apps are available. Select “Show all items” in Layout."))
+      }
       #expect(model.pendingPlacementKeys.isEmpty)
       #expect(model.layout.items.first { $0.id == "example.other" } == original.items[1])
     }

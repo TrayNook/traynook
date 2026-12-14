@@ -24,8 +24,14 @@ in release notes.
 ## Use
 
 1. Open TrayNook and grant **Accessibility** in Settings → Permissions.
-2. In **Layout**, drag icons into **Menu Bar**, **Dropdown**, or **Always Hidden**.
-3. Click the tray icon to open the dropdown. Right-click it for Settings or **Show Items**.
+2. In **Layout**, choose **Menu Bar**, **Dropdown**, or **Always Hidden** beside
+   each app. Drag a row to reorder it or move it to another section.
+3. Click the tray icon to open the dropdown. Right-click it for **Open Settings**
+   or **Show All Temporarily**. Choose **Resume Layout** to hide items again.
+
+Select an app name and use ↑ or ↓ to reorder it, or ← or → to change its
+section. Turn on **Show all items** to see system controls and saved apps that
+aren’t running.
 
 Your layout is saved automatically. Screen Recording is optional and enables
 menu-bar icon previews. Your layout and preferences stay on your Mac; TrayNook

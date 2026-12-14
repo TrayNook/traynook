@@ -16,6 +16,7 @@ final class PreviewDragSession: NSObject, ObservableObject {
   let pointer = PreviewDragPointer()
   private(set) var image: NSImage?
   var screenToPreview: ((CGPoint) -> CGPoint?)?
+  weak var keyboardTarget: PreviewDragSurface.Surface?
   private var original: SavedLayout?
   private var beforeKey: String?
   private var commit: ((String, Placement, String?) -> Bool)?
@@ -23,7 +24,6 @@ final class PreviewDragSession: NSObject, ObservableObject {
   private var eventMonitor: Any?
   private var observers: [NSObjectProtocol] = []
   private var cursorPushed = false
-  private var grabOffset = CGSize.zero
 
   func begin(_ key: String, layout: SavedLayout,
     commit: @escaping (String, Placement, String?) -> Bool) -> Bool {
@@ -74,12 +74,10 @@ final class PreviewDragSession: NSObject, ObservableObject {
     pointerMoved = nil
   }
 
-  func track(from down: NSEvent, event: NSEvent, image: NSImage, cell: CGRect,
+  func track(from down: NSEvent, event: NSEvent, image: NSImage,
     moved: @escaping (CGPoint) -> Void) -> Bool {
-    guard let window = down.window,
-      let start = screenToPreview?(window.convertPoint(toScreen: down.locationInWindow)) else { cancel(); return false }
+    guard let window = down.window, screenToPreview != nil else { cancel(); return false }
     self.image = image
-    grabOffset = CGSize(width: start.x - cell.midX, height: start.y - cell.midY)
     pointerMoved = moved
     NSCursor.closedHand.push()
     cursorPushed = true
@@ -118,13 +116,14 @@ final class PreviewDragSession: NSObject, ObservableObject {
   private func updatePointer(_ event: NSEvent) {
     let screen = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
     guard let location = screenToPreview?(screen) else { cancel(); return }
-    pointer.location = CGPoint(x: location.x - grabOffset.width, y: location.y - grabOffset.height)
+    // Grabbing the far end of an app name should still put the icon under the pointer.
+    pointer.location = location
     pointerMoved?(location)
     (hoveredZone == nil ? NSCursor.operationNotAllowed : NSCursor.closedHand).set()
   }
 }
 
-/// Just the floating image observes every pointer update; the grid updates at slot boundaries.
+/// Just the floating image observes every pointer update; the list updates when the target row changes.
 struct PreviewFloatingIcon: View {
   @ObservedObject var pointer: PreviewDragPointer
   let image: NSImage
@@ -142,14 +141,37 @@ struct PreviewFloatingIcon: View {
 /// A stable, flipped coordinate surface underneath the SwiftUI preview.
 struct PreviewDragSurface: NSViewRepresentable {
   let session: PreviewDragSession
+  let command: (MoveCommandDirection?) -> Bool
   func makeNSView(context: Context) -> Surface { Surface() }
   func updateNSView(_ view: Surface, context: Context) {
+    session.keyboardTarget = view
+    view.command = command
     session.screenToPreview = { [weak view] point in
       guard let view, let window = view.window else { return nil }
       return view.convert(window.convertPoint(fromScreen: point), from: nil)
     }
   }
   final class Surface: NSView {
+    var command: ((MoveCommandDirection?) -> Bool)?
+    // Click selection needs a stable first responder even when a move replaces
+    // the icon's source cell or macOS keyboard navigation is switched off.
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) {
+      guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+        super.keyDown(with: event)
+        return
+      }
+      let direction: MoveCommandDirection?
+      switch event.keyCode {
+      case 123: direction = .left
+      case 124: direction = .right
+      case 125: direction = .down
+      case 126: direction = .up
+      case 53: direction = nil
+      default: super.keyDown(with: event); return
+      }
+      if command?(direction) != true { super.keyDown(with: event) }
+    }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
@@ -158,21 +180,28 @@ struct PreviewDragSurface: NSViewRepresentable {
 struct PreviewDragSource: NSViewRepresentable {
   let key: String
   let toolTip: String
+  let select: () -> Void
   let begin: (NSEvent, NSEvent) -> Void
   func makeNSView(context: Context) -> DragView { DragView() }
   func updateNSView(_ view: DragView, context: Context) {
     view.identifier = NSUserInterfaceItemIdentifier(key)
     view.toolTip = toolTip
+    view.select = select
     view.begin = begin
   }
 
   final class DragView: NSView {
+    var select: (() -> Void)?
     var begin: ((NSEvent, NSEvent) -> Void)?
     private var down: NSEvent?
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { down = event }
-    override func mouseUp(with event: NSEvent) { down = nil }
+    override func mouseUp(with event: NSEvent) {
+      defer { down = nil }
+      guard down != nil, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+      select?()
+    }
     override func mouseDragged(with event: NSEvent) {
       guard let down, hypot(event.locationInWindow.x - down.locationInWindow.x,
         event.locationInWindow.y - down.locationInWindow.y) >= 3 else { return }

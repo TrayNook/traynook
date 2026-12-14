@@ -298,7 +298,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       try press(initialSettings, description: "open Settings after startup")
       try await wait("Settings to reflect successful concealment", seconds: 6) {
-        self.button("Show Items", in: application) != nil
+        self.button("Show All Temporarily", in: application) != nil
       }
       print("PASS: packaged production AppModel kept the Menu Bar fixture visible and concealed the sentinel")
       if CommandLine.arguments.contains("--invalid-positions") {
@@ -340,7 +340,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       let deadline = Date().addingTimeInterval(7)
       while Date() < deadline {
         guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
-          button("Show Items", in: application) != nil else {
+          button("Show All Temporarily", in: application) != nil else {
           throw CheckFailure("Fixture was revealed while the dropdown was open across a model polling interval.")
         }
         try await Task.sleep(for: .milliseconds(200))
@@ -370,7 +370,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       print("PASS: actual proxy AXPress delivered exactly one fixture action and a native NSMenu open/close cycle")
       try await wait("restored concealment after native menu dismissal", seconds: 12) {
         self.fixtureOnscreen(pid: fixture.processIdentifier) == false
-          && self.button("Show Items", in: application) != nil
+          && self.button("Show All Temporarily", in: application) != nil
       }
       if let text = try? String(contentsOf: signal("menu-close-uptime"), encoding: .utf8),
         let closed = Double(text) {
@@ -380,7 +380,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       while Date() < restoredDeadline {
         try requireHiddenSentinel()
         guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
-          button("Show Items", in: application) != nil else {
+          button("Show All Temporarily", in: application) != nil else {
           throw CheckFailure("Restored concealment did not survive the next production inventory poll.")
         }
         try await Task.sleep(for: .milliseconds(200))
@@ -414,7 +414,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         let opened = Double(text), opened >= repeatedActivationStarted {
         print("Repeated proxy AXPress to native menu-open: \(Int((opened - repeatedActivationStarted) * 1000)) ms")
       }
-      guard let busyApply = button("Apply Saved Layout", in: application), !isEnabled(busyApply) else {
+      guard let stop = button("Stop and Show All", in: application), isEnabled(stop) else {
         throw CheckFailure("The production handoff was not busy while the fixture menu was open.")
       }
       try requireHiddenSentinel()
@@ -434,7 +434,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         try await reopenSettings(for: production)
       }
       try await wait("Settings cancelled the active native handoff", seconds: 6) {
-        guard let hide = self.button("Hide Items", in: application) else { return false }
+        guard let hide = self.button("Resume Layout", in: application) else { return false }
         return self.isEnabled(hide) && self.fixtureOnscreen(pid: fixture.processIdentifier) == true
       }
       guard NSRunningApplication.runningApplications(withBundleIdentifier: appID).count == 1 else {
@@ -443,7 +443,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       try await wait("held native menu dismissed", seconds: 7) { self.events().contains("menu-close\n") }
       let cancelledDeadline = Date().addingTimeInterval(4)
       while Date() < cancelledDeadline {
-        guard let hide = button("Hide Items", in: application), isEnabled(hide),
+        guard let hide = button("Resume Layout", in: application), isEnabled(hide),
           fixtureOnscreen(pid: fixture.processIdentifier) == true else {
           throw CheckFailure("The cancelled handoff rehides items or leaves Settings disabled after dismissal.")
         }
@@ -455,7 +455,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       print("FAILED: \(error.localizedDescription)")
       if let production, production.isRunning {
         let app = AXUIElementCreateApplication(production.processIdentifier)
-        print("Production UI: show-items=\(button("Show Items", in: app) != nil), hide-items=\(button("Hide Items", in: app) != nil), permission-granted=\(find("Granted", in: app) != nil), permission-denied=\(find("Not granted", in: app) != nil)")
+        print("Production UI: show-items=\(button("Show All Temporarily", in: app) != nil), hide-items=\(button("Resume Layout", in: app) != nil), permission-granted=\(find("Granted", in: app) != nil), permission-denied=\(find("Not granted", in: app) != nil)")
         printOwnControlGeometry(app)
         for (index, snapshot) in controlSnapshots.enumerated() {
           print("Own status-window transition \(index): \(snapshot)")
@@ -555,29 +555,29 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     let pickerLabel = "Placement: " + fixtureName
     try await wait("idle Menu Bar fixture placement picker", seconds: 5) {
       guard let picker = self.find(pickerLabel, in: application, role: kAXPopUpButtonRole as String),
-        let apply = self.button("Apply Saved Layout", in: application) else { return false }
-      return self.isEnabled(picker) && self.isEnabled(apply)
+        let show = self.button("Show All Temporarily", in: application) else { return false }
+      return self.isEnabled(picker) && self.isEnabled(show)
         && self.fixtureOnscreen(pid: fixture.processIdentifier) == true
     }
     // Prove this sentinel can detect a whole-section reveal on this display,
     // rather than silently accepting a source that stays clipped behind the notch.
-    guard let show = button("Show Items", in: application) else {
+    guard let show = button("Show All Temporarily", in: application) else {
       throw CheckFailure("The explicit reveal control is unavailable for sentinel witness setup.")
     }
     try press(show, description: "explicit reveal for sentinel witness setup")
-    try await wait("sentinel witness precondition: Show Items makes the sentinel visible on this display", seconds: 5) {
+    try await wait("sentinel witness precondition: Show All Temporarily makes the sentinel visible on this display", seconds: 5) {
       self.fixtureOnscreen(pid: sentinel.processIdentifier) == true
         && self.fixtureOnscreen(pid: fixture.processIdentifier) == true
     }
-    guard let hide = button("Hide Items", in: application), isEnabled(hide) else {
+    guard let hide = button("Resume Layout", in: application), isEnabled(hide) else {
       throw CheckFailure("The explicit hide control is unavailable after validating the sentinel witness.")
     }
     try press(hide, description: "restore concealment before selective placement")
     try await wait("concealment restored before the selective placement check", seconds: 20) {
-      guard let apply = self.button("Apply Saved Layout", in: application) else { return false }
+      guard let show = self.button("Show All Temporarily", in: application) else { return false }
       return self.fixtureOnscreen(pid: sentinel.processIdentifier) == false
         && self.fixtureOnscreen(pid: fixture.processIdentifier) == true
-        && self.button("Show Items", in: application) != nil && self.isEnabled(apply)
+        && self.isEnabled(show)
     }
     let boundaryLabel = "TrayNook hidden section separator"
     guard let boundaryWidth = ownControlFrames(application)[boundaryLabel]?.width else {
@@ -588,9 +588,9 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     defer { try? FileManager.default.removeItem(at: signal("watch-hidden")) }
     try await selectPlacement("Dropdown", pickerLabel: pickerLabel, in: application)
     try await wait("only the changed source disappears into Dropdown", seconds: 20) {
-      guard let apply = self.button("Apply Saved Layout", in: application) else { return false }
+      guard let show = self.button("Show All Temporarily", in: application) else { return false }
       return self.fixtureOnscreen(pid: fixture.processIdentifier) == false
-        && self.button("Show Items", in: application) != nil && self.isEnabled(apply)
+        && self.isEnabled(show)
     }
     // Keep the witness armed through two actual inventory polls; missing
     // concealed-source bookkeeping must not trigger a delayed whole-section reveal.
@@ -598,7 +598,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     while Date() < deadline {
       try requireHiddenSentinel(during: "Layout placement")
       guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
-        button("Show Items", in: application) != nil else {
+        button("Show All Temporarily", in: application) != nil else {
         throw CheckFailure("The changed source did not stay hidden after its Layout placement completed.")
       }
       try await Task.sleep(for: .milliseconds(150))

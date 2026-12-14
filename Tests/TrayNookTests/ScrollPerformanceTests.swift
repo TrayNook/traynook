@@ -60,7 +60,7 @@ struct ScrollPerformanceTests {
     model.items = inventory
     try await Task.sleep(for: .milliseconds(250))
     #expect(model.layout.items.count == 30)
-    let host = NSHostingView(rootView: SettingsView(model: model))
+    let host = NSHostingView(rootView: SettingsView(model: model, detailsExpanded: true))
     let window = NSWindow(contentRect: CGRect(x: 50, y: 50, width: 760, height: 590),
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false

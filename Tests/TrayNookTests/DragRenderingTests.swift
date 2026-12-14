@@ -8,6 +8,128 @@ import Testing
 @Suite("Drag rendering", .serialized)
 @MainActor
 struct DragRenderingTests {
+  @Test("Settings shows one app per row and fits restored windows as the list changes",
+    .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
+  func listAndFit() async throws {
+    let fixture = PreviewFixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.items = Array(model.items.prefix(12))
+    let crowded = SavedLayout(items: (0..<24).map { index in
+      SavedItem(id: "example.fixture\(index)", placement: index % 12 < 4 ? .menuBar : index % 12 < 8 ? .dropdown : .alwaysHidden)
+    })
+    model.layout = crowded
+    let window = NSWindow(contentRect: CGRect(x: 50, y: 50, width: 760, height: 952),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let sizer = SettingsWindowSize(window: window)
+    func settings(expanded: Bool) -> some View {
+      SettingsView(model: model, detailsExpanded: expanded, windowSize: sizer).id(expanded)
+    }
+    let host = NSHostingController(rootView: settings(expanded: false))
+    window.contentViewController = host
+    window.setContentSize(NSSize(width: 760, height: 952))
+    window.orderFront(nil)
+    try await Task.sleep(for: .milliseconds(450))
+    let full = window.frame
+    #expect(full.height < 950 && full.width == 760)
+    let frames = Dictionary(uniqueKeysWithValues: dragSources(in: host.view).compactMap { source in
+      source.identifier.map { ($0.rawValue, host.view.convert(source.bounds, from: source)) }
+    })
+    #expect(frames.count == 12)
+    for frame in frames.values {
+      #expect(frame.width > 400 && frame.minX >= 0 && frame.maxX <= full.width)
+    }
+    let ordered = try (0..<12).map { i in try #require(frames["example.fixture\(i)"]) }
+    for (above, below) in zip(ordered, ordered.dropFirst()) {
+      #expect(above.minX == below.minX && above.maxX == below.maxX)
+      #expect(abs(above.midY - below.midY) >= above.height)
+    }
+    model.layout = SavedLayout(items: Array(crowded.items.prefix(3)))
+    try await Task.sleep(for: .milliseconds(350))
+    let compact = window.frame
+    #expect(compact.width == full.width && compact.height < full.height)
+    #expect(abs(compact.maxY - full.maxY) < 1)
+    model.layout = crowded
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(abs(window.frame.height - full.height) < 1)
+    let recorder = ResizeRecorder()
+    window.delegate = recorder
+    model.selectedTab = 1
+    try await Task.sleep(for: .milliseconds(350))
+    let permissions = window.frame
+    #expect(permissions.height < full.height)
+    recorder.checkTransition(from: full.height, to: permissions.height)
+    model.selectedTab = 0
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(abs(window.frame.height - full.height) < 1)
+    recorder.checkTransition(from: permissions.height, to: window.frame.height)
+    host.rootView = settings(expanded: true)
+    try await Task.sleep(for: .milliseconds(450))
+    let expanded = window.frame
+    recorder.checkTransition(from: full.height, to: expanded.height)
+    let screen = try #require(window.screen)
+    #expect(expanded.height > full.height && expanded.height <= screen.visibleFrame.height)
+    host.rootView = settings(expanded: false)
+    try await Task.sleep(for: .milliseconds(350))
+    recorder.checkTransition(from: expanded.height, to: window.frame.height)
+    #expect(abs(window.frame.height - full.height) < 1)
+    #expect(window.frame.width == full.width)
+    for display in NSScreen.screens {
+      sizer.prepareToShow(on: display)
+      try await Task.sleep(for: .milliseconds(150))
+      #expect(window.screen == display)
+      #expect(display.visibleFrame.insetBy(dx: -1, dy: -1).contains(window.frame))
+      let placed = window.frame
+      sizer.prepareToShow(on: display)
+      #expect(window.frame == placed)
+    }
+  }
+
+  @Test("Clicking an app name selects without dragging and Down commits one reorder",
+    .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
+  func clickAndReorder() async throws {
+    let fixture = PreviewFixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let original = model.layout
+    let session = PreviewDragSession()
+    let host = NSHostingView(rootView: SettingsScrollView {
+      LayoutPreviewView(model: model, drag: session)
+    }.frame(width: 760, height: 510))
+    let window = NSWindow(contentRect: CGRect(x: 50, y: 50, width: 760, height: 510),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { session.cancel(); window.close() }
+    window.makeKeyAndOrderFront(nil)
+    try await Task.sleep(for: .milliseconds(150))
+    let source = try #require(dragSources(in: host).first { $0.identifier?.rawValue == "example.fixture0" })
+    let point = source.convert(CGPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
+    try #require(host.hitTest(point) === source)
+    // All events are local to the fixture window. All items are in Dropdown, so a
+    // vertical move exercises the editor without asking macOS to move an item.
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+      window.sendEvent(event)
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(session.key == nil && model.layout == original && !model.undoManager.canUndo)
+    #expect(window.firstResponder === session.keyboardTarget)
+    let arrow = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+      characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}", isARepeat: false, keyCode: 125))
+    window.sendEvent(arrow)
+    try await Task.sleep(for: .milliseconds(100))
+    try #require(model.layout.items.prefix(2).map(\.id) == ["example.fixture1", "example.fixture0"])
+    #expect(model.undoManager.canUndo && !model.busy)
+    model.undoManager.undo()
+    #expect(model.layout == original && !model.busy)
+  }
+
   // GUI session required. Records main-thread layout cost, not display FPS:
   // TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --filter DragRenderingTests
   @Test("Measure preview pointer and slot rendering costs",
@@ -18,8 +140,10 @@ struct DragRenderingTests {
     let model = fixture.model
     let session = PreviewDragSession()
     let image = try #require(NSImage(systemSymbolName: "app", accessibilityDescription: nil))
-    let host = LayoutCountingHost(rootView: LayoutPreviewView(model: model, drag: session)
-      .overlay(alignment: .topLeading) { PreviewFloatingIcon(pointer: session.pointer, image: image) })
+    let host = LayoutCountingHost(rootView: SettingsScrollView {
+      LayoutPreviewView(model: model, drag: session)
+        .overlay(alignment: .topLeading) { PreviewFloatingIcon(pointer: session.pointer, image: image) }
+    }.frame(width: 760, height: 600))
     let window = NSWindow(contentRect: CGRect(x: 50, y: 50, width: 760, height: 600),
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -89,20 +213,22 @@ struct DragRenderingTests {
       let firstFrame = host.convert(first.bounds, from: first)
       let secondFrame = host.convert(second.bounds, from: second)
       #expect(firstFrame.width > 0 && secondFrame.width > 0)
-      #expect(firstFrame.maxX <= secondFrame.minX,
-        "Saved Menu Bar order must remain physically left-to-right in \(direction).")
+      #expect(firstFrame.maxY <= secondFrame.minY,
+        "Menu Bar order must remain top-to-bottom in \(direction).")
 
       let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown,
-        location: second.convert(CGPoint(x: second.bounds.midX, y: second.bounds.midY), to: nil),
+        location: second.convert(CGPoint(x: second.bounds.maxX - 5, y: second.bounds.midY), to: nil),
         modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
         windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
       let moved = try #require(NSEvent.mouseEvent(with: .leftMouseDragged,
-        location: first.convert(CGPoint(x: first.bounds.minX + 1, y: first.bounds.midY), to: nil),
+        location: first.convert(CGPoint(x: first.bounds.maxX - 1, y: first.bounds.maxY - 2), to: nil),
         modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
         windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
       // Deliver only to our synthetic source view; no input is posted to macOS.
       second.mouseDown(with: down)
       second.mouseDragged(with: moved)
+      let position = try #require(session.screenToPreview?(window.convertPoint(toScreen: moved.locationInWindow)))
+      #expect(session.pointer.location == position)
       #expect(session.draft?.items.map(\.id) == ["example.fixture1", "example.fixture0"])
       session.cancel()
       #expect(model.layout == original)

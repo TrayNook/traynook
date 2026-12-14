@@ -249,22 +249,7 @@ final class AppModel: ObservableObject {
 
   static func systemSymbol(forKey key: String) -> String? {
     guard key.hasPrefix("com.apple.") else { return nil }
-    let suffix = key.split(separator: ".").last.map(String.init) ?? ""
-    switch suffix {
-    case "KerberosMenuExtra": return "key"
-    case "TextInputMenuAgent": return "keyboard"
-    case "now-playing": return "play.circle"
-    case "sound": return "speaker.wave.2"
-    case "bluetooth": return "dot.radiowaves.left.and.right"
-    case "battery": return "battery.75percent"
-    case "wifi": return "wifi"
-    case "controlcenter": return "switch.2"
-    case "clock": return "clock"
-    case "audiovideo": return "video"
-    case "focusmodes": return "moon"
-    case "screenmirroring", "display": return "display"
-    default: return key.contains("#") ? "menubar.rectangle" : nil
-    }
+    return PreviewLabel.systemItem(for: key)?.symbol ?? (key.contains("#") ? "menubar.rectangle" : nil)
   }
 
   /// Capture the real menu-bar pixels of every dropdown item that is onscreen
@@ -306,6 +291,11 @@ final class AppModel: ObservableObject {
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
   }
 
+  func isClipped(_ saved: SavedItem) -> Bool {
+    guard saved.placement == .menuBar, let item = liveItem(saved.id) else { return false }
+    return nativeItemStates[item.observation.runtimeID]?.isClipped == true
+  }
+
   func status(for saved: SavedItem) -> String {
     if placementOperationRunning, !pendingPlacementKeys.contains(saved.id),
       let status = placementStatuses[saved.id] { return status }
@@ -318,10 +308,11 @@ final class AppModel: ObservableObject {
         ? L("App not found") : L("Not running")
     }
     if !isManageable(item) { return L("Protected — kept visible") }
-    if saved.placement == .menuBar && nativeItemStates[item.observation.runtimeID]?.isClipped == true {
+    if isClipped(saved) {
       return L("Offscreen — menu bar is full")
     }
-    if saved.placement != .menuBar && observedBoundarySide(of: item) != true {
+    if placementMismatch(saved) {
+      if saved.placement == .menuBar { return L("Still hidden. Retry the move to Menu Bar.") }
       return L("Currently in Menu Bar — retry placement")
     }
     if saved.placement != .menuBar && concealed {
@@ -1849,14 +1840,24 @@ final class AppModel: ObservableObject {
     if undoable {
       undoManager.registerUndo(withTarget: self) { target in
         MainActor.assumeIsolated {
-          if !applyingMenuBarOrder { target.reveal() }
-          if target.replaceLayout(previous, undoable: true, applyingMenuBarOrder: applyingMenuBarOrder,
-            restoringAll: restoringAll),
-            !applyingMenuBarOrder {
-            if restoringAll && previous.items.allSatisfy({ $0.placement == .menuBar }) {
-              target.applyRestoredMenuBarOrder()
+          // Changing the proxy order or an offline app never needs to reveal other apps.
+          let changed = target.layout.hiddenKeys.symmetricDifference(previous.hiddenKeys)
+            .filter { target.liveItem($0) != nil }
+          let merge = restoringAll && previous.hiddenKeys.isEmpty
+          if merge || (!changed.isEmpty && target.busy) { target.reveal() }
+          guard target.replaceLayout(previous, undoable: true, applyingMenuBarOrder: applyingMenuBarOrder,
+            restoringAll: restoringAll), !applyingMenuBarOrder else { return }
+          if merge {
+            target.applyRestoredMenuBarOrder()
+          } else if !changed.isEmpty {
+            if target.canEdit {
+              if changed.count == 1, let key = changed.first, target.concealed {
+                target.retryPlacement(key)
+              } else {
+                target.applySavedLayout()
+              }
             } else {
-              target.message = L("Layout restored. Apply Saved Layout to update native positions.")
+              target.message = L("Previous layout saved. Choose Apply Saved Layout when editing resumes.")
             }
           }
         }

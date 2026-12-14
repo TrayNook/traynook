@@ -56,7 +56,7 @@ struct LayoutPreviewTests {
 
   // Opt in only in an exclusive macOS GUI session, outside the sandbox:
   // TRAYNOOK_PREVIEW_SNAPSHOT=/tmp/traynook-preview.png Scripts/test.sh --filter LayoutPreviewTests
-  @Test("Preview preserves homes and order, protects sources, and wraps the shared grid",
+  @Test("Preview preserves homes and order, protects sources, and lists each app only once",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_PREVIEW_SNAPSHOT"] != nil))
   func rendersPreview() throws {
     let output = URL(fileURLWithPath: try #require(
@@ -133,6 +133,13 @@ struct LayoutPreviewTests {
       item("example.weather", name: "Weather"),
     ])
     let preview = LayoutPreviewView(model: model)
+    let all = LayoutPreviewView(model: model, showAll: true)
+    #expect(preview.rows(in: .menuBar).map(\.id) == ["example.timer", "example.weather"])
+    #expect(all.rows(in: .menuBar).contains { $0.id == "com.apple.controlcenter" })
+    #expect(all.rows(in: .dropdown).contains { $0.id == "example.missing" })
+    let allRows = Placement.allCases.flatMap { all.rows(in: $0) }
+    #expect(allRows.count == model.layout.items.count)
+    #expect(Set(allRows.map(\.id)) == Set(model.layout.items.map(\.id)))
     // Ambiguous siblings have no persistent identity, so no lane lists them.
     #expect(preview.items(in: .menuBar).map(\.id) == [
       "example.timer", "com.apple.controlcenter", "example.weather",
@@ -185,8 +192,14 @@ struct LayoutPreviewTests {
 
     try snapshot(preview.frame(width: 650), to: output)
     let settingsOutput = URL(fileURLWithPath: output.deletingPathExtension().path + "-settings.png")
-    try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 590),
-      to: settingsOutput, checkScrolling: true, minimumScrollDistance: 100, expectedPreview: true)
+    try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 650),
+      to: settingsOutput, checkScrolling: true, expectedPreview: true)
+    let expanded = URL(fileURLWithPath: output.deletingPathExtension().path + "-settings-expanded.png")
+    try snapshot(SettingsView(model: model, detailsExpanded: true), size: NSSize(width: 760, height: 510),
+      to: expanded, checkScrolling: true, minimumScrollDistance: 100, expectedPreview: true)
+    let dark = URL(fileURLWithPath: output.deletingPathExtension().path + "-settings-dark.png")
+    try snapshot(SettingsView(model: model).preferredColorScheme(.dark), size: NSSize(width: 760, height: 650),
+      to: dark, checkScrolling: true, expectedPreview: true)
     for capacity in [1, 30] {
       model.layout.rowCapacity = capacity
       #expect(DropdownView.columnCount(rowCapacity: capacity, controlCount: 5, maximumWidth: 700)
@@ -194,8 +207,16 @@ struct LayoutPreviewTests {
       let edgeOutput = URL(fileURLWithPath:
         output.deletingPathExtension().path + "-settings-capacity-\(capacity).png")
       try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 590),
-        to: edgeOutput, checkScrolling: true, minimumScrollDistance: 100, expectedPreview: true)
+        to: edgeOutput, checkScrolling: true, expectedPreview: true)
     }
+    let names = ["Music", "Calendar", "A Long Application Name With Several Words", "Focus",
+      "Clock", "Sound", "Bluetooth", "Battery"]
+    let extra = names.enumerated().map { item("example.menu\($0.offset)", name: $0.element) }
+    model.items += IdentityAssessor().classify(extra)
+    model.layout.items += names.indices.map { SavedItem(id: "example.menu\($0)") }
+    let crowded = URL(fileURLWithPath: output.deletingPathExtension().path + "-settings-crowded.png")
+    try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 660),
+      to: crowded, checkScrolling: true, expectedPreview: true)
     model.screenRecordingGranted = true
     for (tab, name) in [(1, "permissions"), (2, "general")] {
       model.selectedTab = tab
@@ -211,6 +232,12 @@ struct LayoutPreviewTests {
       output.deletingPathExtension().path + "-settings-permissions-ungranted.png")
     try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 590),
       to: permissionsOutput, checkScrolling: true, expectedPreview: false)
+    model.selectedTab = 0
+    model.layout = SavedLayout()
+    model.items = []
+    let welcome = URL(fileURLWithPath: output.deletingPathExtension().path + "-welcome.png")
+    try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 510),
+      to: welcome, expectedPreview: false)
     model.selectedTab = 2
     let generalOutput = URL(fileURLWithPath:
       output.deletingPathExtension().path + "-settings-general-ungranted.png")
@@ -239,6 +266,9 @@ struct LayoutPreviewTests {
         "The interactive layout preview belongs only to the Layout tab.")
     }
     if checkScrolling {
+      if expectedPreview == true {
+        #expect(scrollViews(in: host).allSatisfy { !$0.hasHorizontalScroller })
+      }
       let scroll = try #require(scrollViews(in: host).max {
         $0.bounds.width < $1.bounds.width
       })

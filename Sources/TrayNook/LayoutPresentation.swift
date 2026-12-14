@@ -1,0 +1,110 @@
+import SwiftUI
+
+/// The launcher and Settings must always offer the same way out of concealment.
+enum VisibilityAction: Equatable {
+  case stop, show, keepVisible, resume
+
+  init?(busy: Bool, concealed: Bool, recovering: Bool, hasHiddenItems: Bool) {
+    if busy { self = .stop }
+    else if concealed { self = .show }
+    else if recovering { self = .keepVisible }
+    else if hasHiddenItems { self = .resume }
+    else { return nil }
+  }
+
+  var title: String {
+    switch self {
+    case .stop: L("Stop and Show All")
+    case .show: L("Show All Temporarily")
+    case .keepVisible: L("Keep All Visible")
+    case .resume: L("Resume Layout")
+    }
+  }
+}
+
+extension AppModel {
+  var visibilityAction: VisibilityAction? {
+    VisibilityAction(busy: busy, concealed: concealed, recovering: reapplyNotBefore != nil,
+      hasHiddenItems: layout.items.contains { $0.placement != .menuBar })
+  }
+
+  func performVisibilityAction(_ action: VisibilityAction) {
+    // A menu can stay open across an operation or a recovery. Never invert the requested action.
+    if action == .resume {
+      guard visibilityAction == .resume, canApplyLayout else { return }
+      toggleConcealment()
+    } else {
+      reveal()
+    }
+  }
+
+  func placementMismatch(_ item: SavedItem) -> Bool {
+    guard !busy, concealed, canEdit, let live = liveItem(item.id), isManageable(live),
+      let behind = observedBoundarySide(of: live) else { return false }
+    return behind != (item.placement != .menuBar)
+  }
+
+  var dropdownGuidance: String? {
+    if recoveryRequired { return L("Open Settings to recover your layout.") }
+    if !permissionGranted { return L("Allow Accessibility in Settings to use your dropdown.") }
+    guard dropdownItems.isEmpty else { return nil }
+    if !scanComplete { return L("Checking menu-bar items…") }
+    if !layout.items.contains(where: { $0.placement == .dropdown }) {
+      return L("Add icons to Dropdown in Layout.")
+    }
+    return L("No dropdown apps are available. Select “Show all items” in Layout.")
+  }
+}
+
+struct PreviewMove: Equatable {
+  let destination: Placement
+  var before: String?
+
+  /// Vertical arrows follow list order. Horizontal arrows change the destination.
+  static func step(_ direction: MoveCommandDirection, id: String, from source: Placement,
+    order: [String], rightToLeft: Bool) -> Self? {
+    guard let index = order.firstIndex(of: id),
+      let row = Placement.allCases.firstIndex(of: source) else { return nil }
+    switch direction {
+    case .left, .right:
+      let next = row + ((direction == .left) != rightToLeft ? -1 : 1)
+      guard Placement.allCases.indices.contains(next) else { return nil }
+      return Self(destination: Placement.allCases[next])
+    case .up, .down:
+      let earlier = direction == .up
+      guard order.indices.contains(index + (earlier ? -1 : 1)) else { return nil }
+      let anchor = earlier ? index - 1 : index + 2
+      return Self(destination: source, before: order.indices.contains(anchor) ? order[anchor] : nil)
+    @unknown default:
+      return nil
+    }
+  }
+}
+
+/// macOS gives several independent icons the same owner name (Control Center).
+/// Keep the full owner and live description in the tooltip and VoiceOver label.
+enum PreviewLabel {
+  static func title(for key: String, name: String) -> String {
+    systemItem(for: key)?.title ?? name
+  }
+
+  static func systemItem(for key: String) -> (title: String, symbol: String)? {
+    guard key.hasPrefix("com.apple.") else { return nil }
+    switch key.split(whereSeparator: { $0 == "." || $0 == "#" }).last {
+    case "KerberosMenuExtra": return (L("Kerberos"), "key")
+    case "TextInputMenuAgent": return (L("Input Menu"), "keyboard")
+    case "now-playing": return (L("Now Playing"), "play.circle")
+    case "sound": return (L("Sound"), "speaker.wave.2")
+    case "bluetooth": return (L("Bluetooth"), "dot.radiowaves.left.and.right")
+    case "battery": return (L("Battery"), "battery.75percent")
+    case "wifi": return (L("Wi-Fi"), "wifi")
+    case "controlcenter": return (L("Control Center"), "switch.2")
+    case "clock": return (L("Clock"), "clock")
+    case "audiovideo": return (L("Audio & Video"), "video")
+    case "focusmodes": return (L("Focus"), "moon")
+    case "screenmirroring": return (L("Screen Mirroring"), "display")
+    case "display": return (L("Display"), "display")
+    default: return nil
+    }
+  }
+}
