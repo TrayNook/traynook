@@ -17,6 +17,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     case inputNotIdle, inputInterrupted, placementInterrupted, inventoryUnavailable, responseTimedOut
     case permissionDenied, identityChanged, scanIncomplete, budgetExceeded, displayUnavailable, unknown
     case controlPlacementRefused, unsafeConcealment, unsafeControlGeometry, sourceWindowUnavailable
+    case returnPositionUnverified
     case userReveal, environmentChange, geometryUnavailable, identityReview, operationFailure
   }
   enum InventoryFailure: String, Codable, Sendable {

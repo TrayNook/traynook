@@ -1405,7 +1405,11 @@ final class NativeMenuBarController: NSObject {
             boundary: isConcealed ? currentBoundary : nil, originalGap: originalGap,
             afterDestination: returningAfterNeighbor)
         }
-        if try !restored() {
+        try await Self.verifySelectedReturn(restored: {
+          stage = .operationState
+          try self.checkOperation(token)
+          return try restored()
+        }, move: {
           try await Self.moveSelectedReturn(from: environment, waitForIdle: {
             stage = .operationState
             try await self.waitForIdleInput(token: token)
@@ -1431,18 +1435,10 @@ final class NativeMenuBarController: NSObject {
               fallback: returningAfterNeighbor ? boundary ?? anchor : anchor,
               token: token, rightEdgeInHiddenSection: returningAfterNeighbor ? pending.alternateReturn?.hidden : nil)
           })
-          let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-          while ContinuousClock.now < deadline {
-            stage = .operationState
-            try checkOperation(token)
-            if try restored() { break }
-            stage = .operationState
-            try await pause(0.02, token: token)
-          }
-        }
-        guard try restored() else {
-          throw MenuBarFailure(L("The item could not return to its original position. Try restoring it again; other hidden items remain hidden."))
-        }
+        }, pause: {
+          stage = .operationState
+          try await self.pause(0.02, token: token)
+        })
         pendingActivation = nil
         outcome = .completed; reason = nil
         return
@@ -1460,6 +1456,28 @@ final class NativeMenuBarController: NSObject {
           nativeLog.notice("selected return inventory refused: \(stage.rawValue, privacy: .public)")
         }
         throw error
+      }
+    }
+  }
+
+  static func verifySelectedReturn(restored: () throws -> Bool, move: () async throws -> Void,
+    pause: () async throws -> Void, now: () -> ContinuousClock.Instant = { .now }) async throws {
+    var matched = try restored()
+    if !matched { try await move() }
+    // Both reads must agree. A transient match can disappear on confirmation
+    // while the row is settling. Only poll the position again, never replay the move.
+    let deadline = now().advanced(by: .milliseconds(500))
+    while true {
+      if try restored() {
+        if matched { return }
+        matched = true
+      } else {
+        matched = false
+        guard now() < deadline else {
+          throw MenuBarFailure(L("The item could not return to its original position. Try restoring it again; other hidden items remain hidden."),
+            reason: .returnPositionUnverified)
+        }
+        try await pause()
       }
     }
   }

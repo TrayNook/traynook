@@ -97,6 +97,75 @@ struct HandoffRecoveryTests {
     #expect(delays == 0)
   }
 
+  @Test("An unstable return slot can settle within the original deadline without a second move")
+  func returnPositionSettles() async throws {
+    let neighbor = ItemFrame(x: -700, y: 0, width: 30, height: 24)
+    let boundary = ItemFrame(x: -660, y: 0, width: 1700, height: 24)
+    var positions = [1200.0, -730, -740, -730, -730]
+    var moves = 0
+    var elapsed = Duration.zero
+    let start = ContinuousClock.now
+    try await NativeMenuBarController.verifySelectedReturn(restored: {
+      let x = try #require(positions.first)
+      positions.removeFirst()
+      return NativeMenuBarController.restorationVerified(
+        source: ItemFrame(x: x, y: 0, width: 30, height: 24),
+        destination: neighbor, boundary: boundary, originalGap: 0)
+    }, move: { moves += 1 }, pause: {
+      elapsed += .milliseconds(20)
+    }, now: { start.advanced(by: elapsed) })
+    #expect(positions.isEmpty)
+    #expect(moves == 1)
+    #expect(elapsed == .milliseconds(20))
+  }
+
+  @Test("A persistent mismatch stops at the deadline and cannot replay a move automatically")
+  func returnPositionTimeout() async {
+    var moves = 0
+    var elapsed = Duration.zero
+    let start = ContinuousClock.now
+    do {
+      try await NativeMenuBarController.verifySelectedReturn(restored: { false },
+        move: { moves += 1 }, pause: { elapsed += .milliseconds(20) },
+        now: { start.advanced(by: elapsed) })
+      Issue.record("Accepted an unverified return")
+    } catch {
+      #expect(!NativeMenuBarController.shouldRetrySelectedReturn(after: error))
+      #expect(NativeMenuBarController.diagnosticReason(error) == .returnPositionUnverified)
+    }
+    #expect(elapsed == .milliseconds(500))
+    #expect(moves == 1)
+  }
+
+  @Test("An initially matching slot that shifts is rechecked without moving the item")
+  func returnPositionAlreadyMatched() async throws {
+    var reads = 0
+    var waits = 0
+    try await NativeMenuBarController.verifySelectedReturn(restored: {
+      reads += 1
+      return reads != 2
+    }, move: { Issue.record("Moved an already returned item") }, pause: { waits += 1 })
+    #expect(reads == 4)
+    #expect(waits == 1)
+  }
+
+  @Test("A lost binding or cancellation stops return verification immediately")
+  func returnPositionInvalidated() async {
+    var reads = 0
+    await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try await NativeMenuBarController.verifySelectedReturn(restored: {
+        reads += 1
+        if reads == 3 { throw NativeMenuActionError.inventoryUnavailable }
+        return reads == 2
+      }, move: {}, pause: { Issue.record("Waited after losing the binding") })
+    }
+    #expect(reads == 3)
+    await #expect(throws: CancellationError.self) {
+      try await NativeMenuBarController.verifySelectedReturn(restored: { false },
+        move: {}, pause: { throw CancellationError() })
+    }
+  }
+
   @Test("A promoted source returns after proven pre-delivery failure without replaying activation",
     arguments: [NativeMenuActionError.inputNotIdle, .inventoryUnavailable])
   func undeliveredActivationReturns(_ failure: NativeMenuActionError) async throws {
