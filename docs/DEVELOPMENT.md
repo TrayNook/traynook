@@ -140,6 +140,14 @@ whether it lasted. Older records can omit these fields. To exercise the
 reveal and history readback with TrayNook quit, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.
 
+For a saved-layout deferral with `compactControlGeometry` and
+`launcher.homeOffscreen`, `controlGeometryRefusal.launcherVisibleWithoutSeparator`
+is the earlier observation with the separator hidden, before any launcher
+reset. A missing value means there was no verified observation or the
+record predates build 77. A change between observations cannot establish
+why macOS hid the launcher. Only a single matching launcher window owned
+by TrayNook can confirm clipping for the out-of-range slot repair.
+
 An incomplete Accessibility inventory can still support saved-layout recovery.
 For a `scanIncomplete` sample, `protectedTimeouts: true` means every failing
 owner timed out and had one visible, uniquely bound, protected status window.
@@ -173,6 +181,15 @@ next relay poll, and leaves a newer user position alone. Run
 `Scripts/test.sh --filter TargetedMenuBarEventRelayTests` to replay the timing
 with simulated pointer positions. The native cancellation check above covers
 real event delivery with a disposable source.
+
+The return position needs two consecutive matches. If confirmation
+disagrees, TrayNook checks again within the 500 ms wait without issuing
+another move. A persistent mismatch records `returnPositionUnverified`
+at `selectedReturnRefusal: returnPosition`. Older records can say
+`unknown` at that stage. Group attempts by the selected return's
+`operationID` and check for a later completion. A parent activation
+can report the same failure under its own ID. Replay the checks with
+`Scripts/test.sh --filter 'HandoffRecoveryTests|NativeGeometryTests|DiagnosticHistoryTests'`.
 
 The default history expires entries after seven days. The 1 MiB cap can evict
 older entries sooner. Writes run on a serial utility queue, and the file is
