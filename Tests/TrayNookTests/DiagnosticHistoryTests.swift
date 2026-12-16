@@ -224,9 +224,16 @@ struct DiagnosticHistoryTests {
     let geometry = DiagnosticHistory.ControlGeometryRefusal(check: .mirrorUnavailable, control: .separator)
     history.record(.layout, outcome: .deferred, reason: .inventoryUnavailable, operation: .savedLayout,
       savedLayoutRefusal: .compactControlGeometry, controlGeometryRefusal: geometry)
+    for visible: Bool? in [nil, false, true] {
+      var launcher = DiagnosticHistory.ControlGeometryRefusal(check: .homeOffscreen, control: .launcher)
+      launcher.launcherVisibleWithoutSeparator = visible
+      history.record(.layout, outcome: .deferred, reason: .inventoryUnavailable, operation: .savedLayout,
+        savedLayoutRefusal: .compactControlGeometry, controlGeometryRefusal: launcher)
+    }
     _ = try await history.read()
     let records = try await DiagnosticHistory(url: url, now: { now }).read()
-    #expect(records.map(\.controlGeometryRefusal) == [nil, geometry])
+    #expect(records.prefix(2).map(\.controlGeometryRefusal) == [nil, geometry])
+    #expect(records.suffix(3).map(\.controlGeometryRefusal?.launcherVisibleWithoutSeparator) == [nil, false, true])
 
     let data = try Data(contentsOf: url)
     #expect(data.starts(with: original))

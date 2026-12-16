@@ -68,6 +68,7 @@ final class DiagnosticHistory: @unchecked Sendable {
 
     let check: Check
     let control: Control?
+    var launcherVisibleWithoutSeparator: Bool?
 
     init(check: Check, control: Control? = nil) {
       self.check = check

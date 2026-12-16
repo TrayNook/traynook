@@ -450,6 +450,13 @@ final class NativeMenuBarController: NSObject {
     return position + max(24, shortfall + 8)
   }
 
+  static func launcherVisibility(id: UInt32, ownPID: Int32, metadata: [WindowMetadata]) -> Bool? {
+    guard metadata.count == 1, let window = metadata.first, window.id == id, window.pid == ownPID else {
+      return nil
+    }
+    return window.isVisible
+  }
+
   static func shouldResetLauncher(isVisible: Bool?, savedPosition: Double?, displayWidths: [CGFloat]) -> Bool {
     guard isVisible == false, let savedPosition, savedPosition.isFinite,
       let widestDisplay = displayWidths.filter({ $0.isFinite && $0 > 0 }).max() else { return false }
@@ -503,12 +510,16 @@ final class NativeMenuBarController: NSObject {
     var didReveal = false
     var refusal = DiagnosticHistory.SavedLayoutRefusal.controlPlacement
     var compactRefusal: GeometryRefusal?
+    var launcherVisibleWithoutSeparator: Bool?
     defer { isBusy = false }
     try await boundaryPosition.prepare(cleanup: { error in
       if (token == generation || !isConcealed),
         didReveal || !isConcealed || (error as? NativeMenuActionError) != .inputNotIdle { reveal() }
       if (error as? NativeMenuActionError) == .inventoryUnavailable {
-        let geometry = refusal == .compactControlGeometry ? compactRefusal : nil
+        var geometry = refusal == .compactControlGeometry ? compactRefusal : nil
+        if geometry?.check == .homeOffscreen, geometry?.control == .launcher {
+          geometry?.launcherVisibleWithoutSeparator = launcherVisibleWithoutSeparator
+        }
         var detail = refusal.rawValue
         if let geometry {
           detail += " \(geometry.control?.rawValue ?? "display").\(geometry.check.rawValue)"
@@ -567,9 +578,12 @@ final class NativeMenuBarController: NSObject {
         let launcherName = "TrayNookLauncher"
         let launcherPosition = (UserDefaults.standard.object(forKey: Self.preferredPositionKey(launcherName)) as? NSNumber)?
           .doubleValue
-        if let window = launcher.button?.window, let id = UInt32(exactly: window.windowNumber),
-          Self.shouldResetLauncher(isVisible: WindowMetadata.read(ids: [id]).first?.isVisible,
-            savedPosition: launcherPosition, displayWidths: NSScreen.screens.map(\.frame.width)) {
+        if let window = launcher.button?.window, let id = UInt32(exactly: window.windowNumber) {
+          launcherVisibleWithoutSeparator = Self.launcherVisibility(id: id,
+            ownPID: ProcessInfo.processInfo.processIdentifier, metadata: WindowMetadata.read(ids: [id]))
+        }
+        if Self.shouldResetLauncher(isVisible: launcherVisibleWithoutSeparator,
+          savedPosition: launcherPosition, displayWidths: NSScreen.screens.map(\.frame.width)) {
           try requireIdleInput(checkingKeys: false)
           nativeLog.notice("prepareLayout resetting an out-of-range launcher position")
           Self.restorePosition(of: launcher, name: launcherName, fallback: 0, force: true)

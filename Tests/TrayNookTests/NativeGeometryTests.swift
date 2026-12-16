@@ -39,6 +39,26 @@ struct NativeGeometryTests {
       savedPosition: 527, displayWidths: []))
   }
 
+  @Test("Only a unique TrayNook window can authorize a launcher reset")
+  func launcherResetRequiresExactWindow() {
+    let frame = CGRect(x: 1320, y: 0, width: 38, height: 37)
+    let clipped = WindowMetadata(id: 10, pid: 100, frame: frame, isVisible: false)
+    let visible = WindowMetadata(id: 10, pid: 100, frame: frame, isVisible: true)
+    let foreign = WindowMetadata(id: 10, pid: 200, frame: frame, isVisible: false)
+    let other = WindowMetadata(id: 11, pid: 100, frame: frame, isVisible: false)
+    func visibility(_ windows: [WindowMetadata]) -> Bool? {
+      NativeMenuBarController.launcherVisibility(id: 10, ownPID: 100, metadata: windows)
+    }
+    for windows in [[], [foreign], [other], [clipped, visible], [clipped, foreign]] {
+      let observed = visibility(windows)
+      #expect(observed == nil)
+      #expect(!NativeMenuBarController.shouldResetLauncher(isVisible: observed,
+        savedPosition: 6000, displayWidths: [1728]))
+    }
+    #expect(visibility([clipped]) == false)
+    #expect(visibility([visible]) == true)
+  }
+
   @Test("Automatic recovery can rescue a launcher with an out-of-range slot and confirmed clipping")
   func separatorRecoveryRescuesUnusableLauncher() {
     for visibility: Bool? in [nil, true] {
