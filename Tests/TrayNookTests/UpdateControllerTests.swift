@@ -69,22 +69,25 @@ struct UpdateControllerTests {
     #expect(installations == 0)
     let staged = try #require(controller.downloadedArchive)
     let restored = fixture.controller()
+    await restored.waitForRestoration()
     #expect(restored.release == release)
     #expect(restored.downloadedArchive == staged)
     restored.installRelease = { actualRelease, archive in
       #expect(actualRelease == release)
-      #expect(archive == staged)
+      #expect(archive == fixture.payload)
       installations += 1
     }
     #expect(installations == 0)
     restored.install()
+    #expect(await waitUntil { !restored.isVerifying })
     #expect(installations == 1)
 
     try Data(repeating: 0, count: fixture.payload.count).write(to: staged)
     restored.install()
+    #expect(await waitUntil { !restored.isVerifying })
     #expect(installations == 1)
     #expect(restored.downloadedArchive == nil)
-    #expect(fixture.controller().downloadedArchive == nil)
+    #expect(await fixture.restoredArchive() == nil)
   }
 
   @Test("Failed signature verification preserves the previous verified staged archive")
@@ -117,6 +120,7 @@ struct UpdateControllerTests {
     try Data(repeating: 0, count: fixture.payload.count).write(to: staged)
     controller.installRelease = { _, _ in Issue.record("An invalid archive cannot reach the installer") }
     controller.install()
+    #expect(await waitUntil { !controller.isVerifying })
     #expect(controller.downloadedArchive == nil)
 
     await UpdateNetwork.shared.reset(feed: fixture.feed(release))
@@ -142,7 +146,7 @@ struct UpdateControllerTests {
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
     #expect(controller.downloadedArchive == first)
-    #expect(fixture.controller().downloadedArchive == first)
+    #expect(await fixture.restoredArchive() == first)
   }
 
   @Test("Launching an installed or newer build removes its obsolete cached update", arguments: ["2", "3"])
@@ -157,6 +161,7 @@ struct UpdateControllerTests {
     try fixture.payload.write(to: unrelated)
 
     let relaunched = fixture.controller(currentVersion: "1.1.0", currentBuild: currentBuild)
+    await relaunched.waitForRestoration()
     #expect(relaunched.release == nil)
     #expect(relaunched.downloadedArchive == nil)
     #expect(!FileManager.default.fileExists(atPath: staged.path))
@@ -174,10 +179,10 @@ struct UpdateControllerTests {
     let staged = try #require(controller.downloadedArchive)
     let metadata = staged.deletingLastPathComponent().appendingPathComponent("release.json")
 
-    #expect(fixture.controller(systemVersion: "13.0").downloadedArchive == nil)
+    #expect(await fixture.restoredArchive(systemVersion: "13.0") == nil)
     #expect(FileManager.default.fileExists(atPath: staged.path))
     #expect(FileManager.default.fileExists(atPath: metadata.path))
-    #expect(fixture.controller(systemVersion: "14.0").downloadedArchive == staged)
+    #expect(await fixture.restoredArchive(systemVersion: "14.0") == staged)
   }
 
   @Test("Disabled automatic checks and smoke launches make no request; manual checks remain explicit")
@@ -213,6 +218,50 @@ struct UpdateControllerTests {
     development.stop()
   }
 
+  @Test("A successful current feed clears a stale offer and only a matching feed revives the cache",
+    arguments: [false, true])
+  func currentFeedClearsOffer(staged: Bool) async throws {
+    let fixture = try UpdateFixture()
+    defer { fixture.clean() }
+    let controller = fixture.controller()
+    defer { controller.stop() }
+    let available = try fixture.release()
+    let current = try fixture.release(version: "1.0.0", build: "1")
+    await UpdateNetwork.shared.reset(feed: fixture.feed(available))
+    controller.checkNow()
+    #expect(await waitUntil { controller.release == available && !controller.isChecking })
+    if staged { try await controller.stageArchive(at: fixture.archive, release: available) }
+    let previous = controller.downloadedArchive
+    await UpdateNetwork.shared.reset(feed: Data("invalid".utf8))
+    controller.checkNow()
+    #expect(await waitUntil { controller.message == "The update feed could not be read safely." })
+    #expect(controller.release == available)
+    await UpdateNetwork.shared.reset(feed: fixture.feed(current))
+    controller.checkNow()
+    #expect(await waitUntil { controller.message == "TrayNook is up to date." })
+    #expect(controller.release == nil && controller.downloadedArchive == nil)
+    #expect(await UpdateNetwork.shared.requestCount == 1)
+    await UpdateNetwork.shared.reset(feed: fixture.feed(available))
+    controller.checkNow()
+    #expect(await waitUntil { controller.release == available && !controller.isChecking })
+    #expect(controller.downloadedArchive == previous)
+  }
+
+  @Test("Stopping cancels explicit install verification before handoff")
+  func cancelledInstall() async throws {
+    let fixture = try UpdateFixture()
+    defer { fixture.clean() }
+    let controller = fixture.controller()
+    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
+    controller.installRelease = { _, _ in Issue.record("Cancelled installation reached Sparkle") }
+    controller.install()
+    #expect(controller.isVerifying)
+    controller.stop()
+    #expect(await waitUntil { !controller.isVerifying })
+    #expect(controller.message == nil)
+    #expect(controller.downloadedArchive != nil)
+  }
+
   @Test("An enabled automatic download verifies and stages without invoking the installer")
   func automaticDownload() async throws {
     let fixture = try UpdateFixture()
@@ -230,7 +279,7 @@ struct UpdateControllerTests {
     #expect(installations == 0)
     controller.stop()
     #expect(installations == 0)
-    #expect(fixture.controller().downloadedArchive != nil)
+    #expect(await fixture.restoredArchive() != nil)
   }
 
   @Test("Automatic download persists separately and disabling it retains the staged archive")
@@ -246,7 +295,7 @@ struct UpdateControllerTests {
     let staged = controller.downloadedArchive
     controller.automaticallyDownload = false
     #expect(controller.downloadedArchive == staged)
-    #expect(fixture.controller().downloadedArchive == staged)
+    #expect(await fixture.restoredArchive() == staged)
   }
 
   private func waitUntil(_ condition: () -> Bool) async -> Bool {
@@ -293,6 +342,12 @@ private final class UpdateFixture {
       currentVersion: currentVersion, currentBuild: currentBuild, systemVersion: systemVersion, isProduction: isProduction,
       automaticChecksAllowed: automaticChecksAllowed, cacheDirectory: root.appendingPathComponent("cache"),
       defaults: defaults, session: URLSession(configuration: configuration))
+  }
+
+  func restoredArchive(systemVersion: String = "13.0") async -> URL? {
+    let restored = controller(systemVersion: systemVersion)
+    await restored.waitForRestoration()
+    return restored.downloadedArchive
   }
 
   func feed(_ release: UpdateRelease) -> Data {

@@ -31,7 +31,7 @@ struct UpdateInstallerTests {
     let bytes = Data((0..<200_000).map { UInt8($0 % 251) })
     try bytes.write(to: archive)
     let release = fixtureRelease(size: bytes.count)
-    let server = try CachedUpdateServer(release: release, archive: archive)
+    let server = try CachedUpdateServer(release: release, archive: release.archiveData(at: archive))
     defer { server.stop() }
     #expect(server.feedURL == nil)
     try await server.start()
@@ -66,13 +66,13 @@ struct UpdateInstallerTests {
     defer { try? files.removeItem(at: directory) }
     let archive = directory.appendingPathComponent("fixture.zip")
     let release = fixtureRelease(size: 10)
-    #expect(throws: (any Error).self) { try CachedUpdateServer(release: release, archive: archive) }
+    #expect(throws: (any Error).self) { try CachedUpdateServer(release: release, archive: release.archiveData(at: archive)) }
     try Data([1]).write(to: archive)
-    #expect(throws: (any Error).self) { try CachedUpdateServer(release: release, archive: archive) }
+    #expect(throws: (any Error).self) { try CachedUpdateServer(release: release, archive: release.archiveData(at: archive)) }
     try Data(repeating: 1, count: 10).write(to: archive)
     let link = directory.appendingPathComponent("link.zip")
     try files.createSymbolicLink(at: link, withDestinationURL: archive)
-    #expect(throws: (any Error).self) { try CachedUpdateServer(release: release, archive: link) }
+    #expect(throws: (any Error).self) { try CachedUpdateServer(release: release, archive: release.archiveData(at: link)) }
   }
 
   @Test("A resumed update must match the exact release approved in this session")

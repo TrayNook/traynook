@@ -26,6 +26,17 @@ struct UpdateRelease: Codable, Equatable, Sendable {
     else { throw UpdateError.invalidRelease }
   }
 
+  func archiveData(at url: URL, mapped: Bool = false) throws -> Data {
+    try validate()
+    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == size else {
+      throw UpdateError.invalidArchive
+    }
+    let bytes = try Data(contentsOf: url, options: mapped ? .mappedIfSafe : [])
+    guard bytes.count == size else { throw UpdateError.invalidArchive }
+    return bytes
+  }
+
   func isNewer(thanVersion currentVersion: String, build currentBuild: String) -> Bool {
     guard let candidate = Self.versionParts(version, count: 3),
       let current = Self.versionParts(currentVersion, count: 3),
@@ -97,7 +108,8 @@ final class UpdateController: ObservableObject {
   @Published private(set) var progress = 0.0
   @Published private(set) var message: String?
 
-  var installRelease: ((UpdateRelease, URL) -> Void)?
+  @Published private(set) var isVerifying = false
+  var installRelease: ((UpdateRelease, Data) -> Void)?
   var isAvailable: Bool { isProduction && publicKey != nil }
 
   private let publicKey: Curve25519.Signing.PublicKey?
@@ -112,6 +124,8 @@ final class UpdateController: ObservableObject {
   private var started = false
   private var scheduledChecks: Task<Void, Never>?
   private var manualCheck: Task<Void, Never>?
+  private var restoreTask: Task<Void, Never>?
+  private var installTask: Task<Void, Never>?
   private var downloadTask: Task<Void, Never>?
   private var stagedArchive: URL?
 
@@ -138,7 +152,16 @@ final class UpdateController: ObservableObject {
     self.session = session
     checkAutomatically = defaults.object(forKey: "updates.checkAutomatically") as? Bool ?? true
     automaticallyDownload = defaults.object(forKey: "updates.automaticallyDownload") as? Bool ?? false
-    restoreArchive()
+    if isAvailable {
+      restoreTask = Task { [weak self] in
+        guard let self, !Task.isCancelled, let (release, archive) = await self.restoreArchive(),
+          !Task.isCancelled else { return }
+        self.stagedArchive = archive
+        self.stagedRelease = release
+        self.release = release
+        if !self.isChecking { self.message = "Update downloaded. Ready to install." }
+      }
+    }
   }
 
   func start() {
@@ -153,30 +176,54 @@ final class UpdateController: ObservableObject {
     scheduledChecks = nil
     manualCheck?.cancel()
     downloadTask?.cancel()
+    restoreTask?.cancel()
+    installTask?.cancel()
+  }
+
+  func waitForRestoration() async {
+    await restoreTask?.value
+    restoreTask = nil
   }
 
   func checkNow() {
+    guard !isChecking, !isVerifying, !isDownloading else { return }
     guard isAvailable else {
       message = "Updates are available in a production build with an update key."
       return
     }
+    manualCheck?.cancel()
     manualCheck = Task { [weak self] in await self?.check(automatic: false) }
   }
 
   func download() {
-    guard isAvailable, let release, !isDownloading else { return }
+    guard isAvailable, let release, !isDownloading, !isChecking, !isVerifying else { return }
+    downloadTask?.cancel()
     downloadTask = Task { [weak self] in await self?.download(release) }
   }
 
   func install() {
-    guard isAvailable, let release, let downloadedArchive, let installRelease else { return }
-    do {
-      try verifyArchive(at: downloadedArchive, release: release)
-      installRelease(release, downloadedArchive)
-    } catch {
-      // Retain the path for cleanup, but a later feed check cannot re-approve these bytes.
-      stagedRelease = nil
-      message = error.localizedDescription
+    guard isAvailable, !isChecking, !isDownloading, !isVerifying,
+      let release, let archive = downloadedArchive, installRelease != nil else { return }
+    isVerifying = true
+    message = "Verifying update…"
+    installTask = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        self.isVerifying = false
+        if Task.isCancelled && self.message == "Verifying update…" { self.message = nil }
+      }
+      do {
+        let bytes = try await self.verifyArchive(at: archive, release: release, forInstallation: true)
+        try Task.checkCancellation()
+        guard self.release == release, self.downloadedArchive == archive else { return }
+        // Pass the exact bytes that were verified, without reopening the file on the UI thread.
+        self.message = nil
+        self.installRelease?(release, bytes)
+      } catch {
+        guard !Task.isCancelled, self.release == release, self.downloadedArchive == archive else { return }
+        self.stagedRelease = nil
+        self.message = error.localizedDescription
+      }
     }
   }
 
@@ -194,17 +241,21 @@ final class UpdateController: ObservableObject {
   }
 
   private func check(automatic: Bool) async {
-    guard isAvailable, !isChecking, !isDownloading,
+    guard isAvailable, !isChecking, !isDownloading, !isVerifying,
       !automatic || (checkAutomatically && automaticChecksAllowed), !Task.isCancelled else { return }
     isChecking = true
     message = "Checking for updates…"
     defer { isChecking = false }
     do {
+      await waitForRestoration()
+      try Task.checkCancellation()
       let releases = try await Self.fetchFeed(using: session)
       try Task.checkCancellation()
       let found = releases.filter { $0.isNewer(thanVersion: currentVersion, build: currentBuild, systemVersion: systemVersion) }
         .max { UInt64($0.build)! < UInt64($1.build)! }
       guard let found else {
+        // A successful feed is authoritative. A matching future feed can reuse the verified cache.
+        release = nil
         message = "TrayNook is up to date."
         return
       }
@@ -238,7 +289,7 @@ final class UpdateController: ObservableObject {
   }
 
   private func download(_ release: UpdateRelease) async {
-    guard !isDownloading, !Task.isCancelled else { return }
+    guard !isDownloading, !isVerifying, self.release == release, !Task.isCancelled else { return }
     isDownloading = true
     progress = 0
     message = "Downloading update…"
@@ -271,6 +322,7 @@ final class UpdateController: ObservableObject {
 
   // Publish only after both copies pass verification and the metadata commit succeeds.
   func stageArchive(at source: URL, release: UpdateRelease) async throws {
+    await waitForRestoration()
     let target = try await verifiedCopy(of: source, release: release)
     do {
       try Task.checkCancellation()
@@ -290,7 +342,7 @@ final class UpdateController: ObservableObject {
   /// Copying and checking signatures can touch hundreds of MiB. Only the caller publishes the result.
   nonisolated private func verifiedCopy(of source: URL, release: UpdateRelease) async throws -> URL {
     try Task.checkCancellation()
-    try verifyArchive(at: source, release: release)
+    try await verifyArchive(at: source, release: release)
     try Task.checkCancellation()
     let files = FileManager.default
     try files.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
@@ -298,7 +350,7 @@ final class UpdateController: ObservableObject {
     do {
       try files.copyItem(at: source, to: target)
       try Task.checkCancellation()
-      try verifyArchive(at: target, release: release)
+      try await verifyArchive(at: target, release: release)
       return target
     } catch {
       try? files.removeItem(at: target)
@@ -306,15 +358,15 @@ final class UpdateController: ObservableObject {
     }
   }
 
-  private var metadataURL: URL { cacheDirectory.appendingPathComponent("release.json") }
+  nonisolated private var metadataURL: URL { cacheDirectory.appendingPathComponent("release.json") }
 
   private struct CachedUpdate: Codable {
     let release: UpdateRelease
     let archiveName: String
   }
 
-  private func restoreArchive() {
-    guard isAvailable,
+  nonisolated private func restoreArchive() async -> (UpdateRelease, URL)? {
+    guard !Task.isCancelled,
       let size = try? metadataURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
       size <= Self.maximumFeedSize,
       let data = try? Data(contentsOf: metadataURL), data.count <= Self.maximumFeedSize,
@@ -322,37 +374,34 @@ final class UpdateController: ObservableObject {
       cached.archiveName == (cached.archiveName as NSString).lastPathComponent,
       cached.archiveName.hasPrefix("TrayNook-"), cached.archiveName.hasSuffix(".zip"),
       (try? cached.release.validate()) != nil
-    else { return }
+    else { return nil }
     let archive = cacheDirectory.appendingPathComponent(cached.archiveName)
     if !cached.release.isNewer(thanVersion: currentVersion, build: currentBuild) {
       removeCachedArchive(archive)
       try? FileManager.default.removeItem(at: metadataURL)
-      return
+      return nil
     }
     guard cached.release.isNewer(thanVersion: currentVersion, build: currentBuild, systemVersion: systemVersion),
-      (try? verifyArchive(at: archive, release: cached.release)) != nil else { return }
-    stagedArchive = archive
-    stagedRelease = cached.release
-    release = cached.release
-    message = "Update downloaded. Ready to install."
+      (try? await verifyArchive(at: archive, release: cached.release)) != nil else { return nil }
+    return (cached.release, archive)
   }
 
-  private func removeCachedArchive(_ archive: URL) {
+  nonisolated private func removeCachedArchive(_ archive: URL) {
     guard archive.deletingLastPathComponent().standardizedFileURL == cacheDirectory.standardizedFileURL,
       archive.lastPathComponent.hasPrefix("TrayNook-"), archive.pathExtension == "zip" else { return }
     try? FileManager.default.removeItem(at: archive)
   }
 
-  nonisolated private func verifyArchive(at archive: URL, release: UpdateRelease) throws {
-    try release.validate()
+  @discardableResult
+  nonisolated private func verifyArchive(at archive: URL, release: UpdateRelease,
+    forInstallation: Bool = false) async throws -> Data {
+    try Task.checkCancellation()
     guard let publicKey else { throw UpdateError.invalidSignature }
-    let values = try archive.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-    guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == release.size else {
-      throw UpdateError.invalidArchive
-    }
-    let data = try Data(contentsOf: archive, options: .mappedIfSafe)
-    guard data.count == release.size, let signature = Data(base64Encoded: release.signature),
+    let data = try release.archiveData(at: archive, mapped: !forInstallation)
+    try Task.checkCancellation()
+    guard let signature = Data(base64Encoded: release.signature),
       publicKey.isValidSignature(signature, for: data) else { throw UpdateError.invalidSignature }
+    return data
   }
 
   nonisolated static func parseFeed(_ data: Data) throws -> [UpdateRelease] {

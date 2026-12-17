@@ -17,9 +17,9 @@ struct UpdateSettingsView: View {
         if updates.isAvailable {
           HStack {
             Button(L("Check Now")) { updates.checkNow() }
-              .disabled(updates.isChecking || updates.isDownloading)
-            if updates.isChecking && !updates.isDownloading {
-              ProgressView().controlSize(.small).accessibilityLabel(L("Checking for updates…"))
+              .disabled(updates.isChecking || updates.isDownloading || updates.isVerifying)
+            if (updates.isChecking || updates.isVerifying) && !updates.isDownloading {
+              ProgressView().controlSize(.small).accessibilityLabel(updates.isVerifying ? L("Verifying update…") : L("Checking for updates…"))
             }
             Spacer()
             if let release = updates.release {
@@ -27,10 +27,10 @@ struct UpdateSettingsView: View {
                 .font(.callout).foregroundStyle(.secondary)
               if updates.downloadedArchive != nil {
                 Button(L("Install & Relaunch")) { updates.install() }
-                  .disabled(updates.isChecking || updates.isDownloading)
+                  .disabled(updates.isChecking || updates.isDownloading || updates.isVerifying)
               } else {
                 Button(L("Download Update")) { updates.download() }
-                  .disabled(updates.isChecking || updates.isDownloading)
+                  .disabled(updates.isChecking || updates.isDownloading || updates.isVerifying)
               }
             }
           }

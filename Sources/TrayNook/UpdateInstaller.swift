@@ -10,7 +10,7 @@ final class UpdateInstaller: NSObject, SPUUpdaterDelegate {
   private var preparing = false
 
   // Sparkle is created only after approval: starting its automatic download can install on quit.
-  func install(_ release: UpdateRelease, archive: URL) async throws {
+  func install(_ release: UpdateRelease, archive: Data) async throws {
     guard !preparing, server == nil else { return }
     preparing = true
     defer { preparing = false }
@@ -88,14 +88,11 @@ final class CachedUpdateServer {
   private var ready: CheckedContinuation<Void, Error>?
   private(set) var feedURL: URL?
 
-  init(release: UpdateRelease, archive: URL) throws {
+  init(release: UpdateRelease, archive: Data) throws {
     try release.validate()
-    let values = try archive.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-    guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == release.size else {
-      throw URLError(.fileDoesNotExist)
-    }
+    guard archive.count == release.size else { throw URLError(.cannotDecodeRawData) }
     self.release = release
-    self.archive = try Data(contentsOf: archive, options: .mappedIfSafe)
+    self.archive = archive
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     listener = try NWListener(using: parameters)
