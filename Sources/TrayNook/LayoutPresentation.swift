@@ -24,7 +24,7 @@ enum VisibilityAction: Equatable {
 
 extension AppModel {
   var visibilityAction: VisibilityAction? {
-    VisibilityAction(busy: busy, concealed: concealed, recovering: reapplyNotBefore != nil,
+    VisibilityAction(busy: busy || observingMenu, concealed: concealed, recovering: reapplyNotBefore != nil,
       hasHiddenItems: layout.items.contains { $0.placement != .menuBar })
   }
 
@@ -44,15 +44,29 @@ extension AppModel {
     return behind != (item.placement != .menuBar)
   }
 
+  var deferredPlacementGuidance: String? {
+    guard !deferredPlacements.requests.isEmpty else { return nil }
+    if deferredPlacements.paused { return L("Moves paused. Your changes are saved.") }
+    if !canEdit { return L("Changes saved. Checking menu-bar items…") }
+    return L("Changes saved. Moves resume when input stops.")
+  }
+
   var dropdownGuidance: String? {
     if recoveryRequired { return L("Open Settings to recover your layout.") }
     if !permissionGranted { return L("Allow Accessibility in Settings to use your dropdown.") }
+    if observingMenu { return L("Waiting for the app’s menu to close…") }
+    if busy { return L("Updating the menu bar…") }
+    if !canApplyLayout { return L("Checking menu-bar items…") }
+    if reapplyNotBefore != nil || deferredPlacements.isWaiting {
+      return L("Close the dropdown to resume pending moves.")
+    }
+    if let deferredPlacementGuidance { return deferredPlacementGuidance }
+    if usingProtectedTimeouts { return L("Unresponsive apps stay visible. Editing resumes when they respond.") }
     guard dropdownItems.isEmpty else { return nil }
-    if !scanComplete { return L("Checking menu-bar items…") }
     if !layout.items.contains(where: { $0.placement == .dropdown }) {
       return L("Add icons to Dropdown in Layout.")
     }
-    return L("No dropdown apps are available. Select “Show all items” in Layout.")
+    return L("No dropdown apps are available. Select “Show system and offline items” in Layout.")
   }
 }
 

@@ -45,7 +45,7 @@ struct SavedPlacementEditingTests {
       #expect(try store.load() == model.layout)
       #expect(!model.busy)
       if placement == .dropdown {
-        #expect(model.dropdownGuidance == L("No dropdown apps are available. Select “Show all items” in Layout."))
+        #expect(model.dropdownGuidance == L("No dropdown apps are available. Select “Show system and offline items” in Layout."))
       }
       #expect(model.pendingPlacementKeys.isEmpty)
       #expect(model.layout.items.first { $0.id == "example.other" } == original.items[1])

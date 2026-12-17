@@ -38,6 +38,8 @@ final class AppModel: ObservableObject {
     didSet { if busy != oldValue { observationRevision &+= 1 } }
   }
   @Published private(set) var pendingPlacementKeys: Set<String> = []
+  @Published private(set) var deferredPlacements = PlacementBacklog()
+  private var placementInterruptions: [String: Int] = [:]
   private var placementOperationRunning = false
   private var placementStatuses: [String: String] = [:]
   private var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
@@ -90,14 +92,16 @@ final class AppModel: ObservableObject {
   private var scanGeneration = 0
   private var observationRevision = 0
   private let currentAccessibilityPermission: @MainActor () -> Bool
-  private let inventoryScanner: any InventoryScanning
+  private let inventoryService: InventoryService
+  private let recoveryScheduler = RecoveryScheduler()
   private let diagnosticHistory: DiagnosticHistory
   private var lastDiagnosticInventory: (reason: DiagnosticHistory.Reason?, protectedTimeouts: Bool, recordedAt: Date)?
-  private let sourceStatusReader: WindowMetadataReader
   private var attemptedLaunchRestore = false
   private var launchRestoreRunning = false
   /// After sleep or a session change the saved layout resumes once things settle.
-  private(set) var reapplyNotBefore: Date?
+  @Published private(set) var reapplyNotBefore: Date? {
+    didSet { if let date = reapplyNotBefore { scheduleRecovery(after: max(0.25, date.timeIntervalSinceNow)) } }
+  }
   private var recoveringLayout = false
   private var applyingFullLayout = false
   @Published private var sleeping = false
@@ -106,19 +110,25 @@ final class AppModel: ObservableObject {
   private var sessionSuspended: Bool { sleeping || sessionInactive }
   private var panelWatch: Task<Void, Never>?
   /// True while the dropdown is open; a promoted item waits until it closes.
-  var dropdownShown = false
+  private(set) var dropdownShown = false
+  @Published private(set) var activeProxyKey: String?
+  @Published private(set) var observingMenu = false
 
   func dropdownClosed() {
     dropdownShown = false
-    guard native.hasPendingActivation, !busy, !waitingForDisplayInventory else { return }
+    if !busy, !observingMenu, !native.hasPendingActivation,
+      reapplyNotBefore != nil || deferredPlacements.isWaiting || !attemptedLaunchRestore {
+      scheduleRecovery(after: 0.25)
+    }
+    guard native.hasPendingActivation, !busy, !observingMenu, !waitingForDisplayInventory else { return }
+    cancelPanelWatch()
     modelLog.notice("dropdown closed; returning the promoted item")
-    runOperation(restoreSettingsFocus: false, revealOnFailure: false, diagnosticContext: "selectedReturn") {
+    runOperation(restoreSettingsFocus: false, revealOnFailure: false, deactivateApp: false,
+      diagnosticContext: "selectedReturn") {
       try await self.returnPromotedItem(automatically: true)
       self.message = nil
     }
   }
-  /// A tray click that arrived while an operation ran; honored when it ends.
-  private var queuedDropdown: (@MainActor () -> Void)?
   private var hasAcceptedSnapshot = false
   private var previousItems: [ClassifiedSourceItem] = []
   private var hiddenSourceRepairs: [String: HiddenSourceRepair] = [:]
@@ -134,16 +144,8 @@ final class AppModel: ObservableObject {
     self.store = store
     self.applyMenuBarOrder = applyMenuBarOrder
     self.currentAccessibilityPermission = currentAccessibilityPermission
-    self.inventoryScanner = inventoryScanner
+    inventoryService = InventoryService(scanner: inventoryScanner, sourceStatusSnapshot: sourceStatusSnapshot)
     self.diagnosticHistory = diagnosticHistory
-    sourceStatusReader = WindowMetadataReader(load: { _ in
-      // Enumerate every source window; known IDs alone cannot detect newly hidden items.
-      (sourceStatusSnapshot() ?? []).map { window in
-        WindowMetadata(id: window.windowIdentifier, pid: window.processIdentifier,
-          frame: CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height),
-          isVisible: window.isOnscreen)
-      }
-    })
     let loginItemStatus = loginItemStatus ?? LoginItemStatus()
     self.loginItemStatus = loginItemStatus
     loginEnabled = loginItemStatus.isEnabled
@@ -156,7 +158,7 @@ final class AppModel: ObservableObject {
     native.onReveal = { [weak self] in
       guard let self else { return }
       self.observationRevision &+= 1
-      self.sourceStatusReader.cancelAll()
+      self.inventoryService.cancelSourceRead()
       self.cancelPanelWatch()
       self.concealed = false
       self.hiddenSourceRepairs.removeAll()
@@ -169,6 +171,7 @@ final class AppModel: ObservableObject {
       self?.recordReveal(.userReveal)
       self?.observationRevision &+= 1
       self?.cancelPanelWatch()
+      self?.discardDeferredPlacements()
       self?.pendingMenuBarOrder = nil
       self?.attemptedLaunchRestore = true
       self?.reapplyNotBefore = nil
@@ -186,10 +189,10 @@ final class AppModel: ObservableObject {
     permissionGranted && layoutReadiness != .unavailable && !recoveryRequired
       && !waitingForDisplayInventory && !sessionSuspended
   }
-  var canApplyLayout: Bool { layoutAvailable && !busy }
+  var canApplyLayout: Bool { layoutAvailable && !busy && !observingMenu }
   var canEdit: Bool { canApplyLayout && scanComplete }
   func canEditPlacement(_ key: String) -> Bool {
-    permissionGranted && scanComplete && !recoveryRequired && !waitingForDisplayInventory && !sessionSuspended
+    layoutAvailable && scanComplete && !observingMenu
       && (!busy || (placementOperationRunning && operationTask?.isCancelled == false))
       && !pendingPlacementKeys.contains(key)
   }
@@ -297,6 +300,10 @@ final class AppModel: ObservableObject {
   }
 
   func status(for saved: SavedItem) -> String {
+    if pendingPlacementKeys.contains(saved.id) { return L("Saved · Moving…") }
+    if deferredPlacements.requests[saved.id] != nil {
+      return deferredPlacements.paused ? L("Saved · Paused") : L("Saved · Waiting for idle input")
+    }
     if placementOperationRunning, !pendingPlacementKeys.contains(saved.id),
       let status = placementStatuses[saved.id] { return status }
     guard let item = liveItem(saved.id) else {
@@ -334,7 +341,7 @@ final class AppModel: ObservableObject {
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled, let self else { return }
-        if !self.busy { self.refresh(showProgress: false) }
+        if !self.busy && !self.observingMenu { self.refresh(showProgress: false) }
       }
     }
   }
@@ -342,8 +349,9 @@ final class AppModel: ObservableObject {
   func stop() {
     observationRevision &+= 1
     pendingMenuBarOrder = nil
-    pollTask?.cancel(); cancelScan(); operationTask?.cancel(); cancelPanelWatch()
-    sourceStatusReader.shutdown()
+    pollTask?.cancel(); pollTask = nil; cancelScan(); operationTask?.cancel(); cancelPanelWatch()
+    recoveryScheduler.cancel()
+    inventoryService.shutdown()
     runningApplicationsObservation = nil
     for observer in applicationObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
     applicationObservers.removeAll()
@@ -359,7 +367,7 @@ final class AppModel: ObservableObject {
   }
 
   private func refreshInventory(showProgress: Bool, followUpIfRunning: Bool) {
-    guard !busy, !sessionSuspended else { return }
+    guard !busy, !sessionSuspended, !observingMenu else { return }
     if scanTask != nil || scanning {
       // A lifecycle or manual request needs a scan that started after the request.
       if followUpIfRunning { pendingRefreshShowsProgress = (pendingRefreshShowsProgress ?? false) || showProgress }
@@ -368,7 +376,7 @@ final class AppModel: ObservableObject {
     if showProgress { scanning = true }
     scanGeneration += 1
     let generation = scanGeneration
-    let scanner = inventoryScanner
+    let service = inventoryService
     scanTask = Task { [weak self] in
       defer {
         if let self, self.scanGeneration == generation {
@@ -380,16 +388,15 @@ final class AppModel: ObservableObject {
           }
         }
       }
-      let deadline = Task { @MainActor [weak self] in
-        try? await Task.sleep(for: .seconds(3))
-        guard !Task.isCancelled, let self, self.scanGeneration == generation,
-          self.scanTask != nil, self.concealed, !self.busy else { return }
-        await self.handleSlowInventory()
+      guard let snapshot = await service.poll() else {
+        guard !Task.isCancelled, let self, self.scanGeneration == generation else { return }
+        if self.concealed { await self.handleSlowInventory() }
+        else {
+          self.scanComplete = false
+          self.message = NativeMenuActionError.inventoryUnavailable.localizedDescription
+        }
+        return
       }
-      defer { deadline.cancel() }
-      let snapshot = await Task.detached(priority: .utility) {
-        scanner.scan(promptForPermission: false)
-      }.value
       guard !Task.isCancelled, let self, self.pendingRefreshShowsProgress == nil else { return }
       let accepted = await self.acceptLatest(snapshot)
       guard !Task.isCancelled, self.scanGeneration == generation else { return }
@@ -398,7 +405,9 @@ final class AppModel: ObservableObject {
       if self.takeLayoutRecovery(inputIsIdle: NativeMenuBarController.physicalInputIsIdle(recentMovement: true)) {
         modelLog.notice("re-applying the saved layout after a temporary reveal")
         self.applySavedLayout(recovering: true)
-      } else if !self.attemptedLaunchRestore && self.canApplyLayout {
+      } else if self.deferredPlacements.isWaiting && self.canEdit {
+        self.resumeDeferredPlacements()
+      } else if !self.attemptedLaunchRestore && self.canApplyLayout && !self.dropdownShown {
         self.attemptedLaunchRestore = true
         if self.layout.items.contains(where: { $0.placement != .menuBar }) {
           self.launchRestoreRunning = true
@@ -414,8 +423,8 @@ final class AppModel: ObservableObject {
   private func cancelScan() {
     scanGeneration += 1
     scanTask?.cancel()
+    inventoryService.cancelPoll()
     pendingRefreshShowsProgress = nil
-    sourceStatusReader.cancelAll()
     scanTask = nil
     if scanning { scanning = false }
   }
@@ -429,14 +438,6 @@ final class AppModel: ObservableObject {
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
   }
 
-  private func readSourceStatusWindows() async -> [StatusWindowState]? {
-    await sourceStatusReader.read([])?.map { window in
-      StatusWindowState(processIdentifier: window.pid, windowIdentifier: window.id,
-        frame: ItemFrame(x: window.frame.minX, y: window.frame.minY,
-          width: window.frame.width, height: window.frame.height), isOnscreen: window.isVisible)
-    }
-  }
-
   private func verifyConcealmentDuringInventoryFailure(_ failure: DiagnosticHistory.InventoryFailure,
     inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil) async {
     let requiringScan = failure == .discoveryDeadline
@@ -447,7 +448,7 @@ final class AppModel: ObservableObject {
     scanComplete = false
     var current: [StatusWindowState]?
     if permissionGranted, unsafeScans == 0, let baseline, !baseline.isEmpty {
-      current = await readSourceStatusWindows()
+      current = await inventoryService.readSources()
     }
     guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy,
       generation == scanGeneration, revision == observationRevision else { return }
@@ -561,7 +562,10 @@ final class AppModel: ObservableObject {
     guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
     let revision = observationRevision
     let generation = scanGeneration
-    let result = await native.inspectLatest(prepared.observed)
+    let result = await InventoryService.inspect(isCurrent: {
+      concealed && !busy && revision == observationRevision && generation == scanGeneration
+        && Date().timeIntervalSince(snapshot.capturedAt) <= 3
+    }, read: { await native.inspectLatest(prepared.observed) })
     guard !Task.isCancelled,
       !busy, revision == observationRevision, generation == scanGeneration else { return false }
     guard currentAccessibilityPermission() else {
@@ -688,7 +692,7 @@ final class AppModel: ObservableObject {
     for key in Self.hiddenSourceRepairKeys(changes, hidden: hidden, verifiedVisible: verifiedVisible) {
       if let item = liveItem(key), isManageable(item) { hiddenSourceRepairs[key] = HiddenSourceRepair(source: item) }
     }
-    guard canApplyLayout, !native.hasPendingActivation else { return }
+    guard canApplyLayout, !dropdownShown, !native.hasPendingActivation else { return }
     let now = Date()
     for key in hiddenSourceRepairs.keys.sorted() where verifiedVisible.contains(key) {
       guard let repair = hiddenSourceRepairs[key], repair.canAttempt(now: now) else { continue }
@@ -875,6 +879,7 @@ final class AppModel: ObservableObject {
     }
     if sessionSuspended {
       guard !wasSuspended else { return }
+      recoveryScheduler.cancel()
       let shouldRestore = layout.items.contains { $0.placement != .menuBar }
         && (concealed || native.isConcealed || reapplyNotBefore != nil || !attemptedLaunchRestore
           || ((applyingFullLayout || placementOperationRunning) && operationTask?.isCancelled == false))
@@ -882,7 +887,6 @@ final class AppModel: ObservableObject {
       reveal(cause: .environmentChange)
       restoreAfterResume = shouldRestore
       scanComplete = false
-      queuedDropdown = nil
       diagnosticHistory.record(.lifecycle, outcome: .suspended)
       modelLog.notice("session suspended: \(reason, privacy: .public); waiting for wake and active session")
       return
@@ -936,12 +940,31 @@ final class AppModel: ObservableObject {
       reapplyNotBefore = nil
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
     } else if shouldResumeLayout {
-      reapplyNotBefore = Date().addingTimeInterval(3)
+      reapplyNotBefore = Date().addingTimeInterval(0.4)
     }
+    scheduleRecovery(after: 0.4, displayChanged: true)
+  }
+
+  private func scheduleRecovery(after seconds: TimeInterval, displayChanged: Bool = false) {
+    guard pollTask != nil, !sessionSuspended else { return }
+    recoveryScheduler.schedule(after: .seconds(seconds), ready: { [weak self] in
+      guard let self else { return true }
+      return displayChanged || (!self.busy && !self.dropdownShown && !self.observingMenu
+        && NativeMenuBarController.physicalInputIsIdle(recentMovement: true))
+    }, refresh: { [weak self] in
+      guard let self, displayChanged || self.reapplyNotBefore != nil
+        || self.deferredPlacements.isWaiting || !self.attemptedLaunchRestore else { return }
+      self.refreshInventory(showProgress: false, followUpIfRunning: false)
+    })
   }
 
   func takeLayoutRecovery(now: Date = Date(), inputIsIdle: @autoclosure () -> Bool) -> Bool {
-    guard let notBefore = reapplyNotBefore, now >= notBefore, canApplyLayout, !concealed, inputIsIdle() else { return false }
+    guard let notBefore = reapplyNotBefore, now >= notBefore, canApplyLayout, !concealed else { return false }
+    guard deferredPlacements.requests.isEmpty else { return false }
+    guard !dropdownShown, inputIsIdle() else {
+      scheduleRecovery(after: 0.25)
+      return false
+    }
     reapplyNotBefore = nil
     return true
   }
@@ -994,6 +1017,7 @@ final class AppModel: ObservableObject {
     pendingMenuBarOrder = nil
     cancelPanelWatch()
     if cancelLaunchRestore {
+      discardDeferredPlacements()
       attemptedLaunchRestore = true
       reapplyNotBefore = nil
       restoreAfterResume = false
@@ -1033,23 +1057,15 @@ final class AppModel: ObservableObject {
     applySavedLayout()
   }
 
-  func openDropdown(_ show: @escaping @MainActor () -> Void) {
-    modelLog.notice("tray click: busy=\(self.busy) pending=\(self.native.hasPendingActivation) concealed=\(self.concealed)")
-    // A click during an activation or return is not lost: the dropdown opens
-    // as soon as the running operation ends.
-    guard !busy else { queuedDropdown = show; return }
-    if native.hasPendingActivation {
-      // Show at once; the promoted item returns when the dropdown closes.
-      dropdownShown = true
-      show()
-      return
-    }
-    guard !concealed, canEdit else { dropdownShown = true; show(); return }
-    var failure: DiagnosticHistory.SavedLayoutFailure?
-    runOperation(restoreSettingsFocus: false, deactivateApp: false,
-      diagnosticContext: "layout", savedLayoutFailure: { failure },
-      completion: { self.dropdownShown = true; show() }) {
-      try await self.applyAndConceal(restoringToMenuBar: [], markFailure: { failure = $0 })
+  /// Called only after AppKit has presented the popover. Native work must never
+  /// be a prerequisite for showing the gear, reading status or pressing Escape.
+  func dropdownOpened() {
+    dropdownShown = true
+    guard !native.hasPendingActivation, !concealed, canEdit, deferredPlacements.requests.isEmpty,
+      reapplyNotBefore == nil, !layout.hiddenKeys.isEmpty else { return }
+    // Preserve Show All Temporarily's resume-on-open behavior without closing the popover.
+    runLayoutOperation(recovering: false, fromDropdown: true) { failure in
+      try await self.applyAndConceal(restoringToMenuBar: [], markFailure: failure)
     }
   }
 
@@ -1063,7 +1079,48 @@ final class AppModel: ObservableObject {
     if let item { applyPlacementChange(key, from: saved.placement, item: item) }
   }
 
-  func retryPlacement(_ key: String) {
+  private func discardDeferredPlacements() {
+    recoveryScheduler.cancel()
+    if !deferredPlacements.requests.isEmpty { deferredPlacements = PlacementBacklog() }
+  }
+
+  var canRetryIndividualPlacement: Bool {
+    !deferredPlacements.paused || (concealed && !native.hasPendingActivation)
+  }
+
+  func togglePlacementPause() {
+    deferredPlacements.togglePause()
+    if deferredPlacements.isWaiting { scheduleRecovery(after: 0.25) }
+    else if !waitingForDisplayInventory { recoveryScheduler.cancel() }
+  }
+
+  private func resumeDeferredPlacements() {
+    guard !native.hasPendingActivation, !dropdownShown,
+      NativeMenuBarController.physicalInputIsIdle(recentMovement: true) else {
+      scheduleRecovery(after: 0.25)
+      return
+    }
+    // Validate the entire batch before starting a move. A revealed section
+    // can require all saved placements, including a different queued item.
+    let requests = deferredPlacements.requests
+    for (key, request) in requests {
+      let destination = layout.items.first { $0.id == key }?.placement
+      guard request.matches(liveItem(key), destination: destination),
+        let item = liveItem(key), isManageable(item) else {
+        discardDeferredPlacements()
+        reapplyNotBefore = nil
+        message = L("Menu-bar items changed. Review the layout before hiding again.")
+        return
+      }
+    }
+    for saved in layout.items {
+      if let request = requests[saved.id] {
+        retryPlacement(saved.id, priorInterruptions: request.interruptions)
+      }
+    }
+  }
+
+  func retryPlacement(_ key: String, priorInterruptions: Int = 0) {
     guard canEditPlacement(key), let item = liveItem(key), isManageable(item) else { return }
     let menuBar = layout.items.filter { $0.placement == .menuBar }
     var visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost
@@ -1072,7 +1129,7 @@ final class AppModel: ObservableObject {
         .first { native.isBehindBoundary($0) == false }
       visiblePlacement = next.map { .before($0) } ?? .beforeLauncher
     }
-    enqueuePlacement(key, visiblePlacement: visiblePlacement)
+    enqueuePlacement(key, visiblePlacement: visiblePlacement, priorInterruptions: priorInterruptions)
   }
 
   private func applyPlacementChange(_ key: String, from previous: Placement, item: ClassifiedSourceItem,
@@ -1089,7 +1146,17 @@ final class AppModel: ObservableObject {
   }
 
   private func enqueuePlacement(_ key: String,
-    visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost, automatic: Bool = false) {
+    visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost, automatic: Bool = false,
+    priorInterruptions: Int = 0) {
+    if automatic && deferredPlacements.requests[key] != nil { return }
+    // A full Apply would also move every paused row, so save new intent until Resume.
+    if deferredPlacements.paused, !native.isConcealed || native.hasPendingActivation,
+      let source = liveItem(key), let saved = layout.items.first(where: { $0.id == key }) {
+      deferredPlacements.hold(key, source: source, to: saved.placement)
+      return
+    }
+    if deferredPlacements.requests[key] != nil { deferredPlacements.remove(key) }
+    placementInterruptions[key] = priorInterruptions
     if !placementOperationRunning {
       placementStatuses = Dictionary(uniqueKeysWithValues: layout.items.map { ($0.id, status(for: $0)) })
     }
@@ -1105,6 +1172,7 @@ final class AppModel: ObservableObject {
       self.placementOperationRunning = false
       self.pendingPlacementKeys.removeAll()
       self.placementStatuses.removeAll()
+      self.placementInterruptions.removeAll()
       self.pendingVisiblePlacements.removeAll()
       self.automaticPlacementKeys.removeAll()
     }) {
@@ -1127,6 +1195,10 @@ final class AppModel: ObservableObject {
               guard let item = self.liveItem(saved.id), self.isManageable(item) else { return false }
               let toHidden = saved.placement != .menuBar
               if toHidden && self.native.isBehindBoundary(item) == true { return false }
+              // A prior interrupted batch may already have moved this source.
+              // Only order verification remains for an already visible item.
+              if !toHidden, self.placementInterruptions[saved.id, default: 0] > 0,
+                self.native.placementState(of: item).isVerifiedVisible { return false }
               guard Self.takePlacementAttempt(automatic: self.automaticPlacementKeys.contains(saved.id),
                 repair: &self.hiddenSourceRepairs[saved.id], source: item, now: Date()) else { return false }
               failedSource = item
@@ -1185,9 +1257,15 @@ final class AppModel: ObservableObject {
             try await self.applyAndConceal(restoringToMenuBar: restoring, layout: requested)
           }
         } catch where Self.shouldRetryPlacement(after: error) {
-          // Editing another picker can interrupt the drag; keep every request.
-          try await Task.sleep(for: .milliseconds(300))
-          continue
+          try Task.checkCancellation()
+          for key in self.pendingPlacementKeys.subtracting(self.automaticPlacementKeys) {
+            guard let source = self.liveItem(key),
+              let saved = self.layout.items.first(where: { $0.id == key }) else { continue }
+            self.deferredPlacements.deferMove(key, source: source, to: saved.placement,
+              priorInterruptions: self.placementInterruptions[key] ?? 0)
+          }
+          if self.deferredPlacements.isWaiting { self.scheduleRecovery(after: 0.3) }
+          throw error
         }
         self.pendingPlacementKeys.subtract(keys)
         self.automaticPlacementKeys.subtract(keys)
@@ -1242,16 +1320,18 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func runLayoutOperation(recovering: Bool,
+  func runLayoutOperation(recovering: Bool, fromDropdown: Bool = false,
     operation: @escaping @MainActor ((DiagnosticHistory.SavedLayoutFailure) -> Void) async throws -> Void) {
     guard canApplyLayout else { return }
+    discardDeferredPlacements()
     let shouldRecover = recovering || launchRestoreRunning
     attemptedLaunchRestore = true
     message = L("Applying placements…")
     applyingFullLayout = true
     recoveringLayout = shouldRecover
     var failure: DiagnosticHistory.SavedLayoutFailure?
-    runOperation(revealOnFailure: false, diagnosticContext: "layout", savedLayoutFailure: { failure }, cleanup: {
+    runOperation(revealOnFailure: false, deactivateApp: !fromDropdown, keepDropdown: fromDropdown,
+      diagnosticContext: "layout", savedLayoutFailure: { failure }, cleanup: {
       self.applyingFullLayout = false
       self.recoveringLayout = false
     }) {
@@ -1267,15 +1347,14 @@ final class AppModel: ObservableObject {
     guard recovering, !Task.isCancelled, permissionGranted, !recoveryRequired,
       let error = error as? NativeMenuActionError,
       [.inputNotIdle, .inputInterrupted, .placementInterrupted, .inventoryUnavailable].contains(error) else { return }
-    reapplyNotBefore = Date().addingTimeInterval(3)
+    reapplyNotBefore = Date().addingTimeInterval(error == .inventoryUnavailable ? 3 : 0.4)
     modelLog.notice("temporary layout failure; retrying after input and inventory settle: \(error.localizedDescription, privacy: .public)")
   }
 
   private func freshOperationInventory(preservingConcealment: Bool = false) async throws {
-    let snapshot = await Task.detached(priority: .userInitiated) {
-      AccessibilityInventoryScanner().scan()
-    }.value
+    let result = await inventoryService.operationScan()
     try Task.checkCancellation()
+    guard let snapshot = result else { throw NativeMenuActionError.inventoryUnavailable }
     if preservingConcealment {
       let granted = currentAccessibilityPermission() && snapshot.permission == .granted
       if permissionGranted != granted { permissionGranted = granted }
@@ -1318,9 +1397,11 @@ final class AppModel: ObservableObject {
         failedSource = nil
         guard let item = self.liveItem(saved.id), self.isManageable(item) else { return false }
         let hidden = saved.placement != .menuBar
-        let behind = self.native.isBehindBoundary(item)
-        modelLog.notice("apply \(saved.id, privacy: .public) toHidden=\(hidden) behind=\(String(describing: behind), privacy: .public) clipped=\(self.native.isClipped(item.observation))")
-        if hidden && self.native.isClipped(item.observation) { return false }
+        let inspection = self.native.placementState(of: item)
+        let behind = inspection.behindBoundary
+        let clipped = inspection.isClipped
+        modelLog.notice("apply \(saved.id, privacy: .public) toHidden=\(hidden) behind=\(String(describing: behind), privacy: .public) clipped=\(clipped)")
+        if hidden && clipped { return false }
         // Already-clipped, unassigned items cannot be dragged. The native guard
         // still rejects any visible protected/unassigned item in the hidden section.
         if hidden ? behind == true : behind != true { return false }
@@ -1368,7 +1449,7 @@ final class AppModel: ObservableObject {
         self.native.reveal()
       } else {
         self.lastCompleteStatusWindows = try await self.native.conceal(allowedKeys: hidden,
-          readSourceStatusWindows: self.readSourceStatusWindows)
+          readSourceStatusWindows: self.inventoryService.readSources)
       }
       self.concealed = self.native.isConcealed
     }, reorder: {
@@ -1480,10 +1561,11 @@ final class AppModel: ObservableObject {
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
     // A previous panel's lifetime must never restore this new interaction.
     cancelPanelWatch()
+    activeProxyKey = item.identity.persistentKey
     var refusal = DiagnosticHistory.ActivationRefusal.previousReturn
     runOperation(restoreSettingsFocus: false, revealOnFailure: false, showSettingsOnFailure: true,
       diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
-      activationRefusal: { refusal }) {
+      activationRefusal: { refusal }, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
       self.message = nil
       if self.native.hasPendingActivation { try await self.returnPromotedItem() }
       refusal = .readiness
@@ -1495,11 +1577,11 @@ final class AppModel: ObservableObject {
           revalidate: self.accept)
       } catch {
         // No activation was delivered, so a partially promoted source can return safely.
-        self.watchPanel(of: 0, opened: [], dismissed: true)
+        self.watchPanel(dismissed: true)
         throw error
       }
       let pid = item.observation.processIdentifier
-      let interaction = NativeMenuInteraction(processIdentifier: pid)
+      let interaction = await NativeMenuInteraction(processIdentifier: pid)
       var backgroundObservation = false
       defer { if !backgroundObservation { interaction?.cancel() } }
       var responseTimedOut = false
@@ -1509,32 +1591,33 @@ final class AppModel: ObservableObject {
         try await Self.deliverActivationOnce(activate: { deliveryStarted in
           try await self.native.activatePrepared(prepared, secondary: secondary, deliveryStarted: deliveryStarted)
         }, cleanupUndelivered: {
-          cleanupScheduled = self.watchPanel(of: 0, opened: [], dismissed: true)
+          cleanupScheduled = self.watchPanel(dismissed: true)
         })
       }
       catch NativeMenuActionError.responseTimedOut { responseTimedOut = true }
       catch {
         if !cleanupScheduled {
-          backgroundObservation = self.watchPanel(of: pid, opened: interaction?.observedWindowIDs ?? [],
-            interaction: interaction, owner: owner)
+          backgroundObservation = self.watchPanel(interaction: interaction, owner: owner)
         }
         throw error
       }
       refusal = .response
+      self.observingMenu = true
       let dismissed = await interaction?.waitForDismissal(retainingObservationOnTimeout: true) == true
+      self.observingMenu = false
       try Task.checkCancellation()
       if responseTimedOut && !dismissed && interaction?.observedInterface != true {
-        backgroundObservation = self.watchPanel(of: pid, opened: interaction?.observedWindowIDs ?? [],
-          interaction: interaction, owner: owner)
+        backgroundObservation = self.watchPanel(interaction: interaction, owner: owner)
         throw NativeMenuActionError.responseTimedOut
       }
       if dismissed {
         refusal = .selectedReturn
         try await self.returnPromotedItem(automatically: true)
       } else {
-        self.message = L("This app stays visible while its panel is in use. Open TrayNook again to return it to the hidden section.")
-        backgroundObservation = self.watchPanel(of: pid,
-          opened: interaction?.observedWindowIDs ?? [], interaction: interaction, owner: owner)
+        backgroundObservation = self.watchPanel(interaction: interaction, owner: owner)
+        if backgroundObservation && !self.observingMenu {
+          self.message = L("This app stays visible while its panel is in use. Open TrayNook again to return it to the hidden section.")
+        }
       }
     }
   }
@@ -1544,88 +1627,109 @@ final class AppModel: ObservableObject {
   private func returnPromotedItem(automatically: Bool = false) async throws {
     // Let the user finish the gesture that dismissed the menu. The existing
     // panel watcher can wait without holding the dropdown busy.
-    if waitingForDisplayInventory || (automatically && !NativeMenuBarController.returnPointerIsQuiet()) {
-      watchPanel(of: 0, opened: [], dismissed: true)
+    if waitingForDisplayInventory || (automatically && (dropdownShown || !NativeMenuBarController.returnPointerIsQuiet())) {
+      watchPanel(dismissed: true)
       return
     }
     do { try await native.restoreActivation() }
     catch {
       if NativeMenuBarController.shouldRetrySelectedReturn(after: error) {
-        watchPanel(of: 0, opened: [], dismissed: true)
+        watchPanel(dismissed: true)
       }
       throw error
     }
   }
 
-  @discardableResult private func watchPanel(of pid: Int32, opened: Set<UInt32>,
-    interaction: NativeMenuInteraction? = nil, owner: NSRunningApplication? = nil,
-    dismissed: Bool = false) -> Bool {
+  @discardableResult private func watchPanel(interaction: NativeMenuInteraction? = nil,
+    owner: NSRunningApplication? = nil, dismissed: Bool = false) -> Bool {
     guard !Task.isCancelled else { return false }
     cancelPanelWatch()
     guard native.hasPendingActivation,
-      dismissed || interaction?.observedInterface == true || !opened.isEmpty || owner != nil else { return false }
+      dismissed || interaction?.observedInterface == true || owner != nil else { return false }
+    observingMenu = !dismissed && interaction?.observedInterface == true
+    let isPending = { [weak self] in self?.native.hasPendingActivation == true }
     panelWatch = Task { [weak self] in
-      defer { interaction?.cancel() }
-      var dismissed = dismissed
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .milliseconds(500)) }
-        catch { return }
-        guard let self, !Task.isCancelled, self.native.hasPendingActivation else { return }
-        if !dismissed {
-          if owner?.isTerminated == true { dismissed = true }
-          else if let interaction { dismissed = interaction.dismissalObserved() }
-          else if !opened.isEmpty, let current = NativeMenuInteraction.visibleWindowIDs(of: pid) {
-            dismissed = current.isDisjoint(with: opened)
-          }
+      defer {
+        interaction?.cancel()
+        // A cancelled watcher may already have a successor.
+        if !Task.isCancelled {
+          self?.panelWatch = nil
+          self?.setMenuObserved(false)
         }
-        guard dismissed, NativeMenuBarController.returnPointerIsQuiet() else { continue }
-        do {
-          try await NativeMenuBarController.retrySelectedReturn(isPending: { [weak self] in
-            self?.native.hasPendingActivation == true
-          }, restore: { [weak self] in
-            guard let self, !Task.isCancelled else { throw CancellationError() }
-            guard !self.busy, !self.dropdownShown, !self.waitingForDisplayInventory else {
-              throw NativeMenuActionError.inputNotIdle
-            }
-            modelLog.notice("interface closed; returning the promoted item")
-            var outcome: Result<Void, Error>?
-            self.runOperation(restoreSettingsFocus: false, revealOnFailure: false, diagnosticContext: "selectedReturn") {
-              do {
-                try await self.native.restoreActivation()
-                self.message = nil
-                outcome = .success(())
-              } catch {
-                outcome = .failure(error)
-                throw error
-              }
-            }
-            guard let task = self.operationTask else { throw NativeMenuActionError.inputNotIdle }
-            await task.value
-            try Task.checkCancellation()
-            guard let outcome else { throw CancellationError() }
-            try outcome.get()
-          })
-        } catch {
-          // The operation already reports permanent errors; another explicit action can retry.
+      }
+      let ready = await MenuHandoff.waitForReturn(dismissed: dismissed, isPending: isPending, sample: {
+        if owner?.isTerminated == true { return .dismissed }
+        guard let interaction else { return .unknown }
+        if await interaction.dismissalObserved() { return .dismissed }
+        return interaction.observedInterface ? .open : .unknown
+      }, observing: { [weak self] in self?.setMenuObserved($0) }, ready: { [weak self] in
+        self?.canReturnPromotedItem == true
+      })
+      guard ready, !Task.isCancelled else { return }
+      do {
+        try await NativeMenuBarController.retrySelectedReturn(isPending: isPending) { [weak self] in
+          guard let self, !Task.isCancelled else { throw CancellationError() }
+          try await self.restoreAfterDismissal()
         }
-        return
+      } catch {
+        // The operation reports permanent errors. The next explicit action can retry.
       }
     }
     return true
   }
 
+  private func setMenuObserved(_ observed: Bool) {
+    guard observingMenu != observed else { return }
+    observingMenu = observed
+    if !observed {
+      activeProxyKey = nil
+      message = nil
+      if waitingForDisplayInventory { refresh(showProgress: false) }
+    }
+  }
+
+  private var canReturnPromotedItem: Bool {
+    !busy && !dropdownShown && !waitingForDisplayInventory && !sessionSuspended
+      && NativeMenuBarController.returnPointerIsQuiet()
+  }
+
+  private func restoreAfterDismissal() async throws {
+    guard canReturnPromotedItem else { throw NativeMenuActionError.inputNotIdle }
+    modelLog.notice("interface closed; returning the promoted item")
+    var outcome: Result<Void, Error>?
+    runOperation(restoreSettingsFocus: false, revealOnFailure: false, deactivateApp: false,
+      diagnosticContext: "selectedReturn") {
+      do {
+        try await self.native.restoreActivation()
+        self.message = nil
+        outcome = .success(())
+      } catch {
+        outcome = .failure(error)
+        throw error
+      }
+    }
+    guard let task = operationTask else { throw NativeMenuActionError.inputNotIdle }
+    await task.value
+    try Task.checkCancellation()
+    guard let outcome else { throw CancellationError() }
+    try outcome.get()
+  }
+
   private func cancelPanelWatch() {
     panelWatch?.cancel()
     panelWatch = nil
+    if observingMenu {
+      observingMenu = false
+      activeProxyKey = nil
+    }
   }
 
   func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
-    showSettingsOnFailure: Bool = false,
+    keepDropdown: Bool = false, showSettingsOnFailure: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
     savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
     activationRefusal: (@MainActor () -> DiagnosticHistory.ActivationRefusal)? = nil,
     cleanup: (@MainActor () -> Void)? = nil,
-    completion: (@MainActor () -> Void)? = nil,
     _ operation: @escaping @MainActor () async throws -> Void) {
     guard !busy, !sessionSuspended else { cleanup?(); return }
     let previousReveal = lastReveal
@@ -1651,7 +1755,7 @@ final class AppModel: ObservableObject {
     let affected = affectedBundles + (native.pendingActivationBundleIdentifier.map { [$0] } ?? [])
     busy = true
     cancelScan()
-    closeDropdown?()
+    if !keepDropdown { closeDropdown?() }
     let wasActive = NSApp.isActive
     if deactivateApp { NSApp.deactivate() }
     operationTask = Task {
@@ -1674,7 +1778,8 @@ final class AppModel: ObservableObject {
           if lastReveal == previousReveal {
             recordOperationFailure(NativeMenuActionError.inputNotIdle, context: diagnosticContext, affectedBundles: affected)
           }
-          message = NativeMenuActionError.inputNotIdle.localizedDescription
+          message = diagnosticContext == "placement" && !deferredPlacements.requests.isEmpty
+            ? nil : NativeMenuActionError.inputNotIdle.localizedDescription
         }
       }
       catch {
@@ -1687,7 +1792,8 @@ final class AppModel: ObservableObject {
           }
           preservingRevealReason {
             if revealOnFailure { native.reveal() }
-            message = error.localizedDescription
+            message = diagnosticContext == "placement" && !deferredPlacements.requests.isEmpty
+              && Self.shouldRetryPlacement(after: error) ? nil : error.localizedDescription
             if diagnosticOutcome == .deferred {
               modelLog.notice("operation deferred: \(diagnosticReason?.rawValue ?? "unknown", privacy: .public)")
             } else {
@@ -1714,15 +1820,9 @@ final class AppModel: ObservableObject {
       operationTask = nil
       applyPendingMenuBarOrder()
       if deactivateApp && restoreSettingsFocus && wasActive { NSApp.activate(ignoringOtherApps: true) }
-      refresh()
+      if diagnosticContext != "placement" || !deferredPlacements.isWaiting { refresh() }
       if failed && showSettingsOnFailure && !Task.isCancelled {
-        queuedDropdown = nil
         preservingRevealReason { showSettings?() }
-      }
-      if !Task.isCancelled { completion?() }
-      if let queued = queuedDropdown {
-        queuedDropdown = nil
-        if !Task.isCancelled { openDropdown(queued) }
       }
     }
   }
@@ -1835,6 +1935,10 @@ final class AppModel: ObservableObject {
     applyingMenuBarOrder: Bool = false, restoringAll: Bool = false) -> Bool {
     let previous = layout
     guard previous != next else { return true }
+    for (key, request) in deferredPlacements.requests
+      where next.items.first(where: { $0.id == key })?.placement != request.destination {
+      deferredPlacements.remove(key)
+    }
     layout = next
     guard persist() else { return false }
     if undoable {
@@ -1962,8 +2066,9 @@ final class AppModel: ObservableObject {
       pendingActivationBundle: native.pendingActivationBundleIdentifier,
       panelWatch: panelWatch != nil, dropdownShown: dropdownShown,
       diagnosticHistoryEnabled: diagnosticHistory.url != nil,
-      pendingPlacementCount: pendingPlacementKeys.count, automaticPlacementCount: automaticPlacementKeys.count,
-      pendingPlacementBundles: pendingPlacementKeys.map(Self.bundle(ofKey:)),
+      pendingPlacementCount: pendingPlacementKeys.count + deferredPlacements.requests.count,
+      automaticPlacementCount: automaticPlacementKeys.count,
+      pendingPlacementBundles: pendingPlacementKeys.union(deferredPlacements.requests.keys).map(Self.bundle(ofKey:)),
       automaticPlacementBundles: automaticPlacementKeys.map(Self.bundle(ofKey:)),
       hiddenSourceRepairs: hiddenSourceRepairs.values.map {
         DiagnosticsReport.Repair(bundleIdentifier: $0.source.observation.bundleIdentifier,
@@ -2064,10 +2169,7 @@ final class AppModel: ObservableObject {
       .inputInterrupted, .placementInterrupted] {
       let model = launchModel()
       var settingsOpened = false
-      model.showSettings = { [weak model] in
-        settingsOpened = true
-        if model?.busy == true { model?.reveal() }
-      }
+      model.showSettings = { settingsOpened = true }
       model.runLayoutOperation(recovering: false) { _ in
         if error == .inventoryUnavailable {
           try Task.checkCancellation()
@@ -2168,7 +2270,7 @@ final class AppModel: ObservableObject {
       observationPreserved = native.verifyDisplayChangeBehavior(afterScreenChange: {
         handedOff.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
         return handedOff.operationTask?.isCancelled == false
-          && handedOff.watchPanel(of: 0, opened: [], dismissed: true)
+          && handedOff.watchPanel(dismissed: true)
           && handedOff.panelWatch != nil
       })
     }
@@ -2214,7 +2316,6 @@ final class AppModel: ObservableObject {
     failed.showSettings = { [weak failed] in
       settingsOpened = true
       originalFailure = failed?.lastReveal
-      if failed?.busy == true { failed?.reveal() }
     }
     failed.runLayoutOperation(recovering: false) { _ in throw NativeMenuActionError.responseTimedOut }
     guard await finish(failed), failed.reapplyNotBefore == nil, settingsOpened,
@@ -2251,7 +2352,6 @@ final class AppModel: ObservableObject {
       var presentations = 0
       var presentedAfterCleanup = true
       var presentedMessage: String?
-      var queuedDropdownOpened = false
       model.showSettings = { [weak model] in
         presentations += 1
         presentedAfterCleanup = model?.busy == false && model?.operationTask == nil
@@ -2259,11 +2359,11 @@ final class AppModel: ObservableObject {
       }
       model.runOperation(revealOnFailure: false, deactivateApp: false,
         showSettingsOnFailure: presentsFailure) {
-        if shouldPresent { model.openDropdown { queuedDropdownOpened = true } }
+        if shouldPresent { model.dropdownOpened() }
         if let error { throw error }
       }
       guard await finish(model), presentations == (shouldPresent ? 1 : 0),
-        presentedAfterCleanup, !queuedDropdownOpened,
+        presentedAfterCleanup, model.dropdownShown == shouldPresent,
         !shouldPresent || presentedMessage == error?.localizedDescription else {
         fputs("TRAYNOOK_ACTIVATION_FAILURE_FEEDBACK_FAILED\n", stderr)
         return false
@@ -2298,9 +2398,8 @@ final class AppModel: ObservableObject {
     navigation.selectedTab = 2
     navigation.accept(denied)
     guard navigation.selectedTab == 2, !navigation.attemptedLaunchRestore else { return false }
-    var dropdownOpened = false
-    navigation.openDropdown { dropdownOpened = true }
-    guard dropdownOpened, navigation.dropdownShown, !navigation.busy,
+    navigation.dropdownOpened()
+    guard navigation.dropdownShown, !navigation.busy,
       !navigation.canEdit else { return false }
     navigation.dropdownClosed()
     let granted = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
@@ -2432,7 +2531,7 @@ final class AppModel: ObservableObject {
       recovering.panelWatch = nil
       return cancelled
     }
-    guard watcherCancelled(by: { recovering.watchPanel(of: 0, opened: []) }),
+    guard watcherCancelled(by: { recovering.watchPanel() }),
       watcherCancelled(by: { recovering.reveal() }),
       watcherCancelled(by: { native.reveal() }),
       watcherCancelled(by: { native.onExternalReveal?() }) else {

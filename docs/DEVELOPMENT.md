@@ -105,7 +105,7 @@ Scripts/test-dropdown-ui.sh \
 
 This check copies placements into an isolated test identity and adds disposable
 sources. It checks menu opening, restoration, hidden-item visibility, launcher
-toggles, Settings cancellation, and cleanup. Unit and smoke tests alone do not
+toggles, Settings during handoff, and cleanup. Unit and smoke tests alone do not
 verify the native interaction. See the [MVP report](MVP_REPORT.md) for acceptance
 results and remaining limitations.
 
@@ -134,8 +134,10 @@ For `visibilityChanged`, compare the scanner's WindowServer observation with
 the later targeted read. `nativeVisibilityChange` records `becameOnscreen` or
 `becameOffscreen` for the first mismatch. `bundleIdentifier` identifies that
 source's owner when available and valid. This comparison requires a unique
-window with the same process on both reads. It adds no queries or stored
-window IDs. A mismatch alone cannot establish what caused the change or
+window with the same process on both reads. While concealed, a Control Center
+visibility mismatch gets one more targeted inspection after 80 ms. A changed
+generation or stale inventory invalidates the result. No window IDs are stored.
+A mismatch alone cannot establish what caused the change or
 whether it lasted. Older records can omit these fields. To exercise the
 reveal and history readback with TrayNook quit, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.

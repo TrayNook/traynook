@@ -504,7 +504,7 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
   private func checkActivation(_ source: ClassifiedSourceItem,
     native: NativeMenuBarController, secondary: Bool) async throws {
     try "".write(to: eventsURL, atomically: true, encoding: .utf8)
-    let observer = NativeMenuInteraction(processIdentifier: source.observation.processIdentifier)
+    let observer = await NativeMenuInteraction(processIdentifier: source.observation.processIdentifier)
     defer { observer?.cancel() }
     do { try await native.activate(source, secondary: secondary) }
     catch NativeMenuActionError.responseTimedOut {

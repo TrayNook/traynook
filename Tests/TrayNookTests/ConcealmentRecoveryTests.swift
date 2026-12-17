@@ -9,6 +9,42 @@ import Testing
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct ConcealmentRecoveryTests {
+  @Test("The gear opens immediately during native work without enabling a second action")
+  func openWhileBusy() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.busy = true
+    model.dropdownOpened()
+    #expect(model.dropdownShown && model.busy && !model.canApplyLayout)
+    #expect(model.dropdownGuidance != nil)
+    model.dropdownClosed()
+    #expect(!model.dropdownShown && model.busy)
+  }
+
+  @Test("A populated dropdown explains a failed inventory and clears guidance after recovery")
+  func disabledDropdownGuidance() throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    try #require(!model.dropdownItems.isEmpty)
+    model.scanComplete = false
+    #expect(model.dropdownGuidance != nil)
+    model.scanComplete = true
+    #expect(model.dropdownGuidance == nil)
+  }
+
+  @Test("An empty dropdown never starts native layout work")
+  func noHiddenItems() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.reveal()
+    model.layout.items = []
+    model.dropdownOpened()
+    #expect(model.dropdownShown && !model.busy)
+  }
+
   @Test("One accepted scan publishes all layout additions and removals together")
   func batchesLayoutChanges() {
     let fixture = Fixture()

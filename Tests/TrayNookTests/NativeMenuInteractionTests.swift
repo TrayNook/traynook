@@ -6,6 +6,54 @@ import Testing
 @Suite("Native interaction lifetime")
 @MainActor
 struct NativeMenuInteractionTests {
+  @Test("A production handoff releases the foreground wait without inferring dismissal")
+  func foregroundBudget() {
+    for observed in [false, true] {
+      #expect(!NativeMenuInteraction.shouldTransferObservation(elapsed: .milliseconds(1499),
+        observed: observed, retaining: true))
+      #expect(NativeMenuInteraction.shouldTransferObservation(elapsed: .milliseconds(1500),
+        observed: observed, retaining: true))
+    }
+    #expect(!NativeMenuInteraction.shouldTransferObservation(elapsed: .seconds(2),
+      observed: true, retaining: false))
+    #expect(NativeMenuInteraction.shouldTransferObservation(elapsed: .seconds(60),
+      observed: true, retaining: false))
+  }
+
+  @Test("An unknown interface times out without returning the item")
+  func unobservedAction() async {
+    var now = ContinuousClock.now
+    let result = await MenuHandoff.waitForReturn(dismissed: false, isPending: { true },
+      sample: { .unknown }, observing: { _ in Issue.record("No interface was observed") },
+      ready: { true }, now: { now }, pause: { now = now.advanced(by: .seconds(60)) })
+    #expect(!result)
+  }
+
+  @Test("A long menu must close and the pointer must settle before automatic return")
+  func backgroundReturn() async {
+    var now = ContinuousClock.now
+    var tick = 0
+    var transitions: [Bool] = []
+    let result = await MenuHandoff.waitForReturn(dismissed: false, isPending: { tick < 6 },
+      sample: { tick < 3 ? .open : .dismissed }, observing: { transitions.append($0) },
+      ready: { tick >= 4 }, now: { now }, pause: {
+        tick += 1
+        now = now.advanced(by: .seconds(45))
+      })
+    #expect(result && tick == 4)
+    #expect(transitions == [true, false])
+  }
+
+  @Test("A watcher superseded during a window read never restores the next interaction")
+  func replacedWhileReading() async {
+    var pending = true
+    let ready = await MenuHandoff.waitForReturn(dismissed: false, isPending: { pending },
+      sample: { pending = false; return .dismissed },
+      observing: { _ in Issue.record("Retired watcher published stale state") },
+      ready: { true }, pause: {})
+    #expect(!ready)
+  }
+
   @Test("Custom status-level panels are observed without treating source icons as panels")
   func statusLevelPanels() {
     let layer = Int(CGWindowLevelForKey(.statusWindow))

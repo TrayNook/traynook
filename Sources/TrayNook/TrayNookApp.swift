@@ -209,23 +209,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let keyboardEntry = Self.focusesDropdownSettings(for: NSApp.currentEvent?.type,
       voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
     let previousApplication = NSWorkspace.shared.frontmostApplication
-    model.openDropdown { [weak self] in
-      Task { @MainActor [weak self] in
-        guard let self, self.dropdownRequest == request, let button = self.launcher.button else { return }
-        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        guard foreground == previousApplication?.processIdentifier || foreground == getpid() else {
-          self.model.dropdownClosed()
-          return
-        }
-        self.dropdownPreviousApplication = NSWorkspace.shared.frontmostApplication
-        let width = min(700, (button.window?.screen?.visibleFrame.width ?? 700) - 40)
-        self.startDropdownEscapeMonitoring()
-        let ownsKeyboard = await self.popover.showDropdown(content: DropdownView(model: self.model, maximumWidth: width,
-          focusesSettings: keyboardEntry, onDismiss: { [weak self] in self?.dismissDropdown(restoringFocus: true) }),
-          relativeTo: button, activating: true, shouldPresent: { [weak self] in self?.dropdownRequest == request })
-        guard self.dropdownRequest == request else { return }
-        if !ownsKeyboard { self.dismissDropdown(restoringFocus: true) }
+    modelLog.notice("tray click: busy=\(self.model.busy) pending=\(self.model.native.hasPendingActivation) concealed=\(self.model.concealed)")
+    Task { @MainActor [weak self] in
+      guard let self, self.dropdownRequest == request, let button = self.launcher.button else { return }
+      let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      guard foreground == previousApplication?.processIdentifier || foreground == getpid() else { return }
+      self.dropdownPreviousApplication = previousApplication
+      let width = min(700, (button.window?.screen?.visibleFrame.width ?? 700) - 40)
+      let ownsKeyboard = await self.popover.showDropdown(content: DropdownView(model: self.model, maximumWidth: width,
+        focusesSettings: keyboardEntry, onDismiss: { [weak self] in self?.dismissDropdown(restoringFocus: true) }),
+        relativeTo: button, activating: true, shouldPresent: { [weak self] in self?.dropdownRequest == request })
+      guard self.dropdownRequest == request else { return }
+      guard ownsKeyboard, self.popover.isShown else {
+        self.dismissDropdown(restoringFocus: true)
+        return
       }
+      self.startDropdownEscapeMonitoring()
+      self.model.dropdownOpened()
     }
   }
 
@@ -278,7 +278,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     model.selectedTab = 0
     dropdownRequest += 1
     popover.performClose(nil)
-    if model?.busy == true { model.reveal() }
     if settingsWindow == nil {
       let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 540),
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)

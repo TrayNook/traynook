@@ -72,7 +72,7 @@ import ApplicationServices
         }
         try await Task.sleep(for: .milliseconds(50))
       }
-      guard let interaction = NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
+      guard let interaction = await NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
         print("FAILED: Menu notification registration."); return
       }
       defer { interaction.cancel() }
@@ -84,7 +84,7 @@ import ApplicationServices
       }
       print("PASS: Menu dismissal was observed while the existing ordinary window stayed visible.")
 
-      guard let noOpen = NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
+      guard let noOpen = await NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
         print("FAILED: No-open registration."); return
       }
       defer { noOpen.cancel() }
@@ -96,7 +96,7 @@ import ApplicationServices
       }
       print("PASS: No menu returns false after about 1.5 seconds.")
 
-      guard let cancellation = NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
+      guard let cancellation = await NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
         print("FAILED: Cancellation registration."); return
       }
       defer { cancellation.cancel() }

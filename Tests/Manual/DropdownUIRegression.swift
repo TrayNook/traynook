@@ -285,7 +285,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           && self.fixtureOnscreen(pid: fixture.processIdentifier) == true
           && self.fixtureOnscreen(pid: sentinel.processIdentifier) == false
       }
-      // A tray click waits for the launch operation to finish before opening the dropdown.
+      // The gear is usable even if launch placement is still finishing.
       guard let initialLauncher = find("Open TrayNook", in: application) else {
         throw CheckFailure("Production launcher is not accessible after concealment.")
       }
@@ -391,19 +391,19 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       print("PASS: no other-source reveal observed by independent 120Hz sentinel; selected source stayed right of notch and menu stayed fully onscreen")
       print("PASS: production restored concealment after dismissal and retained it through another poll")
 
-      // A second, deliberately longer disposable menu lets Settings interrupt
+      // A second, deliberately longer disposable menu lets Settings open during
       // the real production handoff. Only the test fixture reads this control.
       try Data().write(to: directory.appendingPathComponent("hold-menu"))
       try "".write(to: eventsURL, atomically: true, encoding: .utf8)
       guard let toggle = find("Open TrayNook", in: application) else { throw CheckFailure("Launcher disappeared.") }
-      try press(toggle, description: "launcher before cancellation check")
-      try await wait("proxy before cancellation check", seconds: 5) {
+      try press(toggle, description: "launcher before Settings check")
+      try await wait("proxy before Settings check", seconds: 5) {
         self.button(self.fixtureName, in: application) != nil
       }
       guard let secondProxy = button(fixtureName, in: application) else { throw CheckFailure("Fixture proxy unavailable.") }
       try await armHandoffMonitor()
       let repeatedActivationStarted = ProcessInfo.processInfo.systemUptime
-      try press(secondProxy, description: "fixture proxy before Settings interruption")
+      try press(secondProxy, description: "fixture proxy before opening Settings")
       try await wait("held fixture menu opened", seconds: 10) {
         self.events().contains("menu-open\n") && !self.events().contains("menu-close\n")
       }
@@ -425,31 +425,37 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         throw CheckFailure("Repeated activation did not retain exactly one live native menu action.")
       }
       print("PASS: repeated proxy activation stayed selective, delivered exactly one action, and retained safe source/menu geometry")
-      // Settings deliberately reveals items. End the selective-handoff witness
-      // immediately before that explicit user action, not before verification.
-      try FileManager.default.removeItem(at: signal("watch-hidden"))
-      if let settings = find("Open Settings", in: application, role: kAXMenuItemRole as String) {
-        try press(settings, description: "production Open Settings menu item during handoff")
-      } else {
-        try await reopenSettings(for: production)
+      // Exercise the real launcher during the five-second menu, then the gear.
+      // Keep the independent sentinel armed across both actions.
+      let start = ContinuousClock.now
+      try press(toggle, description: "launcher during native handoff")
+      try await wait("gear while the native handoff is pending", seconds: 1) {
+        self.button("Open Settings", in: application).map(self.isEnabled) == true
       }
-      try await wait("Settings cancelled the active native handoff", seconds: 6) {
-        guard let hide = self.button("Resume Layout", in: application) else { return false }
-        return self.isEnabled(hide) && self.fixtureOnscreen(pid: fixture.processIdentifier) == true
+      let elapsed = start.duration(to: .now)
+      guard elapsed < .seconds(1), let gear = button("Open Settings", in: application) else {
+        throw CheckFailure("Dropdown waited for the native handoff.")
+      }
+      print("Launcher to accessible gear during handoff: \(elapsed) including AX polling")
+      try press(gear, description: "Settings gear during handoff")
+      try await wait("Settings available during handoff", seconds: 2) {
+        self.button("Open Settings", in: application) == nil
+          && (self.button("Stop and Show All", in: application) != nil
+            || self.button("Show All Temporarily", in: application) != nil)
       }
       guard NSRunningApplication.runningApplications(withBundleIdentifier: appID).count == 1 else {
         throw CheckFailure("Settings reopening created duplicate app instances.")
       }
       try await wait("held native menu dismissed", seconds: 7) { self.events().contains("menu-close\n") }
-      let cancelledDeadline = Date().addingTimeInterval(4)
-      while Date() < cancelledDeadline {
-        guard let hide = button("Resume Layout", in: application), isEnabled(hide),
-          fixtureOnscreen(pid: fixture.processIdentifier) == true else {
-          throw CheckFailure("The cancelled handoff rehides items or leaves Settings disabled after dismissal.")
-        }
-        try await Task.sleep(for: .milliseconds(200))
+      try await wait("selected source returned after dismissal", seconds: 8) {
+        guard let show = self.button("Show All Temporarily", in: application) else { return false }
+        return self.isEnabled(show) && self.fixtureOnscreen(pid: fixture.processIdentifier) == false
       }
-      print("PASS: Settings interrupted an active fixture menu, retained one app instance, and prevented later automatic hiding")
+      try requireHiddenSentinel()
+      guard events().components(separatedBy: "\n").filter({ $0 == "action" }).count == 1 else {
+        throw CheckFailure("Opening Settings replayed the native action.")
+      }
+      print("PASS: Settings preserved the active handoff and the saved layout through dismissal")
       return 0
     } catch {
       print("FAILED: \(error.localizedDescription)")
@@ -511,16 +517,6 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         print("Fixture menu geometry: source=\(NSStringFromRect(geometry.source)), menu=\(NSStringFromRect(geometry.menu)), safe-status=\(NSStringFromRect(geometry.safeStatusArea)), display=\(NSStringFromRect(geometry.display))")
       }
       return 1
-    }
-  }
-
-  private func reopenSettings(for production: Process) async throws {
-    let configuration = NSWorkspace.OpenConfiguration()
-    configuration.createsNewApplicationInstance = false
-    let reopened = try await NSWorkspace.shared.openApplication(
-      at: directory.appendingPathComponent("App.app"), configuration: configuration)
-    guard reopened.processIdentifier == production.processIdentifier else {
-      throw CheckFailure("Reopening Settings created a second production process.")
     }
   }
 
