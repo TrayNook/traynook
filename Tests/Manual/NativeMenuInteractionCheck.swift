@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-/// A real cross-process Accessibility check. It opens only its own disposable
+/// A cross-process menu check. It opens only its own disposable
 /// window and menu, generates no pointer input, and creates no status items.
 @MainActor final class MenuCheckDelegate: NSObject, NSApplicationDelegate {
   let signal: URL
@@ -24,7 +24,7 @@ import ApplicationServices
       try? Data().write(to: signal.appendingPathExtension("ready"))
       Timer.scheduledTimer(timeInterval: 0.05, target: self,
         selector: #selector(openMenu(_:)), userInfo: nil, repeats: true)
-      Timer.scheduledTimer(timeInterval: 10, target: NSApp!,
+      Timer.scheduledTimer(timeInterval: 15, target: NSApp!,
         selector: #selector(NSApplication.terminate(_:)), userInfo: nil, repeats: false)
     } else {
       Task { await check() }
@@ -32,15 +32,20 @@ import ApplicationServices
   }
 
   @objc private func openMenu(_ timer: Timer) {
-    guard FileManager.default.fileExists(atPath: signal.path) else { return }
-    timer.invalidate()
+    let held = FileManager.default.fileExists(atPath: signal.appendingPathExtension("hold").path)
+    if held {
+      timer.invalidate()
+    } else {
+      guard FileManager.default.fileExists(atPath: signal.path) else { return }
+      try? FileManager.default.removeItem(at: signal)
+    }
     let menu = NSMenu()
     menu.addItem(withTitle: "TrayNook disposable menu check", action: nil, keyEquivalent: "")
-    let close = Timer(timeInterval: 0.25, target: menu,
+    let close = Timer(timeInterval: held ? 2.5 : 0.25, target: menu,
       selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
     RunLoop.main.add(close, forMode: .common)
     menu.popUp(positioning: nil, at: NSPoint(x: 100, y: 100), in: nil)
-    try? Data().write(to: signal.appendingPathExtension("closed"))
+    try? Data().write(to: signal.appendingPathExtension(held ? "returned" : "closed"))
   }
 
   private func check() async {
@@ -52,7 +57,8 @@ import ApplicationServices
       exit(succeeded ? EXIT_SUCCESS : EXIT_FAILURE)
     }
     do {
-      guard AXIsProcessTrusted() else {
+      let useNotifications = !CommandLine.arguments.contains("--windows-only")
+      guard !useNotifications || AXIsProcessTrusted() else {
         print("FAILED: Allow Accessibility for the terminal running this check.")
         return
       }
@@ -72,9 +78,17 @@ import ApplicationServices
         }
         try await Task.sleep(for: .milliseconds(50))
       }
-      guard let interaction = await NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
-        print("FAILED: Menu notification registration."); return
+      func observe() async throws -> NativeMenuInteraction {
+        guard let interaction = await NativeMenuInteraction(processIdentifier: child.processIdentifier,
+          observeMenuNotifications: useNotifications),
+          interaction.observingMenuNotifications == useNotifications else {
+          throw NSError(domain: "TrayNook.MenuCheck", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Unexpected menu notification registration state."
+          ])
+        }
+        return interaction
       }
+      let interaction = try await observe()
       defer { interaction.cancel() }
       try Data().write(to: signal)
       guard await interaction.waitForDismissal(),
@@ -84,9 +98,29 @@ import ApplicationServices
       }
       print("PASS: Menu dismissal was observed while the existing ordinary window stayed visible.")
 
-      guard let noOpen = await NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
-        print("FAILED: No-open registration."); return
+      let held = try await observe()
+      defer { held.cancel() }
+      try Data().write(to: signal.appendingPathExtension("hold"))
+      let start = ContinuousClock.now
+      let returned = signal.appendingPathExtension("returned")
+      guard await !held.waitForDismissal(retainingObservationOnTimeout: true),
+        held.observedInterface, start.duration(to: .now) >= .milliseconds(1500),
+        !FileManager.default.fileExists(atPath: returned.path) else {
+        print("FAILED: A held menu did not survive the foreground timeout."); return
       }
+      while await !held.dismissalObserved() {
+        guard start.duration(to: .now) < .seconds(5) else {
+          print("FAILED: No dismissal after observation transfer."); return
+        }
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      guard FileManager.default.fileExists(atPath: returned.path),
+        ordinaryWindowIsVisible(windowID, owner: child.processIdentifier) else {
+        print("FAILED: The held menu was returned before dismissal or its owner exited."); return
+      }
+      print("PASS: A held menu survived the foreground timeout and returned after dismissal.")
+
+      let noOpen = try await observe()
       defer { noOpen.cancel() }
       let started = ContinuousClock.now
       let unexpectedClose = await noOpen.waitForDismissal()
@@ -96,9 +130,7 @@ import ApplicationServices
       }
       print("PASS: No menu returns false after about 1.5 seconds.")
 
-      guard let cancellation = await NativeMenuInteraction(processIdentifier: child.processIdentifier) else {
-        print("FAILED: Cancellation registration."); return
-      }
+      let cancellation = try await observe()
       defer { cancellation.cancel() }
       let waiting = Task { await cancellation.waitForDismissal() }
       try await Task.sleep(for: .milliseconds(100))

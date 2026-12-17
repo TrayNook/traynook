@@ -79,16 +79,35 @@ signature, launcher, and Settings without requesting permissions, changing the
 layout, or saving preferences. `--diagnose` reports permission state and
 aggregate inventory/capture metrics without saving images.
 
-Native checks require a logged-in GUI session and Accessibility. Quit TrayNook
-first and leave keyboard and pointer input idle. The scripts use disposable
-TrayNook fixtures:
+Quit TrayNook and leave the keyboard and pointer idle for native checks in a
+logged-in GUI session. The following checks use disposable fixtures and work
+without Accessibility. The menu check watches a short menu and a held menu
+through WindowServer, including the transfer after 1.5 seconds. Each window
+read has a 250 ms budget. A timeout alone cannot confirm dismissal.
+
+```sh
+Scripts/test-native-boundary.sh
+Scripts/test-native-menu.sh --windows-only
+TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel
+```
+
+The AppKit suite simulates a previous display to test stale inventory after a
+switch. With two connected displays, also set `TRAYNOOK_MULTIDISPLAY_TESTS=1`
+to check the switch using both screens' actual bounds.
+
+The remaining checks require Accessibility for the invoking terminal. The
+default menu check verifies registration with both normal and suppressed
+notification delivery.
 
 ```sh
 Scripts/test-native-menu.sh
-Scripts/test-native-boundary.sh
+Scripts/test-native-movement.sh
 Scripts/test-native-movement.sh --clipped
 Scripts/test-native-movement.sh --pointer-motion
+Scripts/test-native-movement.sh --reorder
+Scripts/test-native-movement.sh --relaunch-pair
 Scripts/test-native-cancellation.sh
+Scripts/test-native-placement.sh
 ```
 
 The `--clipped` check requires macOS to actually clip the fixture; it fails if

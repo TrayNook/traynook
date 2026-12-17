@@ -8,11 +8,20 @@ import InventoryIdentityCore
 final class NativeMenuInteraction {
   private let processIdentifier: Int32
   private let ownerApplication: NSRunningApplication?
+  typealias WindowReader = LatestRead<(pid: Int32, rows: [CGRect]), WindowSnapshot?>
+  // Share one lane across handoffs so a stalled WindowServer call cannot
+  // accumulate a worker per activation. A missed sample proves nothing.
+  private static let sharedWindows = WindowReader(label: "TrayNook.MenuWindows",
+    timeout: .milliseconds(250), qos: .userInitiated) { query in
+      snapshot(of: query.pid, rows: query.rows)
+    }
+  private let windows: WindowReader
   private var dismissalState: DismissalState
   private var registration: Registration?
   private var openMenus: [AXUIElement] = []
   private var cancelled = false
   var observedInterface: Bool { dismissalState.observedInterface }
+  var observingMenuNotifications: Bool { registration != nil }
 
   // The AX handles have a single owner at each stage. Register on a worker,
   // attach and detach on the main run loop, then unregister on a worker.
@@ -27,13 +36,15 @@ final class NativeMenuInteraction {
   }
 
   /// Finish registration before clicking so even a short-lived menu is observed.
-  init?(processIdentifier: Int32) async {
+  init?(processIdentifier: Int32, observeMenuNotifications: Bool = true,
+    windows: WindowReader = NativeMenuInteraction.sharedWindows) async {
     guard processIdentifier > 0 else { return nil }
     self.processIdentifier = processIdentifier
     ownerApplication = NSRunningApplication(processIdentifier: processIdentifier)
-    let baseline = await Self.readWindows(of: processIdentifier, rows: Self.menuBarRows())
+    self.windows = windows
+    let baseline = await windows.read((processIdentifier, Self.menuBarRows())) ?? nil
     dismissalState = DismissalState(windowsBefore: baseline?.visibleIDs)
-    guard !Task.isCancelled else { return }
+    guard observeMenuNotifications, !Task.isCancelled else { return }
     let application = AXUIElementCreateApplication(processIdentifier)
     guard AXUIElementSetMessagingTimeout(application, 0.2) == .success else { return }
     var created: AXObserver?
@@ -72,26 +83,27 @@ final class NativeMenuInteraction {
   func waitForDismissal(retainingObservationOnTimeout: Bool = false) async -> Bool {
     defer { if !retainingObservationOnTimeout || Task.isCancelled { cancel() } }
     let started = ContinuousClock.now
-    while !cancelled && !Task.isCancelled {
-      if await dismissalObserved() { return true }
-      // The caller transfers this observer to a background watcher after timeout.
-      if Self.shouldTransferObservation(elapsed: started.duration(to: .now),
-        observed: observedInterface, retaining: retainingObservationOnTimeout) { return false }
-      do { try await Task.sleep(for: .milliseconds(50)) }
-      catch { cancel(); return false }
+    var deadline: ContinuousClock.Instant {
+      started.advanced(by: Self.observationLimit(observed: observedInterface, retaining: retainingObservationOnTimeout))
     }
-    cancel()
+    // On timeout the caller can transfer this observer to a background watcher.
+    while !cancelled && !Task.isCancelled && ContinuousClock.now < deadline {
+      if await dismissalObserved(until: deadline) { return true }
+      guard !cancelled, ContinuousClock.now < deadline else { break }
+      do { try await ContinuousClock().sleep(until: min(deadline, .now.advanced(by: .milliseconds(50)))) }
+      catch { break }
+    }
     return false
   }
 
-  static func shouldTransferObservation(elapsed: Duration, observed: Bool, retaining: Bool) -> Bool {
+  static func observationLimit(observed: Bool, retaining: Bool) -> Duration {
     // The production watcher owns long-lived menus. Standalone callers wait for a real close.
-    elapsed >= (observed && !retaining ? .seconds(60) : .milliseconds(1500))
+    observed && !retaining ? .seconds(60) : .milliseconds(1500)
   }
 
-  func dismissalObserved() async -> Bool {
+  func dismissalObserved(until deadline: ContinuousClock.Instant? = nil) async -> Bool {
     guard !cancelled else { return false }
-    let snapshot = await Self.readWindows(of: processIdentifier, rows: Self.menuBarRows())
+    let snapshot = await windows.read((processIdentifier, Self.menuBarRows()), until: deadline) ?? nil
     guard !cancelled, !Task.isCancelled else { return false }
     return dismissalState.dismissed(currentWindows: snapshot?.visibleIDs,
       candidatePanels: snapshot?.panelIDs, candidateNormalWindows: snapshot?.normalWindowIDs ?? [],
@@ -121,11 +133,6 @@ final class NativeMenuInteraction {
       return CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width,
         height: max(NSStatusBar.system.thickness, screen.safeAreaInsets.top))
     }
-  }
-
-  private nonisolated static func readWindows(of pid: Int32, rows: [CGRect]) async -> WindowSnapshot? {
-    guard !Task.isCancelled else { return nil }
-    return snapshot(of: pid, rows: rows)
   }
 
   private nonisolated static func snapshot(of pid: Int32, rows: [CGRect]) -> WindowSnapshot? {

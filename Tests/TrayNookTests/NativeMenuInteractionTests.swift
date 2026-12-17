@@ -9,15 +9,32 @@ struct NativeMenuInteractionTests {
   @Test("A production handoff releases the foreground wait without inferring dismissal")
   func foregroundBudget() {
     for observed in [false, true] {
-      #expect(!NativeMenuInteraction.shouldTransferObservation(elapsed: .milliseconds(1499),
-        observed: observed, retaining: true))
-      #expect(NativeMenuInteraction.shouldTransferObservation(elapsed: .milliseconds(1500),
-        observed: observed, retaining: true))
+      #expect(NativeMenuInteraction.observationLimit(observed: observed, retaining: true) == .milliseconds(1500))
     }
-    #expect(!NativeMenuInteraction.shouldTransferObservation(elapsed: .seconds(2),
-      observed: true, retaining: false))
-    #expect(NativeMenuInteraction.shouldTransferObservation(elapsed: .seconds(60),
-      observed: true, retaining: false))
+    #expect(NativeMenuInteraction.observationLimit(observed: false, retaining: false) == .milliseconds(1500))
+    #expect(NativeMenuInteraction.observationLimit(observed: true, retaining: false) == .seconds(60))
+  }
+
+  @Test("An unresponsive WindowServer cannot hold a handoff or prove menu dismissal",
+    .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
+  func stalledWindowRead() async throws {
+    let gate = DispatchSemaphore(value: 0)
+    let reader = NativeMenuInteraction.WindowReader(label: "test.menuWindows", timeout: .milliseconds(220)) { _ in
+      _ = gate.wait(timeout: .now() + 5)
+      return .init(visibleIDs: [], panelIDs: [], normalWindowIDs: [])
+    }
+    defer { reader.shutdown(); gate.signal() }
+    let start = ContinuousClock.now
+    let created = await NativeMenuInteraction(processIdentifier: ProcessInfo.processInfo.processIdentifier,
+      observeMenuNotifications: false, windows: reader)
+    let interaction = try #require(created)
+    defer { interaction.cancel() }
+    #expect(start.duration(to: .now) < .seconds(1))
+    let waiting = ContinuousClock.now
+    #expect(await !interaction.waitForDismissal(retainingObservationOnTimeout: true))
+    let elapsed = waiting.duration(to: .now)
+    #expect(elapsed >= .milliseconds(1500) && elapsed < .seconds(2))
+    #expect(!interaction.observedInterface)
   }
 
   @Test("An unknown interface times out without returning the item")

@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
-# Requires a macOS GUI session and Accessibility for the invoking terminal.
+# Requires a macOS GUI session. Only --windows-only runs without Accessibility.
 # Briefly opens a disposable menu; it never moves or clicks the pointer.
-if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --compile-only ) ]]; then
-  echo "Usage: Scripts/test-native-menu.sh [--compile-only]" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --compile-only && "$1" != --windows-only ) ]]; then
+  echo "Usage: Scripts/test-native-menu.sh [--compile-only | --windows-only]" >&2
   exit 2
 fi
 repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,8 +37,14 @@ for variant in NativeMenuInteraction WithoutMenuNotifications; do
   fi
   swiftc -swift-version 6 -parse-as-library -I "$check_dir" \
     "$check_dir/InventoryIdentityCore.o" "$source" \
+    "$repo_dir/Sources/TrayNook/WindowMetadataReader.swift" \
     "$repo_dir/Tests/Manual/NativeMenuInteractionCheck.swift" \
     -o "$check_dir/$variant"
+  if [[ "${1:-}" == --windows-only ]]; then
+    echo "Checking native menu dismissal using only WindowServer"
+    "$check_dir/$variant" "$check_dir/$variant-start" --windows-only
+    exit 0
+  fi
 done
 if [[ "${1:-}" == --compile-only ]]; then exit 0; fi
 
