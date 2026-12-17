@@ -8,15 +8,24 @@ import Testing
 struct NativeRestorationValidationTests {
   private let frame = ItemFrame(x: 1200, y: 6, width: 24, height: 24)
 
+  @Test("Nested scans share the remaining verification budget")
+  func nestedDeadline() {
+    let now = ContinuousClock.now
+    #expect(NativeMenuBarController.scanBudget(until: now, now: now) == nil)
+    #expect(NativeMenuBarController.scanBudget(until: now.advanced(by: .milliseconds(5)), now: now) == nil)
+    #expect(NativeMenuBarController.scanBudget(until: now.advanced(by: .milliseconds(125)), now: now) == 0.125)
+    #expect(NativeMenuBarController.scanBudget(until: now.advanced(by: .seconds(5)), now: now) == 2)
+  }
+
   @Test("Restoration rebinds only the selected source between fresh native states")
-  func selectedOnlyRead() throws {
+  func selectedOnlyRead() async throws {
     let source = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
       frame: frame, isOnscreen: true)
     let unrelated = StatusWindowState(processIdentifier: 200, windowIdentifier: 20,
       frame: ItemFrame(x: 1250, y: 6, width: 24, height: 24), isOnscreen: true)
     var stages: [String] = []
     // The unrelated owner can have unavailable AX; its native window remains verifiable.
-    let result = try NativeMenuBarController.readSelectedRestoration(readState: {
+    let result = try await NativeMenuBarController.readSelectedRestoration(readState: {
       stages.append("native")
       return [source, unrelated]
     }, rebindSelected: {
@@ -28,16 +37,16 @@ struct NativeRestorationValidationTests {
   }
 
   @Test("A selected AX failure never authorizes restoration")
-  func selectedFailureBlocks() {
-    #expect(throws: NativeMenuActionError.inventoryUnavailable) {
-      try NativeMenuBarController.readSelectedRestoration(readState: { 1 }, rebindSelected: {
+  func selectedFailureBlocks() async {
+    await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try await NativeMenuBarController.readSelectedRestoration(readState: { 1 }, rebindSelected: {
         throw NativeMenuActionError.inventoryUnavailable
       })
     }
   }
 
   @Test("Changed native bindings, geometry, or visibility invalidate selected AX results")
-  func changedNativeStateBlocks() {
+  func changedNativeStateBlocks() async {
     let before = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
       frame: frame, isOnscreen: true)
     let changes = [
@@ -49,8 +58,8 @@ struct NativeRestorationValidationTests {
     ]
     for changed in changes {
       var reads = 0
-      #expect(throws: NativeMenuActionError.inventoryUnavailable) {
-        try NativeMenuBarController.readSelectedRestoration(readState: {
+      await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+        try await NativeMenuBarController.readSelectedRestoration(readState: {
           reads += 1
           return reads == 1 ? before : changed
         }, rebindSelected: { frame })
@@ -79,7 +88,7 @@ struct NativeRestorationValidationTests {
       try await NativeMenuBarController.moveSelectedReturn(from: frame, waitForIdle: {
         idleChecks += 1
       }, revalidate: {
-        let verified = try NativeMenuBarController.readSelectedRestoration(readState: { windows },
+        let verified = try await NativeMenuBarController.readSelectedRestoration(readState: { windows },
           rebindSelected: {
             if attempts == 1 { windows = [moved] }
             return frame

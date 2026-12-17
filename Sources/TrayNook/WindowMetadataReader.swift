@@ -32,19 +32,28 @@ struct WindowMetadata: Equatable, Sendable {
   }
 }
 
+typealias WindowMetadataReader = LatestRead<[UInt32], [WindowMetadata]>
+
+extension LatestRead where Input == [UInt32], Output == [WindowMetadata] {
+  static var defaultReadTimeout: Duration { .seconds(1) }
+
+  convenience init(timeout: Duration = defaultReadTimeout, load: @escaping Load = WindowMetadata.read) {
+    self.init(label: "TrayNook.WindowMetadata", timeout: timeout, load: load)
+  }
+}
+
 /// One blocking query runs on a serial queue; only the newest pending request survives.
 @MainActor
-final class WindowMetadataReader {
-  typealias Load = @Sendable ([UInt32]) -> [WindowMetadata]
-  static let defaultReadTimeout: Duration = .seconds(1)
+final class LatestRead<Input: Sendable, Output: Sendable> {
+  typealias Load = @Sendable (Input) -> Output
   private struct Request {
     let id: UUID
-    let windowIDs: [UInt32]
+    let input: Input
     let deadline: ContinuousClock.Instant
     let deadlineTask: Task<Void, Never>
-    var continuation: CheckedContinuation<[WindowMetadata]?, Never>?
+    var continuation: CheckedContinuation<Output?, Never>?
   }
-  private let queue = DispatchQueue(label: "TrayNook.WindowMetadata", qos: .utility)
+  private let queue: DispatchQueue
   private let load: Load
   private let timeout: Duration
   private var active: Request?
@@ -52,23 +61,25 @@ final class WindowMetadataReader {
   private var stopped = false
   private var latestRequestID: UUID?
 
-  init(timeout: Duration = defaultReadTimeout, load: @escaping Load = WindowMetadata.read) {
+  init(label: String, timeout: Duration, qos: DispatchQoS = .utility, load: @escaping Load) {
+    queue = DispatchQueue(label: label, qos: qos)
     self.timeout = timeout
     self.load = load
   }
 
-  func read(_ windowIDs: [UInt32]) async -> [WindowMetadata]? {
+  func read(_ input: Input, until limit: ContinuousClock.Instant? = nil) async -> Output? {
     let id = UUID()
-    let result: [WindowMetadata]? = await withTaskCancellationHandler {
+    let result: Output? = await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
         guard !stopped, !Task.isCancelled else { continuation.resume(returning: nil); return }
-        let deadline = ContinuousClock.now.advanced(by: timeout)
+        let defaultDeadline = ContinuousClock.now.advanced(by: timeout)
+        let deadline = min(limit ?? defaultDeadline, defaultDeadline)
         let deadlineTask = Task { [weak self] in
           do { try await ContinuousClock().sleep(until: deadline) }
           catch { return }
           self?.cancel(id)
         }
-        let request = Request(id: id, windowIDs: windowIDs, deadline: deadline,
+        let request = Request(id: id, input: input, deadline: deadline,
           deadlineTask: deadlineTask, continuation: continuation)
         latestRequestID = id
         if active == nil { start(request) }
@@ -120,15 +131,15 @@ final class WindowMetadataReader {
     }
     active = request
     let id = request.id
-    let windowIDs = request.windowIDs
+    let input = request.input
     let load = load
     queue.async { [weak self] in
-      let result = autoreleasepool { load(windowIDs) }
+      let result = autoreleasepool { load(input) }
       Task { @MainActor [weak self] in self?.finish(id, result: result) }
     }
   }
 
-  private func finish(_ id: UUID, result: [WindowMetadata]) {
+  private func finish(_ id: UUID, result: Output) {
     guard active?.id == id else { return }
     active?.deadlineTask.cancel()
     let fresh = active.map { ContinuousClock.now < $0.deadline } == true
