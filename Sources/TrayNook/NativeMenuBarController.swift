@@ -1937,6 +1937,17 @@ final class NativeMenuBarController: NSObject {
     try await interact(with: item, movingToHidden: toHidden, secondary: false)
   }
 
+  /// macOS slides the anchor out from under the dropped source. Overlap is
+  /// only a hint to defer the scan, never proof that the move succeeded.
+  static func reorderIsAnimating(source: StatusWindowBinding, anchor: StatusWindowBinding,
+    windows: [WindowMetadata]) -> Bool {
+    guard windows.count == 2,
+      let moved = windows.first(where: { $0.id == source.id && $0.pid == source.pid }),
+      let adjacent = windows.first(where: { $0.id == anchor.id && $0.pid == anchor.pid }),
+      moved.isVisible, adjacent.isVisible else { return false }
+    return moved.frame.intersects(adjacent.frame)
+  }
+
   /// Reorder visible sources without revealing or moving anything in the hidden section.
   func reorderMenuBarItems(_ ordered: [ClassifiedSourceItem]) async throws {
     guard ordered.count > 1 else { return }
@@ -2033,6 +2044,16 @@ final class NativeMenuBarController: NSObject {
       expected.insert(move.source, at: index)
       try await moveTargeted(source: source, anchor: anchor, fallback: anchor, token: token)
       let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+      // Avoid rescanning every owner's AX tree mid-animation. Reserve at
+      // least 300 ms of the same budget for mandatory full verification.
+      let animationLimit = deadline.advanced(by: .milliseconds(-300))
+      while ContinuousClock.now < animationLimit,
+        let pair = await metadataReader.read([source.id, anchor.id], until: animationLimit),
+        Self.reorderIsAnimating(source: source, anchor: anchor, windows: pair) {
+        try await ContinuousClock().sleep(until: min(animationLimit, .now.advanced(by: .milliseconds(20))))
+        try checkOperation(token)
+      }
+      try checkOperation(token)
       var verified = false
       repeat {
         current = try await readOrder(deadline: deadline)

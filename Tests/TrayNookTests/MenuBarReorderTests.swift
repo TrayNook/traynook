@@ -5,6 +5,27 @@ import Testing
 @testable import TrayNook
 
 @MainActor
+@Test("Only overlapping reorder targets defer full row verification while macOS animates the drop")
+func reorderAnimationHint() {
+  let source = NativeMenuBarController.StatusWindowBinding(id: 1, pid: 100, bundle: "example.source")
+  let anchor = NativeMenuBarController.StatusWindowBinding(id: 2, pid: 200, bundle: "example.anchor")
+  let moved = WindowMetadata(id: 1, pid: 100, frame: CGRect(x: 100, y: 0, width: 36, height: 24), isVisible: true)
+  func other(_ x: CGFloat, pid: Int32 = 200, visible: Bool = true) -> WindowMetadata {
+    WindowMetadata(id: 2, pid: pid, frame: CGRect(x: x, y: 0, width: 18, height: 24), isVisible: visible)
+  }
+  func animating(_ sample: [WindowMetadata]) -> Bool {
+    NativeMenuBarController.reorderIsAnimating(source: source, anchor: anchor, windows: sample)
+  }
+  #expect(animating([other(107), moved]))
+  #expect(animating([moved, other(135)]))
+  #expect(!animating([moved, other(136)]))
+  #expect(!animating([moved, other(82)]))
+  #expect(!animating([moved]))
+  #expect(!animating([moved, other(107, pid: 300)]))
+  #expect(!animating([moved, other(107, visible: false)]))
+}
+
+@MainActor
 @Test("Reorder binds an entire row from one read and rejects a replacement in the next phase")
 func reorderReadbackUsesOneSnapshot() throws {
   let row = ItemFrame(x: 0, y: 0, width: 1200, height: 24)
