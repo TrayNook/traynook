@@ -186,9 +186,9 @@ struct LayoutPreviewView: View {
       }
       .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
       .contentShape(Rectangle())
-      .help(help)
       .accessibilityElement(children: .combine)
       .accessibilityLabel(help)
+      .help(help)
       .accessibilityAddTraits(selected ? .isSelected : [])
       .overlay {
         if movable && model.canEdit {
@@ -293,13 +293,12 @@ private struct RowPlacementPicker: View, Equatable {
   }
 
   var body: some View {
-    Picker(L("Placement"), selection: Binding(get: { item.placement }, set: { placement in
+    Picker(L("Placement") + ": " + name, selection: Binding(get: { item.placement }, set: { placement in
       if enabled { model.setPlacement(item.id, placement) }
     })) {
       ForEach(Placement.allCases) { Text($0.title).tag($0) }
     }
     .labelsHidden().frame(width: 152)
-    .accessibilityLabel(L("Placement") + ": " + name)
     .disabled(!enabled)
   }
 }
