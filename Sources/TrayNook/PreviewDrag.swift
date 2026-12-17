@@ -6,6 +6,47 @@ final class PreviewDragPointer: ObservableObject {
   @Published var location = CGPoint.zero
 }
 
+/// Keep scrolling while the pointer is stationary at an edge. Coordinates
+/// are always measured in the flipped preview, even for an unflipped document.
+@MainActor
+final class PreviewEdgeScroll {
+  private var task: Task<Void, Never>?
+
+  static func step(at point: CGPoint, visible: CGRect) -> CGFloat {
+    guard !visible.isEmpty, point.x >= visible.minX, point.x <= visible.maxX,
+      point.y >= visible.minY - 16, point.y <= visible.maxY + 16 else { return 0 }
+    let edge = min(36, visible.height / 3)
+    let top = max(0, edge - (point.y - visible.minY))
+    let bottom = max(0, edge - (visible.maxY - point.y))
+    return max(-12, min(12, (bottom - top) / 3))
+  }
+
+  func start(surface: NSView?, onScroll: @escaping (CGPoint) -> Void) {
+    stop()
+    guard let surface else { return }
+    task = Task { [weak surface] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+        guard let surface, let window = surface.window, let scroll = surface.enclosingScrollView,
+          let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let point = surface.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let step = Self.step(at: point, visible: surface.convert(clip.bounds, from: clip))
+        guard step != 0 else { continue }
+        let proposed = clip.bounds.offsetBy(dx: 0, dy: document.isFlipped ? step : -step)
+        let origin = clip.constrainBoundsRect(proposed).origin
+        guard origin != clip.bounds.origin else { continue }
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+        onScroll(surface.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil))
+      }
+    }
+  }
+
+  func stop() { task?.cancel(); task = nil }
+  deinit { task?.cancel() }
+}
+
 /// The session outlives its source cell when a live move changes that cell's lane.
 @MainActor
 final class PreviewDragSession: NSObject, ObservableObject {
@@ -24,6 +65,7 @@ final class PreviewDragSession: NSObject, ObservableObject {
   private var eventMonitor: Any?
   private var observers: [NSObjectProtocol] = []
   private var cursorPushed = false
+  private let edgeScroll = PreviewEdgeScroll()
 
   func begin(_ key: String, layout: SavedLayout,
     commit: @escaping (String, Placement, String?) -> Bool) -> Bool {
@@ -58,6 +100,7 @@ final class PreviewDragSession: NSObject, ObservableObject {
   }
 
   func cancel() {
+    edgeScroll.stop()
     if let eventMonitor { NSEvent.removeMonitor(eventMonitor); self.eventMonitor = nil }
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
     observers.removeAll()
@@ -95,6 +138,7 @@ final class PreviewDragSession: NSObject, ObservableObject {
         MainActor.assumeIsolated { self?.cancel() }
       })
     }
+    edgeScroll.start(surface: keyboardTarget) { [weak self] location in self?.updatePointer(at: location) }
     updatePointer(event)
     return true
   }
@@ -116,6 +160,10 @@ final class PreviewDragSession: NSObject, ObservableObject {
   private func updatePointer(_ event: NSEvent) {
     let screen = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
     guard let location = screenToPreview?(screen) else { cancel(); return }
+    updatePointer(at: location)
+  }
+
+  private func updatePointer(at location: CGPoint) {
     // Grabbing the far end of an app name should still put the icon under the pointer.
     pointer.location = location
     pointerMoved?(location)

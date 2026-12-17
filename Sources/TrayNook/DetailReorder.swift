@@ -13,6 +13,8 @@ final class DetailReorderSession: ObservableObject {
   @Published private(set) var order: [String]?
   private(set) var zone: Placement?
   let pointer = DetailReorderPointer()
+  private let edgeScroll = PreviewEdgeScroll()
+  private var initialY: CGFloat?
   private var original: SavedLayout?
   private var startLane: [SavedItem] = []
   private var startIndex = 0
@@ -35,6 +37,17 @@ final class DetailReorderSession: ObservableObject {
     order = lane.map(\.id)
     self.key = key
     return true
+  }
+
+  func track(surface: NSView?, translation: CGFloat) {
+    guard let surface, let window = surface.window else { update(translation: translation); return }
+    let location = surface.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+    if initialY == nil {
+      let start = location.y - translation
+      initialY = start
+      edgeScroll.start(surface: surface) { [weak self] point in self?.update(translation: point.y - start) }
+    }
+    if let initialY { update(translation: location.y - initialY) }
   }
 
   func update(translation: CGFloat) {
@@ -76,6 +89,8 @@ final class DetailReorderSession: ObservableObject {
   }
 
   func cancel() {
+    edgeScroll.stop()
+    initialY = nil
     guard key != nil else { return }
     key = nil
     order = nil

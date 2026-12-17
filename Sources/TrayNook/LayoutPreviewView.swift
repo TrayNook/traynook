@@ -5,6 +5,7 @@ import SwiftUI
 struct LayoutPreviewView: View {
   @ObservedObject var model: AppModel
   private let showAll: Bool
+  private let scrollTo: (String) -> Void
   @StateObject private var savedReorder = DetailReorderSession()
   @StateObject private var drag: PreviewDragSession
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -15,7 +16,9 @@ struct LayoutPreviewView: View {
   @State private var selection: String?
   @FocusState private var focused: String?
 
-  init(model: AppModel, showAll: Bool = false, drag: PreviewDragSession = PreviewDragSession()) {
+  init(model: AppModel, showAll: Bool = false, drag: PreviewDragSession = PreviewDragSession(),
+    scrollTo: @escaping (String) -> Void = { _ in }) {
+    self.scrollTo = scrollTo
     self.model = model
     self.showAll = showAll
     _drag = StateObject(wrappedValue: drag)
@@ -76,7 +79,10 @@ struct LayoutPreviewView: View {
     .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.85), value: drag.draft)
     .onPreferenceChange(PreviewIconFrames.self) { iconFrames = $0 }
     .onPreferenceChange(PreviewZoneFrames.self) { zoneFrames = $0 }
-    .onChange(of: model.layout) { _ in cancelDrag() }
+    .onChange(of: model.layout) { layout in
+      cancelDrag()
+      if let selection, !layout.items.contains(where: { $0.id == selection }) { self.selection = nil }
+    }
     .onChange(of: model.menuBarPreviewOrder) { _ in cancelDrag() }
     .onChange(of: model.canEdit) { editable in if !editable { cancelDrag() } }
     .onChange(of: showAll) { _ in cancelDrag() }
@@ -92,6 +98,8 @@ struct LayoutPreviewView: View {
     let launcher = model.menuBarPreviewOrder?.launcherIndex(in: rows.map(\.id)) ?? rows.endIndex
     return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 7) {
+        Image(systemName: zone == .menuBar ? "menubar.rectangle" : zone == .dropdown ? "tray" : "eye.slash")
+          .foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
         Text(zone.title).font(.headline)
         Text("\(rows.count)").foregroundStyle(.secondary).monospacedDigit()
         Spacer()
@@ -129,7 +137,14 @@ struct LayoutPreviewView: View {
     guard !dragging, model.commitPreviewMove(key, to: move.destination,
       before: move.before, usingDisplayedOrder: true) else { return }
     selection = key
-    if focused != nil { focused = key }
+    // A cross-section move replaces its source row. Retain the stable keyboard
+    // responder even while native placement temporarily disables row focus.
+    if let target = drag.keyboardTarget { target.window?.makeFirstResponder(target) }
+    Task { @MainActor in
+      await Task.yield()
+      guard selection == key, !dragging else { return }
+      scrollTo(key)
+    }
   }
 
   private func step(_ key: String, in zone: Placement, direction: MoveCommandDirection) {
@@ -151,6 +166,8 @@ struct LayoutPreviewView: View {
     let name = model.name(for: item.id)
     let title = PreviewLabel.title(for: item.id, name: name)
     let selected = selection == item.id && !dragging
+    let pending = model.pendingPlacementKeys.contains(item.id)
+    let deferred = model.deferredPlacements.requests[item.id] != nil
     let mismatch = model.placementMismatch(item)
     let status = model.status(for: item)
     let help = name + " — " + status
@@ -187,17 +204,19 @@ struct LayoutPreviewView: View {
       .focused($focused, equals: item.id)
       .onMoveCommand { step(item.id, in: zone, direction: $0) }
       .onExitCommand { selection = nil; focused = nil }
-      if !live || !movable || mismatch || model.isClipped(item) {
+      if !live || !movable || mismatch || pending || deferred || model.isClipped(item) {
         Text(status).font(.callout).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
       if !live {
         Button(L("Forget")) { model.forget(item.id) }
           .disabled(!model.canEditPlacement(item.id) || dragging)
-      } else if model.pendingPlacementKeys.contains(item.id) {
-        ProgressView().controlSize(.small)
-      } else if mismatch {
-        Button(L("Retry")) { model.retryPlacement(item.id) }.disabled(dragging)
+      } else if pending {
+        ProgressView().controlSize(.small).accessibilityLabel(status)
+      } else if (mismatch || deferred) && model.canRetryIndividualPlacement {
+        Button(L("Retry")) { model.retryPlacement(item.id) }
+          .disabled(dragging || !model.canEditPlacement(item.id))
+          .accessibilityLabel(L("Retry") + " " + name)
       }
       if movable {
         RowPlacementPicker(model: model, item: item, name: name,
@@ -222,6 +241,7 @@ struct LayoutPreviewView: View {
         value: [item.id: geometry.frame(in: .named("preview-drag"))])
     })
     .modifier(DetailReorderRow(pointer: savedReorder.pointer, dragged: savedReorder.key == item.id))
+    .id(item.id)
   }
 
   /// Saved apps have no live menu-bar target. Reorder only their section without a native move.
@@ -234,7 +254,7 @@ struct LayoutPreviewView: View {
           guard savedReorder.begin(item.id, layout: model.layout, lane: lane, rowHeights: iconFrames.mapValues(\.height),
             rowSpacing: 0, commit: { model.setOrder($0, undoable: true) }) else { return }
         }
-        savedReorder.update(translation: value.translation.height)
+        savedReorder.track(surface: drag.keyboardTarget, translation: value.translation.height)
       }
       .onEnded { _ in
         guard model.canEdit && model.liveItem(item.id) == nil else { savedReorder.cancel(); return }

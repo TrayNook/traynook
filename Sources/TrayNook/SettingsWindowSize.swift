@@ -7,6 +7,7 @@ struct SettingsHeight: PreferenceKey, Equatable {
   var root: CGFloat = 0
   var viewport: CGFloat = 0
   var document: CGFloat = 0
+  var transient: CGFloat = 0
   var dragging = false
 
   static let defaultValue = SettingsHeight()
@@ -15,12 +16,13 @@ struct SettingsHeight: PreferenceKey, Equatable {
     value.root = max(value.root, next.root)
     value.viewport = max(value.viewport, next.viewport)
     value.document = max(value.document, next.document)
+    value.transient = max(value.transient, next.transient)
     value.dragging = value.dragging || next.dragging
   }
 
   var preferred: CGFloat? {
     guard !dragging, root > 0, viewport > 0, document > 0 else { return nil }
-    return ceil(root - viewport + document)
+    return ceil(root - viewport + document - transient)
   }
 }
 

@@ -221,7 +221,7 @@
 "Kerberos" = "Kerberos";
 "More layout actions" = "More layout actions";
 "Move All to Menu Bar" = "Move All to Menu Bar";
-"No dropdown apps are available. Select “Show all items” in Layout." = "No dropdown apps are available. Select “Show all items” in Layout.";
+"No dropdown apps are available. Select “Show system and offline items” in Layout." = "No dropdown apps are available. Select “Show system and offline items” in Layout.";
 "Now Playing" = "Now Playing";
 "Open Settings to recover your layout." = "Open Settings to recover your layout.";
 "Organize your menu bar" = "Organize your menu bar";
@@ -231,7 +231,7 @@
 "Screen Mirroring" = "Screen Mirroring";
 "Screen Recording is optional. App icons work without it." = "Screen Recording is optional. App icons work without it.";
 "Show All Temporarily" = "Show All Temporarily";
-"Show all items (%d)" = "Show all items (%d)";
+"Show system and offline items" = "Show system and offline items";
 "Sound" = "Sound";
 "Still hidden. Retry the move to Menu Bar." = "Still hidden. Retry the move to Menu Bar.";
 "Stop and Show All" = "Stop and Show All";
@@ -241,3 +241,16 @@
 "Your layout is saved. TrayNook will retry when the menu bar is ready." = "Your layout is saved. TrayNook will retry when the menu bar is ready.";
 "Your saved layout could not be read." = "Your saved layout could not be read.";
 "↑ ↓ Reorder    ← → Move" = "↑ ↓ Reorder    ← → Move";
+
+"Waiting for the app’s menu to close…" = "Waiting for the app’s menu to close…";
+"Saved · Moving…" = "Saved · Moving…";
+"Saved · Paused" = "Saved · Paused";
+"Saved · Waiting for idle input" = "Saved · Waiting for idle input";
+"Resume Moves" = "Resume Moves";
+"Pause Moves" = "Pause Moves";
+"Changes saved. Moving items in the menu bar…" = "Changes saved. Moving items in the menu bar…";
+"Moves paused. Your changes are saved." = "Moves paused. Your changes are saved.";
+"Changes saved. Checking menu-bar items…" = "Changes saved. Checking menu-bar items…";
+"Changes saved. Moves resume when input stops." = "Changes saved. Moves resume when input stops.";
+"Close the dropdown to resume pending moves." = "Close the dropdown to resume pending moves.";
+"Verifying update…" = "Verifying update…";

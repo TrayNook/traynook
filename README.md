@@ -30,8 +30,14 @@ in release notes.
    or **Show All Temporarily**. Choose **Resume Layout** to hide items again.
 
 Select an app name and use ↑ or ↓ to reorder it, or ← or → to change its
-section. Turn on **Show all items** to see system controls and saved apps that
-aren’t running.
+section. Turn on **Show system and offline items** to see system controls and saved apps that
+aren’t running. Drag near the top or bottom of a long list to scroll.
+
+Opening the tray shows the dropdown immediately, including while a menu is
+open or a move is pending. The gear opens Settings without revealing other
+items. Interrupted moves wait for idle input and a fresh inventory. After
+three interruptions the queue pauses. Choose **Resume Moves** for the queue
+or **Retry** beside one app. **Stop and Show All** cancels active work.
 
 Your layout is saved automatically. Screen Recording is optional and enables
 menu-bar icon previews. Your layout and preferences stay on your Mac; TrayNook

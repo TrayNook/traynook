@@ -53,6 +53,9 @@ struct SettingsView: View {
           Text(message).font(.callout).textSelection(.enabled).lineLimit(4).help(message)
           Spacer(minLength: 0)
         }.padding(12).background(.quaternary)
+          .background(GeometryReader { proxy in
+            Color.clear.preference(key: SettingsHeight.self, value: SettingsHeight(transient: proxy.size.height))
+          })
       }
       if model.selectedTab != 0 || needsSetup {
         Divider()
@@ -88,7 +91,7 @@ struct SettingsView: View {
 
   private var refreshButton: some View {
     Button(L("Refresh")) { model.refresh(invalidateIcons: true) }
-      .disabled(model.busy || model.scanning)
+      .disabled(model.busy || model.scanning || model.observingMenu)
   }
 
   private var welcome: some View {
@@ -117,6 +120,11 @@ struct SettingsView: View {
         }
         Spacer(minLength: 8)
         if model.busy || model.scanning { ProgressView().controlSize(.small) }
+        if !model.deferredPlacements.requests.isEmpty {
+          Button(model.deferredPlacements.paused ? L("Resume Moves") : L("Pause Moves")) {
+            model.togglePlacementPause()
+          }
+        }
         if !model.permissionGranted {
           Button(L("Allow Accessibility…")) { model.requestAccessibility() }.buttonStyle(.borderedProminent)
         }
@@ -136,22 +144,26 @@ struct SettingsView: View {
         }
         .menuIndicator(.hidden).fixedSize().accessibilityLabel(L("More layout actions")).help(L("More layout actions"))
       }
-      SettingsScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-          if let setup = model.nativeSetupMessage {
-            HStack {
-              Label(setup, systemImage: "arrow.left.and.right").font(.callout)
-              Spacer()
-              Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canApplyLayout)
+      ScrollViewReader { proxy in
+        SettingsScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            if let setup = model.nativeSetupMessage {
+              HStack {
+                Label(setup, systemImage: "arrow.left.and.right").font(.callout)
+                Spacer()
+                Button(L("Apply Saved Layout")) { model.applySavedLayout() }.disabled(!model.canApplyLayout)
+              }
             }
-          }
-          LayoutPreviewView(model: model, showAll: showItemDetails || !model.permissionGranted)
-        }.padding(.horizontal, 2).padding(.vertical, 3)
+            LayoutPreviewView(model: model, showAll: showItemDetails || !model.permissionGranted) { key in
+              proxy.scrollTo(key)
+            }
+          }.padding(.horizontal, 2).padding(.vertical, 3)
+        }
       }
       HStack(spacing: 10) {
         if model.permissionGranted {
           Toggle(isOn: $showItemDetails) {
-            Text(String(format: L("Show all items (%d)"), model.layout.items.count))
+            Text(L("Show system and offline items"))
           }
           .toggleStyle(.checkbox)
           .help(L("Include protected items and saved apps that aren’t running."))
@@ -162,11 +174,11 @@ struct SettingsView: View {
         }
         if model.undoManager.canUndo {
           Button(L("Undo")) { model.undoManager.undo() }
-            .buttonStyle(.link).disabled(model.busy || model.recoveryRequired)
+            .buttonStyle(.link).disabled(model.busy || model.observingMenu || model.recoveryRequired)
         }
         if model.undoManager.canRedo {
           Button(L("Redo")) { model.undoManager.redo() }
-            .buttonStyle(.link).disabled(model.busy || model.recoveryRequired)
+            .buttonStyle(.link).disabled(model.busy || model.observingMenu || model.recoveryRequired)
         }
       }
     }.padding(.horizontal, 26).padding(.vertical, 20)
@@ -175,7 +187,10 @@ struct SettingsView: View {
   private var layoutHint: String {
     if model.recoveryRequired { return L("Your saved layout could not be read.") }
     if !model.permissionGranted { return L("Allow Accessibility to edit your saved layout.") }
+    if model.observingMenu { return L("Waiting for the app’s menu to close…") }
+    if !model.pendingPlacementKeys.isEmpty { return L("Changes saved. Moving items in the menu bar…") }
     if model.busy { return L("Updating the menu bar…") }
+    if let guidance = model.deferredPlacementGuidance { return guidance }
     if model.usingProtectedTimeouts { return L("Unresponsive apps stay visible. Editing resumes when they respond.") }
     if !model.scanComplete { return L("Checking menu-bar items…") }
     if model.reapplyNotBefore != nil { return L("Your layout is saved. TrayNook will retry when the menu bar is ready.") }
@@ -348,6 +363,12 @@ struct DropdownView: View {
         let captured = showGlyphs ? model.proxyImages[key] : nil
         Button { model.activate(item) } label: {
           proxy(key, captured: captured)
+            .contentShape(Rectangle())
+            .overlay {
+              if model.activeProxyKey == key {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2)
+              }
+            }
         }
         .disabled(!enabled)
         .help(captured != nil && item.observation.isOnscreen != true
@@ -358,7 +379,7 @@ struct DropdownView: View {
             .disabled(!enabled)
         }
       }
-    }.buttonStyle(.borderless).padding(2)
+    }.buttonStyle(DropdownButtonStyle()).padding(2)
     .task(id: showGlyphs && model.screenRecordingGranted) {
       guard showGlyphs, model.screenRecordingGranted else { return }
       while !Task.isCancelled {
@@ -382,5 +403,13 @@ struct DropdownView: View {
     } else {
       Image(nsImage: model.icon(for: key)).resizable().frame(width: 26, height: 26).padding(4)
     }
+  }
+}
+
+private struct DropdownButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .background(configuration.isPressed ? Color.accentColor.opacity(0.25) : .clear,
+        in: RoundedRectangle(cornerRadius: 6))
   }
 }

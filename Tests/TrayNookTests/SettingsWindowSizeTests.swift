@@ -76,6 +76,30 @@ struct SettingsWindowSizeTests {
     #expect(SettingsHeight(root: 440).preferred == nil)
   }
 
+  @Test("Transient feedback borrows viewport space without resizing Settings")
+  func transientMessage() {
+    var measured = SettingsHeight(root: 650, viewport: 500, document: 380)
+    let before = measured.preferred
+    measured.viewport -= 48
+    SettingsHeight.reduce(value: &measured, nextValue: { SettingsHeight(transient: 48) })
+    #expect(measured.preferred == before)
+  }
+
+  @Test("Drag scrolling is limited to the viewport edges and stops outside the list")
+  @MainActor func dragScrolling() {
+    let visible = CGRect(x: 0, y: 120, width: 600, height: 300)
+    func step(_ y: CGFloat, x: CGFloat = 100) -> CGFloat {
+      PreviewEdgeScroll.step(at: CGPoint(x: x, y: y), visible: visible)
+    }
+    #expect(step(120) == -12)
+    #expect(step(138) == -6)
+    #expect(step(200) == 0)
+    #expect(step(402) == 6)
+    #expect(step(420) == 12)
+    #expect(step(120, x: -1) == 0)
+    #expect(step(460) == 0)
+  }
+
   @Test("Fitting preserves width and top edge, then limits growth to the usable display")
   @MainActor func fit() {
     let screen = CGRect(x: -1600, y: 40, width: 1600, height: 1100)

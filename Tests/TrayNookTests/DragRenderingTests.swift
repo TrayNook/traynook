@@ -34,6 +34,12 @@ struct DragRenderingTests {
     try await Task.sleep(for: .milliseconds(450))
     let full = window.frame
     #expect(full.height < 950 && full.width == 760)
+    model.message = "A temporary status message.\nThe list should remain in the same window."
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(window.frame == full)
+    model.message = nil
+    try await Task.sleep(for: .milliseconds(350))
+    #expect(window.frame == full)
     let frames = Dictionary(uniqueKeysWithValues: dragSources(in: host.view).compactMap { source in
       source.identifier.map { ($0.rawValue, host.view.convert(source.bounds, from: source)) }
     })
