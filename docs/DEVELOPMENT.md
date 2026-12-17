@@ -203,6 +203,17 @@ machine-local preference `ExtendedLocalDiagnosticHistory`. When enabled in
 relaunch. Public builds ignore that preference and retain the seven-day/1 MiB
 defaults. This changes only the local file's limits; no upload is added.
 
+For histories of at least 64 KiB on a volume that supports file cloning,
+TrayNook can expire a contiguous prefix without rewriting all surviving rows.
+It replaces the expired bytes with spaces after the schema object in a private
+copy-on-write clone, appends the event, then atomically replaces the file.
+Parse the first line as JSON. Its trailing whitespace counts toward the byte
+limit and the entire line stays within 64 KiB on this path. Full compaction
+reclaims that space before evicting live rows. It also handles noncontiguous
+expiry after a clock adjustment, long expired prefixes and unavailable clones.
+Run `Scripts/test.sh --filter DiagnosticHistoryTests` to check rotation and
+reopening with disposable histories.
+
 The history contains no item labels, window titles, captured pixels, pointer/key
 contents, or complete application inventory. Copy Diagnostics still copies only
 the current state report. Smoke tests, `--diagnose`, unit tests, and disposable
