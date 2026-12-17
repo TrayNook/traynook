@@ -2574,14 +2574,18 @@ final class NativeMenuBarController: NSObject {
     return environment
   }
 
-  /// Records which display the inventory's AX row is on. Items pushed behind
-  /// the expanded separator lie outside every display, so onscreen items decide.
-  @discardableResult
-  func noteInventory(_ snapshot: InventorySnapshot) -> Bool {
-    let screens = NSScreen.screens.compactMap { screen -> (id: UInt32, bounds: CGRect)? in
+  private static func inventoryScreens() -> [(id: UInt32, bounds: CGRect)] {
+    NSScreen.screens.compactMap { screen in
       guard let id = Self.displayID(of: screen), let bounds = DisplayGeometry.bounds(of: id) else { return nil }
       return (id, bounds)
     }
+  }
+
+  /// Records which display the inventory's AX row is on. Items pushed behind
+  /// the expanded separator lie outside every display, so onscreen items decide.
+  @discardableResult
+  func noteInventory(_ snapshot: InventorySnapshot,
+    screens: [(id: UInt32, bounds: CGRect)] = NativeMenuBarController.inventoryScreens()) -> Bool {
     guard let display = Self.inventoryDisplay(for: snapshot.items.map(\.observation), screens: screens)
     else { return false }
     let changed = activeDisplay != nil && activeDisplay != display

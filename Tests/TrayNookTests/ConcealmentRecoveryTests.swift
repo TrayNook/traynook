@@ -661,26 +661,40 @@ struct ConcealmentRecoveryTests {
     #expect(model.layout == saved)
   }
 
+  @Test("A scan switching from a disconnected display rejects the old window snapshot")
+  func disconnectedRowRequiresNewScan() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    // Seed a previous display without changing the Mac's display configuration.
+    // The following scan uses the actual primary display through AppModel.accept.
+    let previous = (id: CGMainDisplayID() &+ 1, bounds: CGRect(x: 0, y: 0, width: 1600, height: 900))
+    #expect(!fixture.model.native.noteInventory(fixture.snapshot(), screens: [previous]))
+    checkRowChange(fixture, to: CGDisplayBounds(CGMainDisplayID()))
+  }
+
   @Test("A complete row-switch scan cannot verify its older WindowServer snapshot",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_MULTIDISPLAY_TESTS"] == "1"))
   func completeRowChangeRequiresNewScan() throws {
     let fixture = Fixture()
     defer { fixture.close() }
-    let model = fixture.model
-    let saved = model.layout
-    let original = model.items
-    #expect(!model.native.noteInventory(fixture.snapshot()))
+    #expect(!fixture.model.native.noteInventory(fixture.snapshot()))
     let secondScreen = try #require(NSScreen.screens.first { screen in
       guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
       return !CGDisplayBounds(number.uint32Value).contains(CGPoint(x: 1200, y: 6))
     })
     let display = try #require(secondScreen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
-    let bounds = CGDisplayBounds(display.uint32Value)
+    checkRowChange(fixture, to: CGDisplayBounds(display.uint32Value))
+  }
+
+  private func checkRowChange(_ fixture: Fixture, to bounds: CGRect) {
+    let model = fixture.model
+    let saved = model.layout
+    let original = model.items
     let migrated = IdentityAssessor().classify(model.items.enumerated().map { index, item in
       let old = item.observation
       return RawSourceItemObservation(runtimeID: old.runtimeID, processIdentifier: old.processIdentifier,
         bundleIdentifier: old.bundleIdentifier, applicationName: old.applicationName, role: old.role,
-        frame: ItemFrame(x: bounds.minX + 1200 + Double(index * 30), y: bounds.minY + 6,
+        frame: ItemFrame(x: bounds.midX + Double(index * 30), y: bounds.minY + 6,
           width: 24, height: 24), actions: old.actions, metadata: old.metadata,
         observedOrder: old.observedOrder, isOnscreen: old.isOnscreen,
         statusWindowIdentifier: UInt32(old.processIdentifier) + 1000)
