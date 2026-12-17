@@ -110,8 +110,11 @@ Scripts/test-native-cancellation.sh
 Scripts/test-native-placement.sh
 ```
 
-The `--clipped` check requires macOS to actually clip the fixture; it fails if
-the environment cannot establish that condition.
+The `--clipped` check fails if macOS does not actually clip the fixture.
+On a crowded menu bar, append `--layout /path/to/layout.json` to `--clipped`
+or `--reorder` to make room. The harness reads the layout without writing it.
+It may temporarily conceal existing icons only if you saved them in Dropdown
+or Always Hidden. It moves and activates only disposable test icons.
 
 To check the packaged dropdown and native-menu flow using a read-only copy of
 your saved layout:
@@ -127,6 +130,12 @@ sources. It checks menu opening, restoration, hidden-item visibility, launcher
 toggles, Settings during handoff, and cleanup. Unit and smoke tests alone do not
 verify the native interaction. See the [MVP report](MVP_REPORT.md) for acceptance
 results and remaining limitations.
+
+The dropdown check requires the pointer to return within two points and each
+sampled excursion to last less than 150 ms. Add `--require-still-pointer`
+before the app path to fail on any sampled displacement beyond two points.
+Brief movement can fall between samples, so a passing run cannot establish
+that the pointer never moved.
 
 ## Local settings
 

@@ -2,7 +2,10 @@ import AppKit
 import ApplicationServices
 import InventoryIdentityCore
 
-func L(_ value: String) -> String { value }
+// This standalone swiftc harness has no SwiftPM resource bundle.
+extension Bundle {
+  static var module: Bundle { .main }
+}
 
 private struct CheckFailure: LocalizedError {
   let errorDescription: String?
@@ -19,6 +22,7 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
   private var controlURL: URL { directory.appendingPathComponent("control.txt") }
   private var fixtureBundle: String { "io.github.mahenzon.TrayNook.NativeCheck.Fixture.\(directory.pathExtension)" }
   private var lostPlacementFocus = false
+  private var accessibilityWidthPadding: CGFloat = 0
 
   @objc private func placementResignedActive(_ notification: Notification) {
     lostPlacementFocus = true
@@ -140,11 +144,24 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       UserDefaults.standard.removePersistentDomain(forName: fixtureBundle)
     }
     do {
+      var hidden: Set<String> = []
+      if let index = CommandLine.arguments.firstIndex(of: "--layout") {
+        guard CommandLine.arguments.indices.contains(index + 1),
+          reordering || CommandLine.arguments.contains("--clipped") else {
+          throw CheckFailure("Use --layout layout.json with --clipped or --reorder.")
+        }
+        let url = URL(fileURLWithPath: CommandLine.arguments[index + 1])
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+          throw CheckFailure("The requested --layout file is missing or unreadable.")
+        }
+        hidden = try LayoutStore(url: url).load().hiddenKeys
+        print("Read saved hidden placements for the temporary separator.")
+      }
       try "".write(to: eventsURL, atomically: true, encoding: .utf8)
       try fixture.run()
       try await Task.sleep(for: .seconds(1))
       if reordering {
-        try await checkReordering(processIdentifier: fixture.processIdentifier, native: native)
+        try await checkReordering(processIdentifier: fixture.processIdentifier, native: native, hidden: hidden)
         print("NATIVE_REORDER_CHECK_PASSED")
         return 0
       }
@@ -154,8 +171,16 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       try await native.prepareLayout()
       source = try await readFixture(processIdentifier: fixture.processIdentifier)
-      guard let frame = source.observation.frame, abs(frame.width - 36) < 0.01,
+      // AppKit can extend AX hit targets by one point per side. Measure the
+      // offset on an independent control before checking both fixed lengths.
+      guard let button = launcher.button, button.bounds.width > 0 else {
+        throw CheckFailure("The launcher is unavailable for measuring Accessibility padding.")
+      }
+      accessibilityWidthPadding = button.accessibilityFrame().width - button.bounds.width
+      guard (0...2).contains(accessibilityWidthPadding),
+        let frame = source.observation.frame, abs(frame.width - accessibilityWidthPadding - 36) < 0.01,
         source.observation.isOnscreen == true, native.isBehindBoundary(source) == false else {
+        print("Fixture AX frame=\(String(describing: source.observation.frame)), padding=\(accessibilityWidthPadding)")
         throw CheckFailure("The 36-point disposable fixture is not visible beside the launcher; no item was moved.")
       }
       try checkInvisibleBoundary()
@@ -178,7 +203,20 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           print("Fixture visibility=\(String(describing: clipped.observation.isOnscreen)), frame=\(String(describing: clipped.observation.frame))")
           throw CheckFailure("This display did not clip the fixture; the optional AX fallback check cannot run.")
         }
-        try await checkActivation(clipped, native: native, secondary: false)
+        var target = clipped
+        if !hidden.isEmpty {
+          // A full row has no safe promotion slot until the saved section
+          // is concealed. Move only the owned fixture, never a saved source.
+          guard let key = clipped.identity.persistentKey else { throw CheckFailure("Missing fixture key.") }
+          try await native.conceal(allowedKeys: hidden.union([key]))
+          target = try await readFixture(processIdentifier: fixture.processIdentifier)
+          guard NativeMenuBarController.preservesSourceIdentity(original: clipped, current: target),
+            target.observation.isOnscreen == false, native.isBehindBoundary(target) == true else {
+            throw CheckFailure("The clipped fixture did not enter the hidden section.")
+          }
+        }
+        try await checkActivation(target, native: native, secondary: false)
+        if native.hasPendingActivation { try await native.restoreActivation() }
         print("PASS: clipped fixture AXPress and observed native menu dismissal")
       }
       print("NATIVE_MOVEMENT_CHECK_PASSED")
@@ -233,14 +271,18 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     print("PASS: both owned sibling AX keys survived relaunch with reversed native window creation order")
   }
 
-  private func checkReordering(processIdentifier: Int32, native: NativeMenuBarController) async throws {
+  private func checkReordering(processIdentifier: Int32, native: NativeMenuBarController,
+    hidden: Set<String>) async throws {
     func read() async throws -> (snapshot: InventorySnapshot, fixtures: [ClassifiedSourceItem]) {
-      let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
+      let snapshot = try await readFixtureInventory()
       let fixtures = snapshot.items.filter { $0.observation.bundleIdentifier == fixtureBundle }
       guard snapshot.completeness == .complete, fixtures.count == 3,
         fixtures.allSatisfy({ $0.observation.processIdentifier == processIdentifier
           && $0.identity.persistentKey != nil && $0.manageability.status != .protected
           && $0.observation.frame?.isUsable == true }) else {
+        print("Reorder scan=\(snapshot.completeness), fixtures=\(fixtures.count), "
+          + "keyed=\(fixtures.compactMap(\.identity.persistentKey).count), "
+          + "protected=\(fixtures.filter { $0.manageability.status == .protected }.count)")
         throw CheckFailure("A complete inventory with exactly three identifiable order fixtures is required.")
       }
       return (snapshot, fixtures.sorted { $0.observation.frame!.minX < $1.observation.frame!.minX })
@@ -250,8 +292,9 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     guard observed.fixtures.allSatisfy({ $0.observation.isOnscreen == true }) else {
       throw CheckFailure("The disposable pair and sentinel do not fit; no item was moved.")
     }
-    // Keep every existing source visible; only the disposable sentinel may be concealed.
-    try await native.prepareLayout(keepingVisible: Set(observed.snapshot.items.compactMap(\.identity.persistentKey)))
+    // Keep existing sources visible unless the supplied layout explicitly hides them.
+    let visible = Set(observed.snapshot.items.compactMap(\.identity.persistentKey)).subtracting(hidden)
+    try await native.prepareLayout(keepingVisible: visible)
     observed = try await read()
     guard observed.fixtures.allSatisfy({ native.isVerifiedVisible($0) }) else {
       throw CheckFailure("All three order fixtures must fit safely in the visible menu bar.")
@@ -265,7 +308,7 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("The disposable sentinel disappeared.")
         }
         try await native.move(sentinel, toHidden: true)
-        try await native.conceal(allowedKeys: [sentinelKey])
+        try await native.conceal(allowedKeys: hidden.union([sentinelKey]))
         observed = try await read()
       }
       for requested in [Array(pairKeys.reversed()), pairKeys] {
@@ -278,18 +321,28 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("The disposable order pair is not safely visible.")
         }
         var monitor: Timer?
+        var originalSentinel: WindowMetadata?
         hiddenSentinelViolation = false
         if concealed {
           guard let sentinel = byKey[sentinelKey],
             sentinel.observation.isOnscreen == false, native.isBehindBoundary(sentinel) == true,
-            let hiddenFrame = native.statusWindowGeometry(for: sentinel.observation)?.frame else {
+            let id = sentinel.observation.statusWindowIdentifier,
+            let hidden = WindowMetadata.read(ids: [id]).first, hidden.pid == processIdentifier, !hidden.isVisible,
+            let moving = pair.first, let slot = native.statusWindowGeometry(for: moving.observation)?.frame else {
             throw CheckFailure("The sentinel is not verifiably hidden before reordering.")
           }
+          originalSentinel = hidden
+          // WindowServer closes the dragged item's gap during the drag. The
+          // whole hidden row can shift one slot, then must settle exactly back.
           let witness = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
               guard let self else { return }
-              if !native.isConcealed || native.statusWindowGeometry(for: sentinel.observation)?.frame != hiddenFrame {
+              guard native.isConcealed, let sample = WindowMetadata.read(ids: [id]).first,
+                sample.pid == hidden.pid, !sample.isVisible, sample.frame.size == hidden.frame.size,
+                sample.frame.minY == hidden.frame.minY,
+                abs(sample.frame.minX - hidden.frame.minX) <= slot.width else {
                 self.hiddenSentinelViolation = true
+                return
               }
             }
           }
@@ -301,7 +354,8 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           try await checkCancelledReorder(pair, native: native)
           observed = try await read()
           let unchanged = observed.fixtures.compactMap(\.identity.persistentKey).filter { pairKeys.contains($0) }
-          guard unchanged == pairKeys, native.isConcealed, !hiddenSentinelViolation else {
+          guard unchanged == pairKeys, native.isConcealed, !hiddenSentinelViolation,
+            let originalSentinel, WindowMetadata.read(ids: [originalSentinel.id]) == [originalSentinel] else {
             throw CheckFailure("Cancelling reorder during validation changed order or revealed the sentinel.")
           }
           print("PASS: in-flight concealed reorder cancellation preserved the pair and sentinel")
@@ -315,7 +369,9 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("Native order, concealment, or no-activation verification failed.")
         }
         if concealed {
-          guard let sentinel = observed.fixtures.first(where: { $0.identity.persistentKey == sentinelKey }),
+          guard let originalSentinel, WindowMetadata.read(ids: [originalSentinel.id]) == [originalSentinel],
+            let sentinel = observed.fixtures.first(where: { $0.identity.persistentKey == sentinelKey }),
+            sentinel.observation.statusWindowIdentifier == originalSentinel.id,
             sentinel.observation.isOnscreen == false, native.isBehindBoundary(sentinel) == true else {
             throw CheckFailure("Reordering revealed the disposable sentinel.")
           }
@@ -477,8 +533,8 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     var size = CGSize.zero
     let title = try attribute(boundary, kAXTitleAttribute as CFString)
     guard AXValueGetType(value) == .cgSize, AXValueGetValue(value, .cgSize, &size),
-      abs(size.width - 2) < 0.01, title == nil || title as? String == "" else {
-      throw CheckFailure("Placement regression requires an invisible two-point boundary.")
+      abs(size.width - accessibilityWidthPadding - 2) < 0.01, title == nil || title as? String == "" else {
+      throw CheckFailure("Placement regression requires an invisible two-point boundary, measured \(size).")
     }
   }
 
@@ -492,10 +548,12 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
   }
 
   private func readFixture(processIdentifier: Int32) async throws -> ClassifiedSourceItem {
-    let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
+    let snapshot = try await readFixtureInventory()
     let matches = snapshot.items.filter { $0.observation.bundleIdentifier == fixtureBundle }
     guard snapshot.completeness == .complete, matches.count == 1,
       let source = matches.first, source.observation.processIdentifier == processIdentifier else {
+      print("Movement scan=\(snapshot.completeness), fixtures=\(matches.count), "
+        + "failures=\(snapshot.metrics.firstFailures.map(\.operation))")
       throw CheckFailure("A complete inventory with our exact fixture process is unavailable.")
     }
     return source

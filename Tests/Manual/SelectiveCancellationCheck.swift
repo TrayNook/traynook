@@ -58,11 +58,12 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
     if let bundle = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: bundle) }
   }
 
-  private func read(_ pid: Int32, expectedBundle: String? = nil) async throws -> ClassifiedSourceItem {
-    let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
+  private func read(_ pid: Int32, in snapshot: InventorySnapshot, expectedBundle: String? = nil) throws -> ClassifiedSourceItem {
     let matches = snapshot.items.filter { $0.observation.processIdentifier == pid }
     guard snapshot.completeness == .complete, matches.count == 1,
       let item = matches.first, item.observation.bundleIdentifier == (expectedBundle ?? fixtureBundle) else {
+      print("Cancellation scan=\(snapshot.completeness), fixtures=\(matches.count), "
+        + "failures=\(snapshot.metrics.firstFailures.map(\.operation))")
       throw Failure("The exact owned fixture could not be bound in a complete inventory.")
     }
     return item
@@ -105,7 +106,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
       try await native.prepareLayout()
       try sentinel.run(); try fixture.run()
       try await Task.sleep(for: .seconds(1))
-      let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
+      let snapshot = try await readFixtureInventory()
       guard snapshot.completeness == .complete else { throw Failure("Initial inventory is incomplete.") }
       // This isolated check does not save a layout or move any pre-existing item.
       // Its temporary separator may conceal the third-party sources already to
@@ -120,8 +121,9 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
         stage = "\(phase): conceal"
         try await native.conceal(allowedKeys: allowed)
         stage = "\(phase): bind"
-        let source = try await read(fixture.processIdentifier)
-        let initialSentinel = try await read(sentinel.processIdentifier, expectedBundle: sentinelBundle)
+        let initial = try await readFixtureInventory()
+        let source = try read(fixture.processIdentifier, in: initial)
+        let initialSentinel = try read(sentinel.processIdentifier, in: initial, expectedBundle: sentinelBundle)
         guard native.isConcealed, let sourceFrame = source.observation.frame,
           let sentinelFrame = initialSentinel.observation.frame,
           sourceFrame.maxX < 0, sentinelFrame.maxX < 0,
@@ -232,8 +234,9 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
           !FileManager.default.fileExists(atPath: directory.appendingPathComponent("sentinel-action").path)
         else { throw Failure("Cancellation left pending input, a pending return, or an unintended source action.") }
         if phase != "queued-down" {
-          let restored = try await read(fixture.processIdentifier)
-          let restoredSentinel = try await read(sentinel.processIdentifier, expectedBundle: sentinelBundle)
+          let after = try await readFixtureInventory()
+          let restored = try read(fixture.processIdentifier, in: after)
+          let restoredSentinel = try read(sentinel.processIdentifier, in: after, expectedBundle: sentinelBundle)
           guard native.isConcealed, native.isBehindBoundary(restored) == true,
             let restoredFrame = restored.observation.frame, let restoredSentinelFrame = restoredSentinel.observation.frame,
             restoredFrame.maxX < 0, restoredSentinelFrame.maxX < 0,
@@ -253,7 +256,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
         if FileManager.default.fileExists(atPath: directory.appendingPathComponent("wide-ready").path) { break }
         try await Task.sleep(for: .milliseconds(20))
       }
-      let wide = try await read(fixture.processIdentifier)
+      let wide = try await read(fixture.processIdentifier, in: readFixtureInventory())
       guard (wide.observation.frame?.width ?? 0) > 1000 else { throw Failure("Wide fixture was not established.") }
       do {
         _ = try await native.prepareActivation(wide)
@@ -263,7 +266,8 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
       }
       guard SelectiveCancellationHooks.downPosts == 0, SelectiveCancellationHooks.upPosts == 0,
         !native.hasPendingActivation, native.isConcealed,
-        try await read(sentinel.processIdentifier, expectedBundle: sentinelBundle).observation.isOnscreen == false else {
+        try await read(sentinel.processIdentifier, in: readFixtureInventory(),
+          expectedBundle: sentinelBundle).observation.isOnscreen == false else {
         throw Failure("No-space rejection posted input or lost concealment.")
       }
       print("PASS: no safe slot rejected before input, no pending return, peers remain concealed")
