@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import InventoryIdentityCore
 import os
@@ -138,6 +139,7 @@ final class DiagnosticHistory: @unchecked Sendable {
   private var records: [(event: Event, line: Data)] = []
   private var oldestTimestamp = Date.distantFuture
   private var byteCount = 0
+  private var headerByteCount = 0
   private static let header = Data("{\"schemaVersion\":1}\n".utf8)
   private static let log = Logger(subsystem: "io.github.mahenzon.TrayNook", category: "diagnostic-history")
 
@@ -206,6 +208,7 @@ final class DiagnosticHistory: @unchecked Sendable {
       let decoder = JSONDecoder()
       let header = try decoder.decode(Header.self, from: Data(first))
       guard header.schemaVersion == 1 else { throw StorageError.newerSchema }
+      headerByteCount = first.count + 1
       for record in lines.dropFirst().dropLast() {
         let event = try decoder.decode(Event.self, from: Data(record))
         guard event.timestamp.timeIntervalSince1970.isFinite,
@@ -229,7 +232,10 @@ final class DiagnosticHistory: @unchecked Sendable {
       let cutoff = now().addingTimeInterval(-retention)
       // Use the actual loaded byte count (including the original header). A clock
       // adjustment can put the oldest event anywhere in append order.
-      if oldestTimestamp < cutoff || byteCount + line.count > maximumBytes
+      let fits = byteCount + line.count <= maximumBytes
+      if oldestTimestamp < cutoff, fits, try appendReplacingExpiredPrefix(line, at: url, cutoff: cutoff) {
+        byteCount += line.count
+      } else if oldestTimestamp < cutoff || !fits
         || !FileManager.default.fileExists(atPath: url.path) {
         records.removeAll { $0.event.timestamp < cutoff }
         var size = Self.header.count + line.count + records.reduce(0) { $0 + $1.line.count }
@@ -254,6 +260,7 @@ final class DiagnosticHistory: @unchecked Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        headerByteCount = Self.header.count
         byteCount = data.count
       } else {
         let handle = try FileHandle(forWritingTo: url)
@@ -265,6 +272,38 @@ final class DiagnosticHistory: @unchecked Sendable {
       records.append((event, line))
       oldestTimestamp = min(oldestTimestamp, event.timestamp)
     } catch { setFailure(error) }
+  }
+
+  /// On a rolling history even one expired event would rewrite megabytes per append.
+  /// In a copy-on-write clone, extend the JSON header with spaces through the
+  /// expired prefix, keeping its final newline and the surviving rows at their offsets.
+  private func appendReplacingExpiredPrefix(_ line: Data, at url: URL, cutoff: Date) throws -> Bool {
+    let count = records.prefix { $0.event.timestamp < cutoff }.count
+    let length = records.prefix(count).reduce(0) { $0 + $1.line.count }
+    // Compact normally on a large gap, a clock reversal, or a volume without clones.
+    guard byteCount >= 64 * 1024, length > 0, headerByteCount + length <= 64 * 1024,
+      let oldest = records.dropFirst(count).lazy.map({ $0.event.timestamp }).min(),
+      oldest >= cutoff else { return false }
+
+    let staged = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
+    guard clonefile(url.path, staged.path, UInt32(CLONE_NOFOLLOW)) == 0 else { return false }
+    defer { try? FileManager.default.removeItem(at: staged) }
+    let attributes = try FileManager.default.attributesOfItem(atPath: staged.path)
+    guard attributes[.type] as? FileAttributeType == .typeRegular,
+      attributes[.size] as? Int == byteCount else { throw StorageError.unavailable }
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+    let handle = try FileHandle(forWritingTo: staged)
+    try handle.seek(toOffset: UInt64(headerByteCount - 1))
+    try handle.write(contentsOf: Data(repeating: 0x20, count: length))
+    try handle.seekToEnd()
+    try handle.write(contentsOf: line)
+    try handle.close()
+    guard rename(staged.path, url.path) == 0 else { throw StorageError.unavailable }
+
+    records.removeFirst(count)
+    oldestTimestamp = oldest
+    headerByteCount += length
+    return true
   }
 
   private func setFailure(_ error: Error) {

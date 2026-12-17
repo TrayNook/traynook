@@ -281,6 +281,67 @@ struct DiagnosticHistoryTests {
     #expect(try await DiagnosticHistory(url: url, maximumBytes: 1024, now: { now }).read() == events)
   }
 
+  @Test("Rolling expiry clears only the expired prefix and leaves the retained body in place on APFS")
+  func rollingExpiry() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("history.jsonl")
+    let header = "{ \"schemaVersion\" : 1 }\n"
+    let rows = (0..<2000).map { offset in
+      "{\"timestamp\":\(now.timeIntervalSinceReferenceDate + Double(offset)),\"category\":\"display\",\"outcome\":\"changed\"}\n"
+    }
+    let seed = Data((header + rows.joined()).utf8)
+    try seed.write(to: url)
+    let supportsCloning = try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey]).volumeSupportsFileCloning
+    for step in 1...3 {
+      let time = now.addingTimeInterval(Double(step) + 86400)
+      let history = DiagnosticHistory(url: url, retention: 86400, now: { time })
+      history.record(.layout, outcome: .completed)
+      let events = try await history.read()
+      #expect(events.count == rows.count)
+      #expect(events.first?.timestamp == now.addingTimeInterval(Double(step)))
+      #expect(events.last?.timestamp == time)
+      // Reopen with longer retention so a filtered read cannot hide undeleted records.
+      #expect(try await DiagnosticHistory(url: url, now: { time }).read() == events)
+      let stored = try Data(contentsOf: url)
+      let offset = header.utf8.count + rows.prefix(step).joined().utf8.count
+      if supportsCloning == true {
+        #expect(stored.dropFirst(offset).starts(with: seed.dropFirst(offset)))
+      }
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      #expect(attributes[.posixPermissions] as? Int == 0o600)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["history.jsonl"])
+    }
+
+    // At the byte cap, reclaim the padding before evicting any live row.
+    let cap = try Data(contentsOf: url).count
+    let time = now.addingTimeInterval(86403)
+    let full = DiagnosticHistory(url: url, maximumBytes: cap, retention: 86400, now: { time })
+    full.record(.layout, outcome: .completed)
+    let compacted = try await full.read()
+    if supportsCloning == true { #expect(compacted.count == rows.count + 1) }
+    #expect(try Data(contentsOf: url).count <= cap)
+    #expect(try await DiagnosticHistory(url: url, maximumBytes: cap, now: { time }).read() == compacted)
+  }
+
+  @Test("An expired prefix never masks a later expiry after a clock reversal")
+  func expiresPrefixAndInterior() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let url = directory.appendingPathComponent("history.jsonl")
+    let rows = ([-62, 0, -61] + Array(repeating: -60, count: 1000)).map { offset in
+      "{\"timestamp\":\(now.timeIntervalSinceReferenceDate + Double(offset)),\"category\":\"display\",\"outcome\":\"changed\"}"
+    }
+    try Data((["{\"schemaVersion\":1}"] + rows).joined(separator: "\n").appending("\n").utf8).write(to: url)
+    let history = DiagnosticHistory(url: url, retention: 60, now: { now })
+    history.record(.layout, outcome: .completed)
+    let events = try await history.read()
+    #expect(events.count == 1002)
+    #expect(try await DiagnosticHistory(url: url, now: { now }).read() == events)
+  }
+
   @Test("Expiry checks all timestamps after a clock change and preserves the cutoff and file order")
   func expiresOutOfOrderRecords() async throws {
     let directory = temporaryDirectory()
