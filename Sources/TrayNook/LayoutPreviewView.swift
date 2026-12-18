@@ -210,7 +210,7 @@ struct LayoutPreviewView: View {
       }
       if !live {
         Button(L("Forget")) { model.forget(item.id) }
-          .disabled(!model.canEditPlacement(item.id) || dragging)
+          .disabled(!model.canForget(item.id) || dragging)
       } else if pending {
         ProgressView().controlSize(.small).accessibilityLabel(status)
       } else if (mismatch || deferred) && model.canRetryIndividualPlacement {

@@ -35,7 +35,7 @@ struct SettingsView: View {
       Group {
         switch model.selectedTab {
         case 1: permissions
-        case 2: general
+        case 2: general.disclosureGroupStyle(SettingsDisclosureStyle())
         default:
           if needsSetup { SettingsScrollView { welcome } } else { layout }
         }
@@ -303,6 +303,29 @@ struct SettingsView: View {
           }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
         }
       }.padding(24)
+    }
+  }
+}
+
+/// The default macOS disclosure only activates its small triangle.
+private struct SettingsDisclosureStyle: DisclosureGroupStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Button {
+        configuration.isExpanded.toggle()
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.forward")
+            .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 10)
+            .accessibilityHidden(true)
+          configuration.label
+        }
+        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityValue(configuration.isExpanded ? L("Expanded") : L("Collapsed"))
+      if configuration.isExpanded { configuration.content }
     }
   }
 }

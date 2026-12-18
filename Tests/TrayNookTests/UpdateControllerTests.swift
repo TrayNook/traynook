@@ -308,7 +308,7 @@ struct UpdateControllerTests {
 }
 
 @MainActor
-private final class UpdateFixture {
+final class UpdateFixture {
   let key = Curve25519.Signing.PrivateKey()
   let payload = Data("PK\u{03}\u{04}signed archive fixture".utf8)
   let root = FileManager.default.temporaryDirectory.appendingPathComponent("TrayNook-Updates-\(UUID().uuidString)")

@@ -159,6 +159,9 @@
 "Menu-bar glyphs require Screen Recording." = "Menu-bar glyphs require Screen Recording.";
 "Review Permissions" = "Review Permissions";
 "Diagnostics" = "Diagnostics";
+/* VoiceOver state of a Settings section heading. */
+"Expanded" = "Expanded";
+"Collapsed" = "Collapsed";
 "Copies compatibility and recovery details, including affected-app bundle identifiers. No full app inventory, item labels, window titles, or images. Nothing is uploaded automatically." = "Copies compatibility and recovery details, including affected-app bundle identifiers. No full app inventory, item labels, window titles, or images. Nothing is uploaded automatically.";
 "Report a Problem…" = "Report a Problem…";
 "Opens GitHub in your browser. Review any diagnostics before pasting them into a public issue." = "Opens GitHub in your browser. Review any diagnostics before pasting them into a public issue.";

@@ -300,7 +300,7 @@ struct DragRenderingTests {
 }
 
 @MainActor
-private final class PreviewFixture {
+final class PreviewFixture {
   let model: AppModel
   private let launcher: NSStatusItem
   private let native: NativeMenuBarController

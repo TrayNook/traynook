@@ -1909,8 +1909,12 @@ final class AppModel: ObservableObject {
     return true
   }
 
+  func canForget(_ key: String) -> Bool {
+    canEdit && liveItem(key) == nil
+  }
+
   func forget(_ key: String) {
-    guard !busy, !recoveryRequired, liveItem(key) == nil else { return }
+    guard canForget(key) else { return }
     var next = layout; next.items.removeAll { $0.id == key }
     replaceLayout(next, undoable: true)
   }

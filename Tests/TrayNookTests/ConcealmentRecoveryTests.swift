@@ -65,6 +65,23 @@ struct ConcealmentRecoveryTests {
     #expect(model.layout == discovered)
   }
 
+  @Test("An offline item's placement can queue during a move but Forget must wait")
+  func forgetDuringPlacement() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let offline = SavedItem(id: "example.offline")
+    model.layout.items.append(offline)
+    #expect(model.canForget(offline.id))
+    #expect(!model.canForget("example.bar"))
+
+    model.setPlacement("example.bar", .dropdown)
+    #expect(model.busy && model.canEditPlacement(offline.id))
+    #expect(!model.canForget(offline.id))
+    model.forget(offline.id)
+    #expect(model.layout.items.contains(offline))
+  }
+
   @Test("Suspension before a placement task starts still clears every pending placement")
   func suspensionClearsQueuedPlacement() async throws {
     let fixture = Fixture()
