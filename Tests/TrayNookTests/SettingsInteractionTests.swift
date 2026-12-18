@@ -66,10 +66,17 @@ struct SettingsInteractionTests {
   private func element(_ label: String) -> AXUIElement? {
     let app = AXUIElementCreateApplication(getpid())
     var queue = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    // A locked session can return AXApplication as its own window and child.
+    var visited: Set<AXUIElement> = [app]
     var index = 0
     while index < queue.count {
       let node = queue[index]
       index += 1
+      guard visited.insert(node).inserted else { continue }
+      guard visited.count <= 1024 else {
+        Issue.record("Settings Accessibility traversal exceeded 1024 elements")
+        return nil
+      }
       if [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].contains(where: {
         attribute(node, $0) as? String == label
       }) { return node }
@@ -79,7 +86,7 @@ struct SettingsInteractionTests {
   }
 
   private func click(_ title: String, offset: CGFloat, in window: NSWindow) async throws {
-    let node = try #require(element(title), "Missing \(title)")
+    let node = try #require(element(title), "Missing \(title). This test requires an unlocked macOS desktop.")
     let position = try #require(attribute(node, kAXPositionAttribute))
     let size = try #require(attribute(node, kAXSizeAttribute))
     try #require(CFGetTypeID(position) == AXValueGetTypeID() && CFGetTypeID(size) == AXValueGetTypeID())
