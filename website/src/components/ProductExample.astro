@@ -1,6 +1,7 @@
 ---
+import '../styles/practice-layout.css';
 import '../styles/demo.css';
-import { originalItems } from '../scripts/capture-stage.mjs';
+import { initialLayout } from '../scripts/practice-layout.mjs';
 import PracticeLayout from './PracticeLayout.astro';
 import type en from '../i18n/en.json';
 
@@ -8,63 +9,63 @@ interface Props { copy: typeof en }
 const { copy } = Astro.props;
 const { example, practice } = copy;
 const assets = `${import.meta.env.BASE_URL}assets/`;
+const apps = Object.values(initialLayout()).flat().filter(id => id !== 'cloud');
 ---
 <figure class="native-view" id="desktop-demo" data-product-example
   data-messages={JSON.stringify(example)} data-practice-labels={JSON.stringify(practice)}>
   <div class="desktop" data-desktop role="group" aria-label={example.title} aria-describedby="native-caption" inert>
     <img class="wallpaper" src={`${assets}alpine.webp`} alt="" width="1536" height="1024" fetchpriority="high" draggable="false" />
     <div class="mac-bar">
-      <div class="app-menus" aria-hidden="true" lang="en">
-        <strong data-active-app>TrayNook</strong><span>File</span><span>Edit</span><span>View</span>
-      </div>
-      <div class="menu-apps" data-menu-apps></div>
-      <button type="button" class="tray" data-tray-toggle
-        aria-label={example.launcher} title={example.launcher} aria-expanded="true" aria-controls="capture-slots">
-        <span class="tray-symbol"></span>
+      <strong data-active-app>TrayNook</strong>
+      <span class="extra">File</span><span class="optional">Edit</span><span class="optional">View</span>
+      <span class="optional">Window</span><span class="space"></span>
+      <div id="live" data-menu-apps></div>
+      <button id="tray" data-tray-toggle aria-label={example.launcher} title={example.launcher}
+        aria-expanded="true" aria-controls="drop">
+        <i class="symbol" style={`--icon:url('${assets}tray.svg')`}></i>
       </button>
-      <div class="system-items" aria-hidden="true">
-        <img src={`${assets}wifi.svg`} width="24" height="24" alt="" />
-        <span class="control-center"></span>
-        <span class="mac-time">9:41</span>
-      </div>
+      <i class="symbol extra" style={`--icon:url('${assets}battery-3.svg');width:22px;height:22px`}></i>
+      <i class="symbol wifi" style={`--icon:url('${assets}wifi.svg');width:20px;height:20px`}></i>
+      <i class="cc"></i><span><span class="extra">Fri Dec 18 &nbsp;</span>9:41</span>
     </div>
-
-    <div class="popover dropdown" id="capture-slots" role="group" aria-label={example.dropdown}>
-      <div class="dropdown-grid" data-drop-icons style={`--columns: ${originalItems.length + 1}`}>
-        <button type="button" data-slot="settings" title={example.settings} aria-label={example.settings}>
-          <img src={`${assets}settings.svg`} width="32" height="32" alt="" />
+    <PracticeLayout labels={practice} groups={copy.groups} />
+    <div class="popup dropdown" id="drop" role="group" aria-label={example.dropdown}>
+      <div id="grid" class="dropdown-grid" data-drop-icons>
+        <button class="slot" data-slot="settings" title={example.settings} aria-label={example.settings}>
+          <i class="symbol" style={`--icon:url('${assets}settings.svg')`}></i>
         </button>
-        {originalItems.map(id => (
-          <button type="button" data-slot={id} title={practice.names[id]} aria-label={practice.names[id]}>
-            <span class="app-icon" data-app={id}></span>
+        {apps.map(id => (
+          <button class="slot" data-slot={id} title={practice.names[id]} aria-label={practice.names[id]}>
+            <span class={`app-icon ${id}`}></span>
           </button>
         ))}
       </div>
-      <p data-empty hidden>{example.empty}</p>
+      <p class="dim" data-empty hidden>{example.empty}</p>
     </div>
-
-    <div class="popover app-menu" data-app-menu role="group" aria-label={example.appMenu} hidden>
-      <strong data-app-name></strong>
-      <p>{example.handoff}</p>
-      <button type="button" data-back>{example.back}</button>
+    <div class="popup" id="context" data-tray-menu role="group" aria-label={example.launcher} hidden>
+      <button data-open-settings>{example.settings}</button>
+      <button data-reveal lang="en">Show All Temporarily</button>
     </div>
-    <div class="popover tray-menu" data-tray-menu role="group" aria-label={example.launcher} hidden>
-      <button type="button" data-open-settings>{example.settings}</button>
+    <div class="popup" id="appMenu" data-app-menu role="group" aria-label={example.appMenu} hidden>
+      <b data-app-name></b><p class="dim">{example.handoff}</p><button data-back>{example.back}</button>
     </div>
-    <PracticeLayout labels={practice} groups={copy.groups} />
   </div>
-  <figcaption id="native-caption">
+  <figcaption class="caption" id="native-caption">
     <span data-fallback-caption>
       {copy.interface.caption}
       <a data-dropdown-fallback href={`${assets}native-ui/dropdown.png`}>{copy.interface.openDropdown}</a>
       <a data-layout-fallback href={`${assets}native-ui/layout.png`}>{copy.interface.openLayout}</a>
     </span>
     <div class="demo-actions" data-example-actions hidden>
-      <img class="icon" src={`${assets}pointer.svg`} width="17" height="17" alt="" />
-      <span data-instruction aria-live="polite"></span>
-      <button type="button" data-reset>
-        <img class="icon" src={`${assets}rotate-clockwise.svg`} width="16" height="16" alt="" />{practice.reset}
-      </button>
+      <i class="symbol" style={`--icon:url('${assets}pointer.svg')`}></i>
+      <span data-instruction role="status"></span>
+      <div class="tools">
+        <button data-switch>
+          <span><i class="symbol" style={`--icon:url('${assets}tray.svg')`}></i>{example.view}</span>
+          <span hidden><i class="symbol" style={`--icon:url('${assets}settings.svg')`}></i>{example.settings}</span>
+        </button>
+        <button data-reset><i class="symbol" style={`--icon:url('${assets}rotate-clockwise.svg')`}></i>{practice.reset}</button>
+      </div>
     </div>
   </figcaption>
 </figure>

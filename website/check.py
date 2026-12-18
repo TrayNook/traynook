@@ -155,7 +155,18 @@ def check_page(path, locale):
     assert check_reference(dark_style["href"], path).suffix == ".css", "Missing dark stylesheet"
     assert any(tag == "select" and attrs.get("id") == "theme-select" for tag, attrs in page.elements), "Missing theme selector"
     assert any(tag == "label" and attrs.get("for") == "theme-select" for tag, attrs in page.elements), "Theme selector needs a label"
-    assert {attrs.get("value") for tag, attrs in page.elements if tag == "option"} == {"auto", "light", "dark"}, "Incorrect theme choices"
+    for i, (tag, select) in enumerate(page.elements):
+        if tag != "select":
+            continue
+        choices = []
+        for child, attrs in page.elements[i + 1:]:
+            if child != "option":
+                break
+            choices.append(attrs.get("value"))
+        if select.get("id") == "theme-select":
+            assert choices == ["auto", "light", "dark"], "Incorrect theme choices"
+        else:
+            assert select.get("aria-label") and choices == ["menu", "dropdown", "hidden"], "Incorrect placement picker"
 
     native_links = [attrs for tag, attrs in page.elements
                     if tag == "a" and "data-native-capture" in attrs]
@@ -188,8 +199,8 @@ def check_page(path, locale):
     ], "Keep the three native Layout destinations in order"
     apps = [attrs for tag, attrs in page.elements if tag == "button" and "data-practice-item" in attrs]
     slots = [attrs for tag, attrs in page.elements if tag == "button" and "data-slot" in attrs]
-    assert [slot["data-slot"] for slot in slots] == ["settings", *(app["data-practice-item"] for app in apps)], \
-        "The preview and editor must have the same icons in the same order"
+    assert [slot["data-slot"] for slot in slots] == ["settings", *(app["data-practice-item"] for app in apps if app["data-practice-item"] != "cloud")], \
+        "Each running app needs a corresponding dropdown control"
     assert all(attrs.get("aria-label") and attrs.get("title") for attrs in apps + slots), \
         "Each demo app needs an accessible button"
     assert any(tag == "a" and "data-layout-fallback" in attrs and "hidden" not in attrs

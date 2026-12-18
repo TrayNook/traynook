@@ -1,19 +1,14 @@
-import { originalItems } from './capture-stage.mjs';
-
 export function initialLayout() {
-  return { menu: [], dropdown: [...originalItems], hidden: [] };
+  return { menu: ['spotify'], dropdown: ['plane', 'discord', 'pink'], hidden: ['blue', 'cloud'] };
 }
 
 function groupOf(layout, id) {
   return Object.keys(layout).find(group => layout[group].includes(id));
 }
 
-// As in PreviewDropTarget, compare the pointer to the center of each
-// remaining icon, in reading order. The dropdown can wrap over several rows.
-export function insertionTarget(items, x, y) {
-  return items.find(({ top, bottom, left, width }) =>
-    y < top || (y <= bottom && x < left + width / 2)
-  )?.id ?? null;
+// PreviewDropTarget uses only the vertical midpoint of each remaining row.
+export function insertionTarget(items, y) {
+  return items.find(({ top, bottom }) => y < (top + bottom) / 2)?.id ?? null;
 }
 
 export function moveItem(layout, id, destination, before = null) {
@@ -28,166 +23,267 @@ export function moveItem(layout, id, destination, before = null) {
 }
 
 export function setupPractice(root, labels, { onChange, onDone }) {
-  const title = root.querySelector('[data-practice-title]');
-  const status = root.querySelector('[data-practice-status]');
-  const capacity = root.querySelector('[data-capacity]');
-  const rows = new Map([...root.querySelectorAll('[data-practice-group]')]
-    .map(row => [row.dataset.practiceGroup, row]));
-  const buttons = new Map([...root.querySelectorAll('[data-practice-item]')]
-    .map(button => [button.dataset.practiceItem, button]));
+  const find = selector => root.querySelector(selector);
+  const title = find('[data-practice-title]');
+  const capacity = find('[data-capacity]');
+  const details = find('[data-details]');
+  const glyphs = find('[data-glyphs]');
+  const list = find('.list');
+  const more = find('#more');
+  const options = find('#options');
+  const sections = new Map([...list.querySelectorAll('[data-practice-group]')]
+    .map(section => [section.dataset.practiceGroup, section]));
+  const rows = new Map([...list.querySelectorAll('[data-id]')].map(row => [row.dataset.id, row]));
+  const past = [], future = [];
   let layout = initialLayout();
   let selected = null;
   let dragging = null;
-  let rowCapacity = Number(capacity.defaultValue);
-
-  function setCapacity(value) {
-    rowCapacity = value;
-    root.style.setProperty('--capacity', value);
-    onChange();
-  }
-
-  capacity.addEventListener('input', () => {
-    if (capacity.value && capacity.validity.valid) setCapacity(capacity.valueAsNumber);
-  });
-  capacity.addEventListener('change', () => { capacity.value = rowCapacity; });
-
-  function renderLayout() {
-    rows.forEach((row, group) => {
-      row.querySelector('[data-practice-icons]').replaceChildren(...layout[group].map(id => buttons.get(id)));
-    });
-    rows.get('dropdown').style.setProperty('--items', layout.dropdown.length + 1);
-  }
+  let page = 'layout';
 
   function select(id) {
     selected = id;
-    buttons.forEach((button, key) => button.setAttribute('aria-pressed', String(key === id)));
-    rows.forEach((row, key) => row.toggleAttribute('data-destination', !!id && !layout[key].includes(id)));
-    status.textContent = id ? labels.selected.replace('{item}', labels.names[id]) : labels.help;
+    rows.forEach((row, key) => {
+      row.classList.toggle('selected', key === id);
+      row.querySelector('button').setAttribute('aria-pressed', String(key === id));
+    });
+    sections.forEach((section, group) => {
+      section.querySelector('.keys').hidden = !layout[group].includes(id);
+    });
   }
 
-  function move(id, destination, before = null) {
-    const next = moveItem(layout, id, destination, before);
+  function renderLayout() {
+    find('[data-protected]').hidden = !details.checked;
+    sections.forEach((section, group) => {
+      const ids = layout[group].filter(id => id !== 'cloud' || details.checked);
+      const count = ids.length + Number(details.checked && group === 'menu');
+      section.querySelector('.count').textContent = count;
+      section.querySelector('.empty').hidden = count !== 0;
+      section.querySelector('[data-rows]').replaceChildren(...ids.map(id => {
+        const row = rows.get(id);
+        row.hidden = false;
+        row.querySelector('select').value = group;
+        return row;
+      }));
+    });
+    find('[data-undo]').hidden = !past.length;
+    find('[data-redo]').hidden = !future.length;
+    find('[data-move-all]').disabled = !layout.hidden.length && !layout.dropdown.length;
+    select(rows.get(selected)?.isConnected ? selected : null);
+  }
+
+  function commit(next, message, id = null, control = 'button') {
     if (next === layout) return;
+    past.push(layout);
+    future.length = 0;
     layout = next;
-    select(null);
+    selected = id;
     renderLayout();
-    buttons.get(id).focus({ preventScroll: true });
-    status.textContent = labels.moved.replace('{item}', labels.names[id])
-      .replace('{group}', rows.get(destination).getAttribute('aria-label'));
-    onChange();
+    if (id) {
+      rows.get(id).querySelector(control).focus({ preventScroll: true });
+      rows.get(id).scrollIntoView({ block: 'nearest' });
+    }
+    onChange(message);
   }
 
+  function move(id, destination, before = null, control) {
+    const message = layout[destination].includes(id) ? labels.reordered : labels.moved;
+    commit(moveItem(layout, id, destination, before), message.replace('{item}', labels.names[id])
+      .replace('{group}', sections.get(destination).getAttribute('aria-label')), id, control);
+  }
+
+  function historyStep(from, to, message) {
+    if (!from.length) return;
+    to.push(layout);
+    layout = from.pop();
+    selected = null;
+    renderLayout();
+    onChange(message);
+  }
+
+  function setPermission(granted) {
+    find('[data-access]').textContent = granted ? 'Granted' : 'Not granted';
+    find('[data-grant]').textContent = granted ? 'Revoke simulated access' : 'Grant Screen Recording…';
+    find('[data-review]').hidden = granted;
+    glyphs.disabled = !granted;
+    if (!granted) glyphs.checked = false;
+  }
+
+  function showOptions(open) {
+    options.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+  }
+
+  function showPage(name) {
+    page = name;
+    showOptions(false);
+    for (const panel of root.querySelectorAll('[data-panel]')) panel.hidden = panel.dataset.panel !== name;
+    for (const tab of root.querySelectorAll('nav button')) tab.setAttribute('aria-pressed', String(tab.dataset.page === name));
+  }
+
+  capacity.addEventListener('change', () => {
+    capacity.value = Math.min(30, Math.max(1, Math.round(Number(capacity.value) || 1)));
+    onChange(labels.spacing);
+  });
+  find('[data-grant]').onclick = () => setPermission(glyphs.disabled);
+  find('[data-zoom]').onclick = () => root.classList.toggle('large');
+  find('[data-undo]').onclick = () => historyStep(past, future, labels.undone);
+  find('[data-redo]').onclick = () => historyStep(future, past, labels.redone);
+  find('[data-move-all]').onclick = () => commit({ menu: Object.values(layout).flat(), dropdown: [], hidden: [] }, labels.all);
+  find('[data-forget]').onclick = () => {
+    const group = groupOf(layout, 'cloud');
+    commit({ ...layout, [group]: layout[group].filter(id => id !== 'cloud') }, labels.forgot);
+  };
+  details.onchange = () => {
+    renderLayout();
+    if (!details.checked) list.scrollTop = 0;
+    onChange(details.checked ? labels.details : labels.running);
+  };
+  list.onchange = event => {
+    if (!event.target.matches('select')) return;
+    const destination = event.target.value;
+    // SavedLayout.place inserts at the beginning of Menu Bar.
+    move(event.target.closest('[data-id]').dataset.id, destination,
+      destination === 'menu' ? layout.menu[0] : null, 'select');
+  };
   root.addEventListener('click', event => {
-    const id = event.target.closest('[data-practice-item]')?.dataset.practiceItem;
-    const destination = event.target.closest('[data-destination]')?.dataset.practiceGroup;
-    if (id) select(id === selected ? null : id);
-    else if (selected && destination) move(selected, destination);
-    else if (event.target.closest('[data-practice-done]')) onDone();
+    const button = event.target.closest('button');
+    if (button === more) return showOptions(options.hidden);
+    showOptions(false);
+    if (button?.hasAttribute('data-close')) return onDone();
+    if (button?.dataset.page) {
+      showPage(button.dataset.page);
+      if (button.closest('[hidden]')) find('nav [aria-pressed=true]').focus({ preventScroll: true });
+      onChange();
+    }
+    const id = button?.dataset.practiceItem;
+    if (id) {
+      select(id === selected ? null : id);
+      onChange(selected ? labels.selected : null);
+    }
   });
 
   function dragEnd() {
     if (!dragging) return;
-    dragging.ghost?.remove();
-    dragging.button.removeAttribute('data-dragging');
-    if (dragging.button.hasPointerCapture(dragging.pointerId)) dragging.button.releasePointerCapture(dragging.pointerId);
+    const { ghost, button, pointerId } = dragging;
     dragging = null;
-    rows.forEach(row => row.removeAttribute('data-drop-target'));
-    buttons.forEach(button => button.removeAttribute('data-before'));
+    ghost?.remove();
+    if (button.hasPointerCapture(pointerId)) button.releasePointerCapture(pointerId);
+    sections.forEach(section => section.classList.remove('target'));
+    rows.forEach(row => row.classList.remove('before', 'dragged'));
   }
 
-  // Pointer capture keeps a drag local to the demo on touch and desktop.
-  root.addEventListener('pointerdown', event => {
+  list.addEventListener('pointerdown', event => {
     const button = event.target.closest('[data-practice-item]');
     if (!button || event.button !== 0 || !event.isPrimary || dragging) return;
     button.setPointerCapture(event.pointerId);
     dragging = { button, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
   });
-  root.addEventListener('pointermove', event => {
+  list.addEventListener('pointermove', event => {
     if (dragging?.pointerId !== event.pointerId) return;
     const { button, x, y } = dragging;
     if (!dragging.ghost) {
-      if (Math.hypot(event.clientX - x, event.clientY - y) < 5) return;
-      if (selected) select(null);
-      dragging.ghost = button.firstElementChild.cloneNode(true);
-      dragging.ghost.classList.add('drag-ghost');
-      root.append(dragging.ghost);
-      button.setAttribute('data-dragging', '');
+      if (Math.hypot(event.clientX - x, event.clientY - y) < 4) return;
+      select(null);
+      const ghost = document.createElement('div');
+      ghost.className = 'ghost';
+      ghost.append(button.querySelector('.app-icon').cloneNode(), labels.names[button.dataset.practiceItem]);
+      root.append(ghost);
+      dragging.ghost = ghost;
+      button.closest('.row').classList.add('dragged');
     }
-    const bounds = root.getBoundingClientRect();
-    dragging.ghost.style.left = (event.clientX - bounds.left) + 'px';
-    dragging.ghost.style.top = (event.clientY - bounds.top) + 'px';
-    const target = document.elementFromPoint(event.clientX, event.clientY);
-    const zone = target?.closest('[data-practice-group]');
-    const candidates = [...zone?.querySelectorAll('[data-practice-item]:not([data-dragging])') ?? []];
-    const before = insertionTarget(candidates.map(item => {
-      const { top, bottom, left, width } = item.getBoundingClientRect();
-      return { id: item.dataset.practiceItem, top, bottom, left, width };
-    }), event.clientX, event.clientY);
-    rows.forEach(row => row.toggleAttribute('data-drop-target', row === zone));
-    buttons.forEach((item, id) => item.toggleAttribute('data-before', id === before));
+    dragging.ghost.style.left = event.clientX + 'px';
+    dragging.ghost.style.top = event.clientY + 'px';
+    const bounds = list.getBoundingClientRect();
+    if (event.clientY < bounds.top + 20) list.scrollTop -= 10;
+    if (event.clientY > bounds.bottom - 20) list.scrollTop += 10;
+    const zone = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-practice-group]');
+    const candidates = [...zone?.querySelectorAll('[data-id]:not(.dragged)') ?? []];
+    const before = insertionTarget(candidates.map(row => {
+      const { top, bottom } = row.getBoundingClientRect();
+      return { id: row.dataset.id, top, bottom };
+    }), event.clientY);
+    sections.forEach(section => section.classList.toggle('target', section === zone));
+    rows.forEach((row, id) => row.classList.toggle('before', id === before));
     dragging.zone = zone?.dataset.practiceGroup;
     dragging.before = before;
   });
-  root.addEventListener('pointerup', event => {
+  list.addEventListener('pointerup', event => {
     if (dragging?.pointerId !== event.pointerId) return;
     const { ghost, button, zone, before } = dragging;
     dragEnd();
     if (!ghost) return;
-    // A drop can dispatch a synthetic click, which would select the icon again.
-    button.addEventListener('click', suppressClick, { once: true });
-    setTimeout(() => button.removeEventListener('click', suppressClick), 0);
+    // A drop can dispatch a synthetic click, which would deselect the row.
+    const suppress = event => event.stopPropagation();
+    button.addEventListener('click', suppress, { once: true });
+    setTimeout(() => button.removeEventListener('click', suppress), 0);
     if (zone) move(button.dataset.practiceItem, zone, before);
   });
-  function suppressClick(event) { event.stopPropagation(); }
-  root.addEventListener('pointercancel', dragEnd);
-  root.addEventListener('lostpointercapture', dragEnd);
+  list.addEventListener('pointercancel', dragEnd);
+  list.addEventListener('lostpointercapture', dragEnd);
 
   root.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault();
       if (dragging) dragEnd();
-      else if (selected) select(null);
+      else if (!options.hidden) { showOptions(false); more.focus(); }
+      else if (selected) { select(null); onChange(); }
       else onDone();
       return;
     }
-
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && page === 'layout') {
+      event.preventDefault();
+      find(event.shiftKey ? '[data-redo]' : '[data-undo]').click();
+      return;
+    }
     const id = event.target.dataset.practiceItem;
     if (!id || dragging || !event.key.startsWith('Arrow')) return;
     event.preventDefault();
     const group = groupOf(layout, id);
-    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-      const groups = [...rows.keys()];
-      const destination = groups[groups.indexOf(group) + (event.key === 'ArrowUp' ? -1 : 1)];
+    const groups = [...sections.keys()];
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      const destination = groups[groups.indexOf(group) + (event.key === 'ArrowLeft' ? -1 : 1)];
       if (destination) move(id, destination);
     } else {
-      const order = layout[group];
+      const order = layout[group].filter(key => rows.get(key).isConnected);
       const index = order.indexOf(id);
-      if (event.key === 'ArrowLeft' && index > 0) move(id, group, order[index - 1]);
-      if (event.key === 'ArrowRight') move(id, group, order[index + 2]);
+      if (event.key === 'ArrowUp' && index > 0) move(id, group, order[index - 1]);
+      if (event.key === 'ArrowDown' && index < order.length - 1) move(id, group, order[index + 2]);
     }
-    buttons.get(id).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
 
   return {
-    open() {
+    open(focus = true) {
       root.hidden = false;
-      title.focus({ preventScroll: true });
+      showPage('layout');
+      renderLayout();
+      if (focus) title.focus({ preventScroll: true });
     },
     close() {
       dragEnd();
       select(null);
+      showOptions(false);
       root.hidden = true;
     },
-    get items() { return layout; },
-    get capacity() { return rowCapacity; },
+    get items() {
+      return Object.fromEntries(Object.entries(layout).map(([group, ids]) => [group, ids.filter(id => id !== 'cloud')]));
+    },
+    get hint() {
+      if (page !== 'layout') return labels[page];
+      return layout.menu.includes('plane') ? labels.alternate : labels.help;
+    },
+    get capacity() { return Number(capacity.value); },
+    get glyphs() { return glyphs.checked; },
     reset() {
       dragEnd();
       select(null);
       layout = initialLayout();
+      past.length = future.length = 0;
+      details.checked = false;
+      find('[data-login]').checked = find('[data-login]').defaultChecked;
       capacity.value = capacity.defaultValue;
-      rowCapacity = Number(capacity.value);
-      root.style.removeProperty('--capacity');
-      renderLayout();
+      setPermission(false);
+      root.classList.remove('large');
+      list.scrollTop = 0;
     },
   };
 }

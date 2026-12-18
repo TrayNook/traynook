@@ -1,5 +1,3 @@
-export const originalItems = ['blue', 'pink', 'spotify', 'discord', 'plane'];
-
 // Match DropdownView.columnCount: the gear uses the first slot and the
 // viewport may force an earlier wrap than the saved row capacity.
 export function columnsFor(itemCount, capacity, availableWidth, slotWidth) {

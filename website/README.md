@@ -32,16 +32,27 @@ With Google Chrome installed, run `npm --prefix website run test:demo` after bui
 
 ## Interactive demo
 
-The demo is a local browser simulation of the Swift app's dropdown and Layout preview. It starts with the dropdown open and TrayNook in the menu bar. Dismissing it restores Finder. The gear and **Try the demo** open the same editor. The preview uses a vector tray and three original app icons alongside Spotify and Discord. It never requests macOS permissions, opens other apps, or saves edits outside the page.
+The demo opens on **Settings → Layout** with five running apps across three sections.
+**View dropdown** opens the tray. Its gear, **Open Settings**, and **Try the demo**
+return to the editor. Edits last until reset or reload. Permission grants, login
+preferences, and app menus are simulated locally and never affect macOS.
 
-Keep the behavior in sync with [DropdownView](../Sources/TrayNook/Views.swift), [LayoutPreviewView](../Sources/TrayNook/LayoutPreviewView.swift), and [PreviewDropTarget](../Sources/TrayNook/PreviewDropTarget.swift). The demo focuses on placement. It omits unrelated settings and explains the handoff to each app's own menu.
+Keep the demo in sync with [SettingsView and DropdownView](../Sources/TrayNook/Views.swift),
+[LayoutPreviewView](../Sources/TrayNook/LayoutPreviewView.swift),
+[PreviewMove](../Sources/TrayNook/LayoutPresentation.swift), and
+[PreviewDropTarget](../Sources/TrayNook/PreviewDropTarget.swift). The demo includes
+only the settings relevant to the example.
 
 After presentation changes, check narrow and wide screens in both languages and appearances.
 
-1. Select an app. Its icon appears in the menu bar while the example menu is open. Dismiss it with Escape or a click on the desktop.
-2. Open Settings. Drag an icon between rows, or tap the icon and then the destination row. With an icon focused, use ↑ and ↓ to change rows and ← and → to reorder. Selecting an icon should leave the others in place.
-3. Change the number of controls per row and choose **Done**. The first slot is always the gear, including when there are no apps left in Dropdown.
-4. Verify that Always Hidden icons appear only in Settings. **Reset** restores the original order and row capacity.
+1. Choose a destination beside an app or drag its row. With the app name focused,
+   use ↑ and ↓ to reorder or ← and → to change sections. Verify Undo and Redo.
+2. **Show system and offline items** reveals protected controls and a saved app.
+   **Show All Temporarily** shows all running apps until the tray opens again.
+3. In **General**, check that **Launch at Login** starts checked. Change the number
+   of controls per row and choose **View dropdown**. The first slot is always the gear.
+4. Open an app from the dropdown. Only its icon should reappear in the menu bar
+   until Escape or a click outside the menu. **Reset** restores all demo defaults.
 
 ## Product images
 

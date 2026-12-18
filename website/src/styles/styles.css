@@ -11,9 +11,6 @@
   --button: #203d34;
   --button-hover: #305446;
   --on-button: white;
-  --mac-surface: #efefef;
-  --mac-zone: #ebebec;
-  --mac-blue: #0867d6;
   --measure: 1216px;
   --gutter: clamp(20px, 5.4vw, 88px);
   font-family: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;

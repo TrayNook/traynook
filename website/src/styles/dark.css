@@ -10,10 +10,20 @@
   --button: #c1e1d0;
   --button-hover: #daf1e3;
   --on-button: #172f25;
-  --mac-surface: #252624;
-  --mac-zone: #41423f;
-  --mac-blue: #80baff;
   --mac-icon: invert(1);
 }
 .icon { filter: invert(1); }
 .install-button img { filter: none; }
+:root .native-view .desktop {
+  --panel: #2c2b2c;
+  --paper: #1e1e1f;
+  --sub: #b2b1b5;
+  --line: #ffffff23;
+  --button: #48484b;
+  --hover: #ffffff13;
+  --blue: #53aaff;
+  color: #f5f5f7;
+  color-scheme: dark;
+}
+:root .native-view .tabs { background: #ffffff17; }
+:root .native-view .tabs button[aria-pressed=true] { background: #656567; }

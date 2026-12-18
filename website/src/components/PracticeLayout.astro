@@ -1,48 +1,114 @@
 ---
-import '../styles/practice-layout.css';
 import { initialLayout } from '../scripts/practice-layout.mjs';
 import type en from '../i18n/en.json';
 
 interface Props { labels: typeof en.practice; groups: typeof en.groups }
 const { labels, groups } = Astro.props;
-const groupLabels = { menu: groups.menuLabel, dropdown: groups.dropdownLabel, hidden: groups.hiddenLabel };
+const destinations = { menu: groups.menuLabel, dropdown: groups.dropdownLabel, hidden: groups.hiddenLabel };
 const initial = initialLayout();
 const assets = `${import.meta.env.BASE_URL}assets/`;
 ---
-<section class="practice" data-layout-practice hidden aria-label={labels.title}>
-  <div class="window-title">
-    <button class="close-window" type="button" data-practice-done aria-label={labels.done} title={labels.done}></button>
-    <h2 tabindex="-1" data-practice-title lang="en">TrayNook Settings</h2>
-  </div>
-  <div class="practice-body">
-    <div class="practice-heading">
-      <strong lang="en">Layout</strong>
-      <button type="button" class="done" data-practice-done>{labels.done}</button>
-    </div>
-    <div class="practice-zones" style={`--items: ${initial.dropdown.length + 1}`}>
-      <div class="preview-heading">
-        <strong>{labels.preview}</strong>
-        <label>{labels.perRow} <input data-capacity type="number" min="1" max="30" value="10" inputmode="numeric" /></label>
+<div class="stage">
+  <div class="window" data-layout-practice hidden role="group" aria-label={labels.title} lang="en">
+    <div class="title" tabindex="-1" data-practice-title>
+      <div class="lights">
+        <button style="--dot:#ff5f57" aria-label="Close Settings" data-mark="×" data-close></button>
+        <button style="--dot:#ffbd2e" aria-label="Minimize Settings" data-mark="−" data-close></button>
+        <button style="--dot:#28c840" aria-label="Zoom Settings" data-mark="+" data-zoom></button>
       </div>
-      {Object.entries(groupLabels).map(([group, name]) => (
-        <div class="practice-zone" role="group" aria-label={name} data-practice-group={group}>
-          <span class="practice-label" lang="en">
-            {group === 'hidden' && <img class="icon" src={`${assets}eye-off.svg`} width="15" height="15" alt="" />}
-            {name}
-          </span>
-          <div class="practice-icons" data-practice-icons>
-            {initial[group].map(id => (
-              <button type="button" class="practice-item" data-practice-item={id}
-                aria-pressed="false" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
-                title={labels.names[id]} aria-label={labels.names[id]}>
-                <span class="app-icon" data-app={id}></span>
-              </button>
-            ))}
-          </div>
-          {group === 'hidden' && <span class="empty-group">{labels.noItems}</span>}
-        </div>
-      ))}
+      TrayNook Settings
     </div>
-    <p class="practice-footer" data-practice-status role="status">{labels.help}</p>
+    <nav aria-label="Settings">
+      <div class="tabs">
+        <button data-page="layout">Layout</button>
+        <button data-page="permissions">Permissions</button>
+        <button data-page="general">General</button>
+      </div>
+    </nav>
+    <article data-panel="layout">
+      <div class="toolbar">
+        <div>
+          <strong class="heading" data-heading>Arrange icons</strong>
+          <p class="dim" data-hint>Drag to reorder or choose a destination beside each app.</p>
+        </div>
+        <span class="space"></span>
+        <button class="mini" data-reveal>Show All Temporarily</button>
+        <button class="mini" id="more" aria-label="More layout actions" aria-expanded="false">•••</button>
+        <div class="popup" id="options" hidden>
+          <button data-page="general">Dropdown Settings…</button>
+          <button data-move-all>Move All to Menu Bar</button>
+          <button data-reset>Reset Layout…</button>
+        </div>
+      </div>
+      <div class="list">
+        {Object.entries(destinations).map(([group, name], i) => (
+          <section data-practice-group={group} aria-label={name}>
+            <div class="section-title">
+              <i class="symbol" style={`--icon:url('${assets}${['layout-navbar','tray','eye-off'][i]}.svg')`}></i>
+              <b>{name}</b><span class="count"></span>
+              <span class="keys" hidden>↑ ↓ Reorder &nbsp; ← → Move</span>
+            </div>
+            <div data-rows>
+              {initial[group].map(id => (
+                <div class="row" data-id={id} hidden={id === 'cloud'}>
+                  <button class="name" data-practice-item={id} aria-label={labels.names[id]} title={labels.names[id]}
+                    aria-pressed="false" aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight">
+                    <span class="grip"><i></i></span>
+                    <span class={`app-icon ${id}`}></span>{labels.names[id]}
+                  </button>
+                  {id === 'cloud' && <><small>Not running</small><button class="link" data-forget>Forget</button></>}
+                  <div class="picker">
+                    <select aria-label={`Placement: ${labels.names[id]}`}>
+                      {Object.entries(destinations).map(([value, title]) => (
+                        <option value={value} selected={value === group}>{title}</option>
+                      ))}
+                    </select><i></i>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {group === 'menu' && (
+              <div data-protected hidden>
+                <div class="row dim"><i class="symbol" style={`--icon:url('${assets}tray.svg')`}></i>
+                  TrayNook<span class="space"></span>TrayNook stays here</div>
+                <div class="row dim"><i class="symbol" style={`--icon:url('${assets}wifi.svg')`}></i>
+                  Wi-Fi<span class="space"></span>Protected — kept visible</div>
+              </div>
+            )}
+            <p class="empty dim" hidden>Drop an app here</p>
+          </section>
+        ))}
+      </div>
+      <div class="foot">
+        <label><input data-details type="checkbox" /> Show system and offline items</label>
+        <span class="space"></span><span class="dim">Changes save automatically.</span>
+        <button class="link" data-undo hidden>Undo</button><button class="link" data-redo hidden>Redo</button>
+      </div>
+    </article>
+    <article data-panel="permissions" hidden>
+      <strong class="box-title">Accessibility <span class="dim">Granted</span></strong>
+      <div class="box">TrayNook uses Accessibility to move icons and open their menus. You decide where each icon goes.</div>
+      <strong class="box-title">Screen Recording <span class="dim" data-access>Not granted</span></strong>
+      <div class="box">
+        Optional. Screen Recording enables menu-bar glyphs in the dropdown. Choose your preferred icons in General.
+        Captured pixels stay in memory for this session only and are never saved.
+        <p class="dim">This demo simulates permissions locally.</p>
+        <button class="mini" data-grant>Grant Screen Recording…</button>
+      </div>
+    </article>
+    <article data-panel="general" hidden>
+      <strong class="box-title">Startup</strong>
+      <div class="box"><label><input type="checkbox" data-login checked /> Launch at Login</label></div>
+      <strong class="box-title">Dropdown appearance</strong>
+      <div class="box">
+        <label>Controls per dropdown row: <input data-capacity type="number" min="1" max="30" value="10" /></label>
+        <p class="dim">The settings button occupies the first slot. Rows wrap earlier on narrow displays.</p>
+        <label><input data-glyphs type="checkbox" disabled /> Show menu-bar glyphs instead of app icons in the dropdown</label>
+        <div data-review>
+          <p class="dim">Menu-bar glyphs require Screen Recording.</p>
+          <button class="mini" data-page="permissions">Review Permissions</button>
+        </div>
+      </div>
+    </article>
   </div>
-</section>
+</div>

@@ -34,7 +34,7 @@
     "menu": "Always visible in the menu bar.",
     "dropdown": "One click on TrayNook brings these into view.",
     "hidden": "Hidden from both the menu bar and the dropdown.",
-    "note": "In <strong lang=\"en\">Settings → Layout</strong>, drag each icon into a group. Your changes are saved automatically.",
+    "note": "In <strong lang=\"en\">Settings → Layout</strong>, drag a row or choose a destination beside each app. Changes save automatically.",
     "menuLabel": "Menu Bar",
     "dropdownLabel": "Dropdown",
     "hiddenLabel": "Always Hidden"
@@ -116,14 +116,14 @@
     "back": "Back to dropdown",
     "arrange": "Click the gear to move an icon back.",
     "context": "Open Settings to arrange your icons.",
-    "return": "Click outside the menu to dismiss it."
+    "return": "Click outside the menu to dismiss it.",
+    "view": "View dropdown"
   },
   "practice": {
     "title": "Arrange icons",
-    "help": "Drag icons between rows or use the arrow keys.",
-    "done": "Done",
+    "help": "Try moving Telegram to the menu bar.",
     "reset": "Reset",
-    "selected": "Choose a row for {item} or use the arrow keys.",
+    "selected": "↑ ↓ to reorder, ← → to change section.",
     "moved": "Moved {item} to {group}.",
     "restored": "Original layout restored.",
     "names": {
@@ -131,11 +131,21 @@
       "pink": "Handy",
       "spotify": "Spotify",
       "discord": "Discord",
-      "plane": "Telegram"
+      "plane": "Telegram",
+      "cloud": "Cloud Drive"
     },
-    "preview": "Layout preview",
-    "perRow": "Controls per row",
-    "noItems": "No items",
-    "live": "Changes appear in the menu bar as you go."
+    "alternate": "Try moving an app to Dropdown.",
+    "reordered": "Reordered {item}.",
+    "undone": "Change undone.",
+    "redone": "Change redone.",
+    "permissions": "Simulated permissions only.",
+    "general": "Try two controls per dropdown row.",
+    "spacing": "Open the dropdown to see the new rows.",
+    "all": "Moved all apps to the menu bar.",
+    "forgot": "Forgot Cloud Drive.",
+    "details": "System and offline items are visible.",
+    "running": "Showing running apps.",
+    "revealed": "All running apps are visible.",
+    "resumed": "Saved layout resumed."
   }
 }

@@ -27,11 +27,16 @@ async function openDemo(t, { locale = 'en', casks } = {}) {
   return page;
 }
 
-test('hover and dropdown shadow cannot darken any part of the menu bar', async t => {
+test('hover and dropdown shadow cannot darken the menu bar', async t => {
   const page = await openDemo(t);
+  await page.locator('[data-switch]').click();
+  await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished)));
   const box = await page.locator('.mac-bar').boundingBox();
-  // Exclude the fractional bottom edge shared with the wallpaper.
-  const capture = () => page.screenshot({ clip: { ...box, height: box.height - 1 } });
+  // At fractional scales Chrome re-antialiases the outer arc on repaint.
+  // Compare the opaque area, including every control and the edge above the dropdown.
+  const radius = await page.locator('.mac-bar').evaluate(bar => parseFloat(getComputedStyle(bar).borderTopLeftRadius));
+  const clip = { x: box.x + radius, y: box.y + 1, width: box.width - 2 * radius, height: box.height - 2 };
+  const capture = () => page.screenshot({ clip });
   const baseline = await capture();
   for (const button of await page.locator('.dropdown-grid button').all()) {
     await button.hover();
@@ -45,9 +50,6 @@ test('hover and dropdown shadow cannot darken any part of the menu bar', async t
 test('selecting an icon leaves every row and icon in place', async t => {
   const page = await openDemo(t);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.locator('[data-slot=settings]').click();
-  await page.locator('[data-practice-item=spotify]').dragTo(page.locator('[data-practice-group=menu]'));
-  await page.locator('[data-practice-item=discord]').dragTo(page.locator('[data-practice-group=hidden]'));
   const item = page.locator('[data-practice-item=blue]');
   const positions = () => page.locator('[data-practice-group], [data-practice-item]').evaluateAll(nodes =>
     nodes.map(n => {
@@ -67,24 +69,78 @@ test('selecting an icon leaves every row and icon in place', async t => {
   assert.equal(await page.locator('[data-show-items], [data-move-here]').count(), 0);
 });
 
-test('drag, tap and keyboard moves update the menu bar and dropdown', async t => {
+test('the picker, drag and native arrow keys update placement, order and undo history', async t => {
   const page = await openDemo(t);
-  const item = id => page.locator(`[data-practice-item="${id}"]`);
-  const row = group => page.locator(`[data-practice-group="${group}"] .practice-label`);
+  const item = id => page.locator('[data-practice-item=' + id + ']');
   const menu = () => page.locator('[data-menu-apps] button').evaluateAll(nodes => nodes.map(n => n.dataset.slot));
-  await page.locator('[data-slot=settings]').click();
-  await item('spotify').dragTo(row('menu'));
   assert.deepEqual(await menu(), ['spotify']);
-  await item('discord').click();
-  await row('hidden').click();
-  await item('blue').press('ArrowUp');
-  assert.deepEqual(await menu(), ['spotify', 'blue']);
-  await item('blue').press('ArrowDown');
-  await item('blue').press('ArrowLeft');
-  await page.locator('.practice .done').click();
+  await page.locator('[data-id=plane] select').selectOption('menu');
+  assert.deepEqual(await menu(), ['plane', 'spotify']);
+  await page.locator('[data-undo]').click();
+  assert.deepEqual(await menu(), ['spotify']);
+  await page.locator('[data-redo]').click();
+  await item('plane').press('ArrowDown');
+  assert.deepEqual(await menu(), ['spotify', 'plane']);
+  await item('plane').press('ArrowRight');
+  await item('plane').press('ArrowUp');
+  await item('discord').dragTo(page.locator('[data-practice-group=hidden] .section-title'));
+  await page.locator('[data-switch]').click();
   assert.deepEqual(await menu(), ['spotify']);
   assert.deepEqual(await page.locator('.dropdown-grid button').evaluateAll(nodes => nodes.map(n => n.dataset.slot)),
-    ['settings', 'pink', 'blue', 'plane']);
+    ['settings', 'plane', 'pink']);
+  await page.locator('#grid [data-slot=plane]').click();
+  assert.deepEqual(await menu(), ['spotify', 'plane']);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await menu(), ['spotify']);
+});
+
+test('both locales start with Launch at Login checked and reset the demo locally', async t => {
+  for (const locale of ['en', 'ru']) {
+    const page = await openDemo(t, { locale });
+    await page.setViewportSize({ width: locale === 'ru' ? 320 : 1280, height: 900 });
+    await page.selectOption('#theme-select', locale === 'ru' ? 'dark' : 'light');
+    assert.ok(await page.locator('[data-panel=layout]').isVisible());
+    await page.click('nav [data-page=general]');
+    const login = page.locator('[data-login]');
+    assert.ok(await login.isChecked());
+    await login.uncheck();
+    await page.fill('[data-capacity]', '2');
+    await page.click('[data-switch]');
+    assert.equal(await page.locator('#grid').evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length), 2);
+    await page.click('[data-slot=settings]');
+    await page.click('nav [data-page=general]');
+    assert.ok(!await login.isChecked());
+    await page.click('.tools [data-reset]');
+    await page.click('nav [data-page=general]');
+    assert.ok(await login.isChecked());
+    assert.equal(await page.inputValue('[data-capacity]'), '10');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+});
+
+test('protected and offline items stay out of the dropdown, including after showing all', async t => {
+  const page = await openDemo(t);
+  await page.click('[data-details]');
+  assert.ok(await page.isVisible('[data-protected]'));
+  await page.selectOption('[data-id=cloud] select', 'dropdown');
+  await page.click('.window [data-reveal]');
+  assert.equal(await page.locator('[data-menu-apps] button').count(), 5);
+  for (const width of [1440, 990, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.locator('.mac-bar').evaluate(bar => bar.scrollWidth <= bar.clientWidth),
+      `clock clipped at ${width}px`);
+  }
+  await page.click('[data-switch]');
+  assert.equal(await page.locator('[data-menu-apps] button').count(), 1);
+  assert.equal(await page.locator('#grid button').count(), 4);
+  await page.click('[data-slot=settings]');
+  await page.click('#more');
+  await page.click('[data-move-all]');
+  await page.click('[data-switch]');
+  assert.ok(await page.isVisible('[data-empty]'));
+  assert.equal(await page.locator('#grid button').count(), 1);
+  await page.click('[data-slot=settings]');
+  assert.ok(await page.isVisible('[data-panel=layout]'));
 });
 
 test('Homebrew action opens the localized command, including before the first stable release', async t => {

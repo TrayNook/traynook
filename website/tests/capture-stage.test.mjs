@@ -20,19 +20,16 @@ test('the tip stays under the clicked control even at the edges of the desktop',
 });
 
 test('opening one app brings only that item into view and closing restores the saved menu', () => {
-  const saved = moveItem(moveItem(initialLayout(), 'blue', 'menu'), 'pink', 'hidden');
-  assert.deepEqual(visibleApps(saved, 'plane'), ['blue', 'plane']);
-  assert.deepEqual(visibleApps(saved, null), ['blue']);
-  assert.deepEqual(visibleApps(saved, 'blue'), ['blue']);
-  assert.deepEqual(visibleApps(saved, 'pink'), ['blue']);
-  assert.deepEqual(saved.dropdown, ['spotify', 'discord', 'plane']);
-  assert.deepEqual(saved.hidden, ['pink']);
+  const saved = { menu: ['spotify'], dropdown: ['plane', 'discord', 'pink'], hidden: ['blue'] };
+  assert.deepEqual(visibleApps(saved, 'plane'), ['spotify', 'plane']);
+  assert.deepEqual(visibleApps(saved, null), ['spotify']);
+  assert.deepEqual(visibleApps(saved, 'spotify'), ['spotify']);
+  assert.deepEqual(visibleApps(saved, 'blue'), ['spotify']);
+  assert.deepEqual(saved.dropdown, ['plane', 'discord', 'pink']);
 });
 
 test('moving an app from the menu bar to Always Hidden keeps it out of the bar', () => {
-  const pinned = moveItem(initialLayout(), 'plane', 'menu');
-  assert.deepEqual(visibleApps(pinned, null), ['plane']);
-  const hidden = moveItem(pinned, 'plane', 'hidden');
+  const hidden = moveItem(initialLayout(), 'spotify', 'hidden');
   assert.deepEqual(visibleApps(hidden, null), []);
-  assert.deepEqual(visibleApps(hidden, 'spotify'), ['spotify']);
+  assert.deepEqual(visibleApps(hidden, 'plane'), ['plane']);
 });
