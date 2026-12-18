@@ -29,12 +29,14 @@ jobs:
       - name: Run Swift tests
         run: |
           swift --version
-          if ! Scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/swift-test.log"; then
+          for pass in {1..8}; do
+          if ! Scripts/test.sh > "$RUNNER_TEMP/swift-test.log" 2>&1; then
             echo "::error::$(swift --version | head -1)"
-            grep -E '\.swift:[0-9]+:[0-9]+: error:|^✘ Test .* failed after|^error:' "$RUNNER_TEMP/swift-test.log" |
+            grep -E '\.swift:[0-9]+:[0-9]+: error:|recorded an issue at|failed after|^error:|Fatal error|Signal [0-9]+' "$RUNNER_TEMP/swift-test.log" |
               sort -u | head -8 | cut -c1-400 | sed 's/^/::error::/' || true
             exit 1
           fi
+          done
       - run: Scripts/build-app.sh
       - run: Scripts/smoke-test.sh
 
