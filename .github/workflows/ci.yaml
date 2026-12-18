@@ -51,3 +51,22 @@ jobs:
       - run: npm test
       - run: python3 check.py
       - run: npm run test:demo
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        with:
+          path: website/dist
+
+  deploy-pages:
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    needs: website
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

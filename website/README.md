@@ -68,6 +68,6 @@ leave the static instructions intact. No command text comes from the network.
 
 The configured GitHub Pages target is <https://traynook.mahenzon.ru/>. Astro builds the custom domain into canonical links, language alternates, and social metadata. It also copies `public/CNAME` and `public/.nojekyll` into its output so branch-based Pages publishing preserves the domain and `_astro/` assets.
 
-1. Build the site and publish `website/dist/` as the Pages output.
+1. Select **GitHub Actions** as the Pages source. On pushes to `master` or manual runs on `master`, [Build and test](../.github/workflows/ci.yaml) deploys `website/dist/` after the website checks pass.
 2. Configure `traynook.mahenzon.ru` in the repository's **Settings → Pages**. Point the `traynook` CNAME in the `mahenzon.ru` DNS zone to `traynook.github.io`.
 3. Enable **Enforce HTTPS** once Pages issues the certificate. Check both locale routes, the installation links, and a social preview against the public domain.
