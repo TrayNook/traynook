@@ -98,15 +98,14 @@ struct LayoutRecoveryTests {
   func discoveryTimeout() async throws {
     let gate = DispatchSemaphore(value: 0)
     defer { gate.signal() }
-    let reader = LatestRead<Void, Int>(label: "test.discovery", timeout: .milliseconds(50)) { _ in
-      gate.wait()
-      return 1
+    let reader = LatestRead<Int, Int>(label: "test.discovery", timeout: .seconds(2)) { input in
+      if input == 0 { gate.wait() }
+      return input
     }
-    let result = await reader.read(())
+    let result = await reader.read(0, until: .now.advanced(by: .milliseconds(50)))
     #expect(result == nil)
     gate.signal()
-    gate.signal()
-    #expect(await reader.read(()) == 1)
+    #expect(await reader.read(1) == 1)
     reader.shutdown()
   }
 }

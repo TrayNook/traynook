@@ -111,12 +111,15 @@ final class SettingsWindowSize {
         window.setFrame(frame, display: true)
       } else {
         animationTarget = frame
-        await NSAnimationContext.runAnimationGroup { context in
+        NSAnimationContext.runAnimationGroup { context in
           context.duration = 0.18
           context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
           window.animator().setFrame(frame, display: true)
+        } completionHandler: { [weak self] in
+          Task { @MainActor in
+            if self?.animationTarget == frame { self?.animationTarget = nil }
+          }
         }
-        if animationTarget == frame { animationTarget = nil }
       }
     }
   }
