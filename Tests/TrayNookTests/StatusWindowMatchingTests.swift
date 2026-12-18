@@ -1,3 +1,4 @@
+import Foundation
 import InventoryIdentityCore
 import Testing
 
@@ -50,6 +51,54 @@ struct StatusWindowMatchingTests {
       in: [hidden])?.binding.id == hidden.binding.id)
     #expect(NativeMenuBarController.matchingStatusWindow(for: item(),
       in: [hidden], requiringOnscreen: true) == nil)
+  }
+
+  @Test("A frozen pointer hit test leaves the main thread free and cannot authorize a late click")
+  func blockedPointerProbe() async throws {
+    let item = item()
+    let gate = DispatchSemaphore(value: 0)
+    let window = window()
+    let probe = NativeMenuBarController.HitReader(label: "test.pointer", timeout: .milliseconds(100)) { _ in
+      #expect(!Thread.isMainThread)
+      _ = gate.wait(timeout: .now() + 2)
+      return .matched([window])
+    }
+    defer { probe.shutdown(); gate.signal() }
+    await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      _ = try await NativeMenuBarController.verifyHitTarget(item, probe: probe, row: [window])
+    }
+    gate.signal()
+    gate.signal()
+    #expect(try await NativeMenuBarController.verifyHitTarget(item, probe: probe, row: [window]) == window.binding)
+  }
+
+  @Test("A pointer hit only authorizes the same visible native window at the same position",
+    arguments: ["unchanged", "moved", "replaced", "hidden", "ambiguous", "covered", "unreachable"])
+  func pointerProbeRevalidation(_ change: String) async throws {
+    let item = item()
+    let before = window()
+    let probe = NativeMenuBarController.HitReader(label: "test.pointer", timeout: .seconds(1)) { _ in
+      var window = before
+      switch change {
+      case "moved": window.frame = ItemFrame(x: 1201, y: 6, width: 24, height: 24)
+      case "replaced": window.binding = .init(id: 999, pid: 100, bundle: "example.source")
+      case "hidden": window.isOnscreen = false
+      case "ambiguous": return .matched([window, window])
+      case "covered": return .covered
+      case "unreachable": return .unreachable
+      default: break
+      }
+      return .matched([window])
+    }
+    defer { probe.shutdown() }
+    do {
+      let binding = try await NativeMenuBarController.verifyHitTarget(item, probe: probe, row: [before])
+      #expect(change == "unchanged" && binding == before.binding)
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(["moved", "replaced", "hidden", "ambiguous"].contains(change))
+    } catch {
+      #expect(change == "covered" || change == "unreachable")
+    }
   }
 
   private func item(frame: ItemFrame? = ItemFrame(x: 1200, y: 6, width: 24, height: 24))

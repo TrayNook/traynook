@@ -95,6 +95,8 @@ final class NativeMenuBarController: NSObject {
   private static let boundaryName = "TrayNook.HiddenBoundary"
   private let launcher: NSStatusItem
   private let metadataReader: WindowMetadataReader
+  private let pointerProbe = HitReader(label: "TrayNook.PointerHitTest",
+    timeout: .milliseconds(500), qos: .userInitiated, load: hitTarget)
   private enum InventoryRead: Sendable {
     case expired
     case sample(InventorySnapshot, stable: Bool)
@@ -333,6 +335,7 @@ final class NativeMenuBarController: NSObject {
     }
     generation += 1
     actionInventory.cancelAll()
+    pointerProbe.cancelAll()
     metadataReader.cancelAll()
     releasePointer()
     showCursor()
@@ -349,6 +352,7 @@ final class NativeMenuBarController: NSObject {
     generation += 1
     inspectionRevision += 1
     actionInventory.cancelAll()
+    pointerProbe.cancelAll()
     metadataReader.cancelAll()
     releasePointer()
     showCursor()
@@ -417,6 +421,7 @@ final class NativeMenuBarController: NSObject {
     reveal()
     metadataReader.shutdown()
     actionInventory.shutdown()
+    pointerProbe.shutdown()
     NotificationCenter.default.removeObserver(self)
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     if let separator { Self.removePreservingPosition(separator) }
@@ -1385,7 +1390,7 @@ final class NativeMenuBarController: NSObject {
       stable.item.observation.isOnscreen != false else {
       throw MenuBarFailure(L("The selected item is not safely visible. Other hidden items remain hidden."))
     }
-    try verifyHitTarget(stable.item.observation)
+    try await verifyPointerTarget(stable, token: token, allowingExpanded: true)
     let frame = stable.item.observation.frame!
     let point = CGPoint(x: frame.midX, y: frame.midY)
     try await post([(.mouseMoved, point, false),
@@ -1799,7 +1804,9 @@ final class NativeMenuBarController: NSObject {
     return match.binding
   }
 
-  private func statusWindows() -> [StatusWindow] {
+  private func statusWindows() -> [StatusWindow] { Self.readStatusWindows() }
+
+  private nonisolated static func readStatusWindows() -> [StatusWindow] {
     let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
     return windows.compactMap { window in
       guard (window[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.statusWindow)),
@@ -2165,8 +2172,9 @@ final class NativeMenuBarController: NSObject {
         return
       }
       // Window-addressed placement verifies its exact PID/window instead of the pointer hit target.
-      if movingToHidden != true { try verifyHitTarget(target.observation) }
-      guard try checkedEnvironment() == environment else {
+      if movingToHidden != true {
+        try await verifyPointerTarget(prepared, token: token)
+      } else if try checkedEnvironment() != environment {
         throw MenuBarFailure(L("The menu bar changed before the action. Try again."))
       }
       let source = CGPoint(x: frame.midX, y: frame.midY)
@@ -2227,9 +2235,16 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
+  private struct StableTarget {
+    let item: ClassifiedSourceItem
+    let environment: MenuBarEnvironment
+    let snapshot: InventorySnapshot
+    let row: [StatusWindow]
+  }
+
   private func stableTarget(_ original: ClassifiedSourceItem, token: Int, allowingClipped: Bool = false,
     allowingConcealed: Bool = false, deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3))) async throws
-    -> (item: ClassifiedSourceItem, environment: MenuBarEnvironment, snapshot: InventorySnapshot)
+    -> StableTarget
   {
     for _ in 0..<4 {
       guard ContinuousClock.now < deadline else { throw NativeMenuActionError.inventoryUnavailable }
@@ -2263,7 +2278,7 @@ final class NativeMenuBarController: NSObject {
       if environment == beforeEnvironment, before.elementsEqual(after, by: {
         $0.binding == $1.binding && $0.frame == $1.frame && $0.isOnscreen == $1.isOnscreen
       }) {
-        return (item, environment, snapshot)
+        return StableTarget(item: item, environment: environment, snapshot: snapshot, row: after)
       }
       try await pause(0.02, token: token)
     }
@@ -2522,20 +2537,55 @@ final class NativeMenuBarController: NSObject {
     pendingReleasePID = nil
   }
 
-  private func verifyHitTarget(_ item: RawSourceItemObservation) throws {
-    guard let frame = item.frame else { throw MenuBarFailure(L("Item geometry is unavailable.")) }
+  enum HitTarget: Sendable { case matched([StatusWindow]), unreachable, covered }
+  typealias HitReader = LatestRead<RawSourceItemObservation, HitTarget>
+
+  private func verifyPointerTarget(_ target: StableTarget, token: Int, allowingExpanded: Bool = false) async throws {
+    let window = try await Self.verifyHitTarget(target.item.observation, probe: pointerProbe, row: target.row)
+    try checkOperation(token)
+    guard Date().timeIntervalSince(target.snapshot.capturedAt) <= 3,
+      try checkedEnvironment(allowingExpanded: allowingExpanded) == target.environment,
+      pendingActivation.map({ $0.sourceWindow == window }) ?? true
+    else { throw NativeMenuActionError.inventoryUnavailable }
+    try requireIdleInput()
+  }
+
+  /// The AX hit and role reads can block on another app. A late reply cannot
+  /// authorize a click, even when it reports the expected PID and role.
+  static func verifyHitTarget(_ item: RawSourceItemObservation, probe: HitReader,
+    row: [StatusWindow]) async throws -> StatusWindowBinding {
+    guard let before = matchingStatusWindow(for: item, in: row, requiringOnscreen: true),
+      item.statusWindowIdentifier.map({ $0 == before.binding.id }) ?? true
+    else { throw NativeMenuActionError.inventoryUnavailable }
+    let result = await probe.read(item)
+    try Task.checkCancellation()
+    switch result {
+    case nil: throw NativeMenuActionError.inventoryUnavailable
+    case .unreachable: throw MenuBarFailure(L("This item cannot be reached safely at its reported position."))
+    case .covered: throw MenuBarFailure(L("Another interface covers this item. Close menus or windows and try again."))
+    case .matched(let windows):
+      guard let after = matchingStatusWindow(for: item, in: windows, requiringOnscreen: true),
+        after.binding == before.binding, after.frame == before.frame
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      return after.binding
+    }
+  }
+
+  private nonisolated static func hitTarget(_ item: RawSourceItemObservation) -> HitTarget {
+    guard let frame = item.frame, frame.isUsable else { return .unreachable }
     let system = AXUIElementCreateSystemWide()
-    AXUIElementSetMessagingTimeout(system, 0.2)
     var element: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(system, Float(frame.midX), Float(frame.midY), &element) == .success,
-      let element
-    else { throw MenuBarFailure(L("This item cannot be reached safely at its reported position.")) }
+    guard AXUIElementSetMessagingTimeout(system, 0.2) == .success,
+      AXUIElementCopyElementAtPosition(system, Float(frame.midX), Float(frame.midY), &element) == .success,
+      let element, AXUIElementSetMessagingTimeout(element, 0.2) == .success
+    else { return .unreachable }
     var pid: pid_t = 0
     var role: CFTypeRef?
-    guard AXUIElementGetPid(element, &pid) == .success, pid == item.processIdentifier,
-      AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
-      role as? String == kAXMenuBarItemRole as String
-    else { throw MenuBarFailure(L("Another interface covers this item. Close menus or windows and try again.")) }
+    guard AXUIElementGetPid(element, &pid) == .success, pid == item.processIdentifier else { return .covered }
+    guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success
+    else { return .unreachable }
+    guard role as? String == kAXMenuBarItemRole as String else { return .covered }
+    return .matched(readStatusWindows())
   }
 
   private func requirePermission() throws {
