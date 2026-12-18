@@ -53,6 +53,29 @@ struct ConcealmentRecoveryTests {
     #expect(model.reapplyNotBefore == nil)
   }
 
+  @Test("A transient refusal during automatic resume waits for the dropdown to close and input to settle")
+  func interruptedDropdownResume() async throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    scanner.set(fixture.snapshot())
+    model.reveal()
+    // Fail at native readiness before any input is posted.
+    model.native.remove()
+    model.dropdownOpened()
+    try #require(model.busy)
+    try await waitUntil { !model.busy }
+    #expect(model.dropdownShown && !model.concealed)
+    let retry = try #require(model.reapplyNotBefore)
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    model.dropdownClosed()
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: false))
+    #expect(model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+  }
+
   @Test("An empty dropdown never starts native layout work")
   func noHiddenItems() {
     let fixture = Fixture()

@@ -1074,7 +1074,7 @@ final class AppModel: ObservableObject {
     guard !native.hasPendingActivation, !concealed, canApplyLayout, deferredPlacements.requests.isEmpty,
       reapplyNotBefore == nil, !layout.hiddenKeys.isEmpty else { return }
     // Preserve Show All Temporarily's resume-on-open behavior without closing the popover.
-    runLayoutOperation(recovering: false, fromDropdown: true) { failure in
+    runLayoutOperation(recovering: true, fromDropdown: true) { failure in
       try await self.applyAndConceal(restoringToMenuBar: [], markFailure: failure)
     }
   }
