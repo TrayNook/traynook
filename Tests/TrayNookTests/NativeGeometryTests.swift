@@ -580,6 +580,40 @@ struct NativeGeometryTests {
     }
   }
 
+  @Test("A lifted status item stays on the visible side but is not a safe action target")
+  func liftedStatusItem() throws {
+    let divider = ItemFrame(x: -620, y: 7.5, width: 1730, height: 22)
+    let safe = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    let display = ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
+    for (x, y) in [(1157.0, -1.5), (1137.0, -5.5)] {
+      let item = observation(bundle: "example.bar", x: x, y: y, width: 36, isOnscreen: true, window: 10)
+      let frame = try #require(item.frame)
+      #expect(NativeMenuBarController.observedHiddenSide(of: item, boundary: divider, safeFrame: safe, commandDrag: true) == false)
+      #expect(NativeMenuBarController.observedHiddenSide(of: item, boundary: divider, safeFrame: safe, commandDrag: false) == nil)
+      #expect(!NativeMenuBarController.visibleSideIsSafe(frame, safeFrame: safe))
+      #expect(!NativeMenuBarController.isVerifiedVisible(item, boundary: divider, safeFrame: safe, displayFrame: display))
+      #expect(!NativeMenuBarController.canConceal(IdentityAssessor().classify([item]),
+        allowedKeys: [], boundary: divider, safeFrame: safe, displayFrame: display))
+    }
+  }
+
+  @Test("Command-drag polling still rejects uncertain windows and separator overlap")
+  func commandDragSafety() {
+    func side(x: Double = 1300, y: Double = -5, visible: Bool? = true, window: UInt32? = 10) -> Bool? {
+      let item = observation(bundle: "example.bar", x: x, y: y, isOnscreen: visible, window: window)
+      return NativeMenuBarController.observedHiddenSide(of: item, boundary: boundary, safeFrame: safeFrame, commandDrag: true)
+    }
+    #expect(side() == false)
+    #expect(side(window: nil) == nil)
+    #expect(side(visible: false) == nil)
+    #expect(side(visible: nil) == nil)
+    #expect(side(x: 1230) == nil)
+    #expect(side(x: 1430) == nil)
+    #expect(side(y: -24) == nil)
+    #expect(side(y: .nan) == nil)
+    #expect(side(x: 1100) == true)
+  }
+
   @Test("Visible-side safety retains valid leading-edge and full-row geometry")
   func visibleSideSafetyGuards() {
     for frame in [

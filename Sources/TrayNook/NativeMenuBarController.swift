@@ -176,6 +176,8 @@ final class NativeMenuBarController: NSObject {
     -> Result<Inspection, DiagnosticHistory.NativeInspectionFailure> {
     guard !isBusy, !Task.isCancelled else { return .failure(.init(.operationState)) }
     guard let seed = environmentSeed() else { return .success(inspect(items, in: nil)) }
+    let commandDrag = seed.isConcealed && CGEventSource.buttonState(.hidSystemState, button: .left)
+      && CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
     let sourceIDs = items.compactMap(\.observation.statusWindowIdentifier)
     let requestedIDs = Array(Set(seed.windowIDs + sourceIDs)).sorted()
     let windows = await metadataReader.read(requestedIDs)
@@ -185,16 +187,16 @@ final class NativeMenuBarController: NSObject {
       if let refusal = Self.windowBindingRefusal(of: items, in: windows) {
         return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(refusal)
       }
-      return .success(inspect(items, seed: seed, windows: windows))
+      return .success(inspect(items, seed: seed, windows: windows, commandDrag: commandDrag))
     }
     return seed.boundaryID == nil ? .success(inspect(items, in: nil)) : .failure(.init(.metadataUnavailable))
   }
 
   private func inspect(_ items: [ClassifiedSourceItem], seed: MenuBarEnvironmentSeed,
-    windows: [WindowMetadata]) -> Inspection {
+    windows: [WindowMetadata], commandDrag: Bool = false) -> Inspection {
     let controls = controlWindows(seed: seed, metadata: windows)
     let environment = environment(seed: seed, controls: controls)
-    var inspection = inspect(items, in: environment)
+    var inspection = inspect(items, in: environment, commandDrag: commandDrag)
     if let launcher = launcherInRow(seed: seed, controls: controls) {
       inspection.menuBarOrder = Self.previewMenuBarOrder(items,
         launcher: launcher.button, safeFrame: launcher.safeFrame)
@@ -234,9 +236,10 @@ final class NativeMenuBarController: NSObject {
     return nil
   }
 
-  private func inspect(_ items: [ClassifiedSourceItem], in environment: MenuBarEnvironment?) -> Inspection {
+  private func inspect(_ items: [ClassifiedSourceItem], in environment: MenuBarEnvironment?,
+    commandDrag: Bool = false) -> Inspection {
     let inspected = items.reduce(into: [String: ItemInspection]()) { result, item in
-      result[item.observation.runtimeID] = placementState(of: item, in: environment)
+      result[item.observation.runtimeID] = placementState(of: item, in: environment, commandDrag: commandDrag)
     }
     return Inspection(setupMessage: setupMessage(in: environment), items: inspected)
   }
@@ -245,8 +248,9 @@ final class NativeMenuBarController: NSObject {
     placementState(of: item, in: environment())
   }
 
-  private func placementState(of item: ClassifiedSourceItem, in environment: MenuBarEnvironment?) -> ItemInspection {
-    ItemInspection(behindBoundary: isBehindBoundary(item, in: environment),
+  private func placementState(of item: ClassifiedSourceItem, in environment: MenuBarEnvironment?,
+    commandDrag: Bool = false) -> ItemInspection {
+    ItemInspection(behindBoundary: isBehindBoundary(item, in: environment, commandDrag: commandDrag),
       isClipped: isClipped(item.observation, in: environment),
       isVerifiedVisible: isVerifiedVisible(item, in: environment))
   }
@@ -704,7 +708,7 @@ final class NativeMenuBarController: NSObject {
   }
 
   private func isBehindBoundary(_ classified: ClassifiedSourceItem,
-    in environment: MenuBarEnvironment?) -> Bool? {
+    in environment: MenuBarEnvironment?, commandDrag: Bool = false) -> Bool? {
     if separator?.isVisible != true, !isConcealed { return false }
     let item = classified.observation
     let key = classified.identity.persistentKey
@@ -723,14 +727,27 @@ final class NativeMenuBarController: NSObject {
       guard let key else { return false }
       return concealedSourcePIDs[key] == item.processIdentifier
     }
-    guard let behind = Self.hiddenSide(frame, boundary: environment.boundary) else { return nil }
-    if !behind { return Self.visibleSideIsSafe(frame, safeFrame: environment.safeFrame) ? false : nil }
+    guard let behind = Self.observedHiddenSide(of: item, boundary: environment.boundary,
+      safeFrame: environment.safeFrame, commandDrag: commandDrag) else { return nil }
+    if !behind { return false }
     if isConcealed {
       guard let key, concealedSourcePIDs[key] == item.processIdentifier else { return nil }
     } else if !environment.safeFrame.contains(frame) {
       return nil
     }
     return behind
+  }
+
+  static func observedHiddenSide(of item: RawSourceItemObservation, boundary: ItemFrame,
+    safeFrame: ItemFrame, commandDrag: Bool) -> Bool? {
+    guard let frame = item.frame, let behind = hiddenSide(frame, boundary: boundary) else { return nil }
+    if behind || visibleSideIsSafe(frame, safeFrame: safeFrame) { return behind }
+    // macOS lifts the dragged item out of the row. Polling can still tell which
+    // side it occupies while it overlaps the row, without making it a click target.
+    guard commandDrag, item.role == "AXMenuBarItem", item.isOnscreen == true,
+      item.statusWindowIdentifier != nil, safeFrame.isUsable, frame.height <= safeFrame.height,
+      frame.minX >= safeFrame.minX, frame.maxX <= safeFrame.maxX else { return nil }
+    return false
   }
 
   /// True only when the item is fully inside the safe status area, on the

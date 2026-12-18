@@ -1214,6 +1214,39 @@ struct ConcealmentRecoveryTests {
     }
   }
 
+  @Test("Two polls during a visible menu-bar Command-drag keep hidden peers concealed")
+  func commandDragKeepsPeersConcealed() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let boundary = ItemFrame(x: -620, y: 7.5, width: 1730, height: 22)
+    let safe = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    func poll(x: Double, y: Double, commandDrag: Bool) {
+      let frame = ItemFrame(x: x, y: y, width: 36, height: 24)
+      let bar = RawSourceItemObservation(runtimeID: "fixture:1", processIdentifier: 101,
+        bundleIdentifier: "example.bar", applicationName: "Fixture", role: "AXMenuBarItem",
+        frame: frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 1,
+        isOnscreen: true, statusWindowIdentifier: 101)
+      model.items = IdentityAssessor().classify([model.items[0].observation, bar])
+      model.validateConcealment { item in
+        if item.identity.persistentKey == Fixture.hidden { return true }
+        return NativeMenuBarController.observedHiddenSide(of: item.observation, boundary: boundary,
+          safeFrame: safe, commandDrag: commandDrag)
+      }
+    }
+    poll(x: 1157, y: -1.5, commandDrag: true)
+    poll(x: 1137, y: -5.5, commandDrag: true)
+    #expect(model.concealed)
+    // The sample straddling mouse-up can still contain the lifted frame.
+    poll(x: 1137, y: -5.5, commandDrag: false)
+    poll(x: 1137, y: 6.5, commandDrag: false)
+    #expect(model.concealed)
+    #expect(model.reapplyNotBefore == nil)
+    #expect(model.lastReveal == nil)
+    #expect(model.layout == saved)
+  }
+
   @Test("Two scans with unknown geometry reveal temporarily and retain saved-layout recovery")
   func unknownGeometryRecovers() throws {
     let fixture = Fixture()
