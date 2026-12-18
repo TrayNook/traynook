@@ -116,7 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
           self.model.selectedTab == 0
         else { fputs("TRAYNOOK_SMOKE_FAILED\n", stderr); exit(1) }
         self.launcherClicked()
-        try? await Task.sleep(for: .milliseconds(300))
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(1500))
+        while !self.model.dropdownShown && ContinuousClock.now < deadline {
+          try? await Task.sleep(for: .milliseconds(10))
+        }
         guard self.popover.isShown, !self.model.canEdit, NSApp.isActive,
           self.popover.contentViewController?.view.window?.isKeyWindow == true else {
           fputs("TRAYNOOK_PERMISSION_BLOCKED_DROPDOWN shown=\(self.popover.isShown) editable=\(self.model.canEdit) active=\(NSApp.isActive) key=\(self.popover.contentViewController?.view.window?.isKeyWindow == true)\n", stderr); exit(1)
@@ -212,16 +215,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     modelLog.notice("tray click: busy=\(self.model.busy) pending=\(self.model.native.hasPendingActivation) concealed=\(self.model.concealed)")
     Task { @MainActor [weak self] in
       guard let self, self.dropdownRequest == request, let button = self.launcher.button else { return }
-      let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
-      guard foreground == previousApplication?.processIdentifier || foreground == getpid() else { return }
+      // Activation may take several run-loop turns. An intervening switch
+      // to another app supersedes the request just like another tray click.
+      @MainActor func shouldPresent() -> Bool {
+        guard self.dropdownRequest == request else { return false }
+        guard let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return true }
+        return foreground == previousApplication?.processIdentifier || foreground == getpid()
+      }
+      guard shouldPresent() else { return }
       self.dropdownPreviousApplication = previousApplication
       let width = min(700, (button.window?.screen?.visibleFrame.width ?? 700) - 40)
       let ownsKeyboard = await self.popover.showDropdown(content: DropdownView(model: self.model, maximumWidth: width,
         focusesSettings: keyboardEntry, onDismiss: { [weak self] in self?.dismissDropdown(restoringFocus: true) }),
-        relativeTo: button, activating: true, shouldPresent: { [weak self] in self?.dropdownRequest == request })
+        relativeTo: button, activating: true, shouldPresent: shouldPresent)
       guard self.dropdownRequest == request else { return }
       guard ownsKeyboard, self.popover.isShown else {
-        self.dismissDropdown(restoringFocus: true)
+        self.dismissDropdown(restoringFocus: shouldPresent())
         return
       }
       self.startDropdownEscapeMonitoring()
@@ -339,16 +348,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 }
 
 extension NSPopover {
+  @MainActor static func waitForDropdownActivation(isActive: () -> Bool, shouldPresent: () -> Bool,
+    now: () -> ContinuousClock.Instant = { .now },
+    pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(10)) }) async -> Bool {
+    let deadline = now().advanced(by: .seconds(1))
+    while now() < deadline && !Task.isCancelled && shouldPresent() {
+      if isActive() { return true }
+      do { try await pause() } catch { return false }
+    }
+    return false
+  }
+
   @discardableResult
   func showDropdown<Content: View>(content: Content, relativeTo view: NSView, activating: Bool = false,
     shouldPresent: () -> Bool = { true }) async -> Bool {
     if activating {
       NSApp.activate(ignoringOtherApps: true)
-      for _ in 0..<40 where !NSApp.isActive {
-        guard shouldPresent(), !Task.isCancelled else { return false }
-        try? await Task.sleep(for: .milliseconds(5))
-      }
-      guard NSApp.isActive else { return false }
+      guard await Self.waitForDropdownActivation(isActive: { NSApp.isActive }, shouldPresent: shouldPresent)
+      else { return false }
     }
     guard shouldPresent(), !Task.isCancelled else { return false }
     let host = NSHostingController(rootView: content)

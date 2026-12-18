@@ -19,6 +19,31 @@ struct DropdownPopoverTests {
 
   // Real keyboard ownership needs NSApplication.run and is checked by the packaged smoke test.
 
+  @Test("Delayed activation can finish while the same dropdown request is current")
+  func delayedActivation() async {
+    let start = ContinuousClock.now
+    var elapsed = Duration.zero
+    let active = await NSPopover.waitForDropdownActivation(isActive: { elapsed >= .milliseconds(350) },
+      shouldPresent: { true }, now: { start.advanced(by: elapsed) }, pause: { elapsed += .milliseconds(10) })
+    #expect(active)
+    #expect(elapsed == .milliseconds(350))
+  }
+
+  @Test("An invalidated, cancelled or expired launcher request never presents late",
+    arguments: ["superseded", "cancelled", "expired"])
+  func staleActivation(_ reason: String) async {
+    let start = ContinuousClock.now
+    var elapsed = Duration.zero
+    let active = await NSPopover.waitForDropdownActivation(isActive: { elapsed >= .seconds(2) },
+      shouldPresent: { reason != "superseded" || elapsed == .zero }, now: { start.advanced(by: elapsed) },
+      pause: {
+        elapsed += .milliseconds(10)
+        if reason == "cancelled" { throw CancellationError() }
+      })
+    #expect(!active)
+    #expect(elapsed == (reason == "expired" ? .seconds(1) : .milliseconds(10)))
+  }
+
   @Test("Escape down and repeats stay local until release dismisses the dropdown")
   func escapeRelease() throws {
     var session = DropdownEscapeSession()
