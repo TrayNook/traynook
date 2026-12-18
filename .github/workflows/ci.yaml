@@ -26,7 +26,15 @@ jobs:
       - run: Scripts/test-update-feed.sh
       - run: Scripts/test-homebrew-cask.sh
       - run: Scripts/test-release-workflow.sh
-      - run: Scripts/test.sh
+      - name: Run Swift tests
+        run: |
+          swift --version
+          if ! Scripts/test.sh 2>&1 | tee "$RUNNER_TEMP/swift-test.log"; then
+            echo "::error::$(swift --version | head -1)"
+            grep -E '\.swift:[0-9]+:[0-9]+: error:|^✘ Test .* failed after|^error:' "$RUNNER_TEMP/swift-test.log" |
+              sort -u | head -8 | cut -c1-400 | sed 's/^/::error::/' || true
+            exit 1
+          fi
       - run: Scripts/build-app.sh
       - run: Scripts/smoke-test.sh
 
