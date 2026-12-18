@@ -120,9 +120,12 @@ export function setupPractice(root, labels, { onChange, onDone }) {
     for (const tab of root.querySelectorAll('nav button')) tab.setAttribute('aria-pressed', String(tab.dataset.page === name));
   }
 
+  // Updating the caption on blur can move View dropdown between pointerdown and click.
+  capacity.addEventListener('input', () => {
+    if (capacity.value && capacity.validity.valid) onChange(labels.spacing);
+  });
   capacity.addEventListener('change', () => {
     capacity.value = Math.min(30, Math.max(1, Math.round(Number(capacity.value) || 1)));
-    onChange(labels.spacing);
   });
   find('[data-grant]').onclick = () => setPermission(glyphs.disabled);
   find('[data-zoom]').onclick = () => root.classList.toggle('large');

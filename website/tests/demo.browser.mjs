@@ -105,7 +105,11 @@ test('both locales start with Launch at Login checked and reset the demo locally
     assert.ok(await login.isChecked());
     await login.uncheck();
     await page.fill('[data-capacity]', '2');
+    const before = await page.locator('[data-switch]').boundingBox();
+    await page.locator('[data-capacity]').blur();
+    assert.deepEqual(await page.locator('[data-switch]').boundingBox(), before, 'blur moved the dropdown button');
     await page.click('[data-switch]');
+    assert.ok(await page.locator('#grid').isVisible());
     assert.equal(await page.locator('#grid').evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length), 2);
     await page.click('[data-slot=settings]');
     await page.click('nav [data-page=general]');
