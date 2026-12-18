@@ -7,6 +7,14 @@ let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
 after(async () => { await browser?.close(); });
 
+// Keep failures visible in the Actions summary even without access to the full runner log.
+test.afterEach(t => {
+  if (!process.env.GITHUB_ACTIONS || t.passed) return;
+  const line = t.error?.stack?.match(/demo\.browser\.mjs:(\d+)/)?.[1] ?? 1;
+  const detail = t.error?.message?.split('\n')[0].slice(0, 180).replaceAll('%', '%25');
+  console.error(`::error file=website/tests/demo.browser.mjs,line=${line}::${t.name} — ${detail || 'Failed'}`);
+});
+
 async function openDemo(t, { locale = 'en', casks } = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2.4 });
   t.after(() => page.close());
@@ -118,7 +126,8 @@ test('both locales start with Launch at Login checked and reset the demo locally
     await page.click('nav [data-page=general]');
     assert.ok(await login.isChecked());
     assert.equal(await page.inputValue('[data-capacity]'), '10');
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.equal(overflow, 0, `${locale} page overflows by ${overflow}px`);
   }
 });
 
