@@ -4,16 +4,16 @@
 
 After the [one-time setup](#github-setup), open
 [Actions → Release → Run workflow](https://github.com/TrayNook/traynook/actions/workflows/release.yaml).
-Select `master`, enter a tag such as `v1.0.0` or `v1.0.0-rc.1`, and leave **Publish**
+Select `master`, enter a tag such as `v1.1.0` or `v1.1.0-rc.1`, and leave **Publish**
 enabled. The same run signs the tag, tests and builds the universal app, creates
 a draft, waits for review, publishes it and updates the Homebrew tap. Check the
 draft linked in the run summary before approving **release-publish**. Leave
 **Publish** unchecked to stop at the draft.
 
-The equivalent CLI trigger, once the workflow is on `master`, is
+To start the same workflow from the command line, substitute the intended tag in this example.
 
 ```sh
-gh workflow run release.yaml --repo TrayNook/traynook --ref master -f tag=v1.0.0 -f publish=true
+gh workflow run release.yaml --repo TrayNook/traynook --ref master -f tag=v1.1.0 -f publish=true
 ```
 
 Every published version gets an installable `traynook@VERSION` cask. The
@@ -24,16 +24,15 @@ See [installing a specific version](#install-or-switch-versions) and
 ## Repositories
 
 Both [TrayNook/traynook](https://github.com/TrayNook/traynook) and
-[TrayNook/homebrew-tap](https://github.com/TrayNook/homebrew-tap) are public
-and use `master`. Enable Actions on both. The macOS bundle identifier is
+[TrayNook/homebrew-tap](https://github.com/TrayNook/homebrew-tap) must be public
+and use `master` for tap publication. Enable Actions on both. The macOS bundle identifier is
 `io.github.mahenzon.TrayNook`. Enable Issues on the source repository for
-**Settings → General → Report a Problem…**. The app opens the
+**Settings → General → Diagnostics → Report a Problem…**. The app opens the
 [issue composer](https://github.com/TrayNook/traynook/issues/new) without attaching diagnostics.
 
-The [local tap directory](../homebrew-tap) is a seed for the separate tap
-repository. Sync its README, license and CI manually if they change. The release
-workflow pushes only generated casks. Keep every ZIP and checksum on the original
-GitHub release so historical casks remain installable.
+Maintain the tap README, license and CI in the separate tap repository.
+The release workflow pushes only generated casks. Keep each ZIP and checksum
+on its original GitHub release so historical casks remain installable.
 
 ## Distribution modes
 
@@ -65,7 +64,7 @@ Gatekeeper acceptance; see [Apple's Developer ID guide](https://developer.apple.
 
 ## GitHub setup
 
-Merge the workflows and scripts to `master`. Allow the source workflows to use
+Allow the source workflows to use
 `contents: write` for tags and releases. In the source repository's
 [environment settings](https://github.com/TrayNook/traynook/settings/environments),
 configure the four environments below. Use selected deployment branches and tags.
@@ -146,7 +145,7 @@ keys, passwords, or certificate identifiers.
 
 ## Update-signing setup
 
-Configure update trust before public 1.0.0. Sparkle's Ed25519 archive-signing key
+Configure update trust before the first public build. Sparkle's Ed25519 archive-signing key
 is required in both distribution modes and is independent of optional Apple
 Developer ID and notarization credentials. Use the tools from the pinned Sparkle
 2.10.0 artifact after resolving the Swift package. See
@@ -184,20 +183,9 @@ log, paste into a command argument, or commit the private key. Keep its backup
 outside the repository. The release job writes a temporary restricted key file,
 signs the exact final ZIP, and removes the temporary file during cleanup.
 
-For manual archive signing, Sparkle can use the Keychain directly or the
-private file. Keep both output streams private: malformed-key diagnostics can
-contain secret material. These commands save output in the restricted directory:
-
-```sh
-"$sparkle_tools/sign_update" --account io.github.mahenzon.TrayNook \
-  dist/TrayNook-1.0.0.zip > "$update_key_dir/keychain-signature.out" 2> "$update_key_dir/keychain-signature.err"
-"$sparkle_tools/sign_update" --ed-key-file "$update_key_dir/ed25519-private-key" \
-  dist/TrayNook-1.0.0.zip > "$update_key_dir/file-signature.out" 2> "$update_key_dir/file-signature.err"
-```
-
-Do not share these captured files. The release pipeline invokes `sign_update`
-with both streams captured, validates the signature, and independently verifies
-it against `TRAYNOOK_UPDATE_PUBLIC_KEY`; failures expose a generic message.
+The release script captures both output streams from `sign_update` because
+malformed-key diagnostics can contain secret material. It independently
+verifies the resulting signature against `TRAYNOOK_UPDATE_PUBLIC_KEY`.
 
 The workflow publishes `appcast.xml` alongside the stable ZIP and checksum. The
 app uses the pinned HTTPS feed at
@@ -205,29 +193,42 @@ app uses the pinned HTTPS feed at
 Prereleases do not advance this stable feed. Before publishing, confirm the
 appcast references that release's immutable versioned ZIP URL, numeric build,
 minimum OS `13.0`, Ed25519 signature, and exact length. Its description comes from
-`CHANGELOG.md`; update that file before tagging. The appcast is served over
-pinned HTTPS; the signature covers the archive payload. Never replace a published
+the entire [changelog](../CHANGELOG.md) as plain text. Keep only the notes for
+the version being packaged there. Save past notes on GitHub Releases.
+The app checks the archive signature after downloading over HTTPS. Never replace a published
 ZIP or reuse a build number; issue a new version. The SHA-256 checksum serves manual and
 Homebrew verification; it does not replace the updater's Ed25519 signature.
 
+## Native acceptance checks
+
+Follow the [verification guide](DEVELOPMENT.md#verification) in a logged-in
+macOS session. Quit any other TrayNook instance before the native checks.
+
+- Grant Accessibility and confirm that Layout discovers running apps. Reorder
+  items, move them across all three sections and verify saved placements
+  after relaunch.
+- Check the app-icon fallback without Screen Recording. With permission,
+  enable menu-bar glyphs and check the dropdown again.
+- Open a source item's primary and secondary menus. Check that other hidden
+  items stay concealed and that the selected item returns after dismissal.
+- Exercise interrupted moves, **Stop and Show All** and **Resume Layout**.
+  Check restoration after quitting. Record any cases where macOS refused a
+  move or the user needed to retry it.
+- Record the macOS build, architecture, hardware, displays and results for
+  each environment tested. Describe skipped checks and known limitations.
+  Follow [ADR 0002](adr/0002-support-current-stable-macos-releases.md) for
+  best-effort compatibility. Use a prerelease while acceptance is incomplete.
+
 ## Prepare a release
 
-1. Update `CHANGELOG.md` and merge the intended changes into the default branch.
-   Complete the applicable native acceptance checks from [MVP_REPORT.md](MVP_REPORT.md). Follow the
-   best-effort compatibility policy in
-   [ADR 0002](adr/0002-support-current-stable-macos-releases.md): target all stable
-   macOS majors receiving current Apple security updates, retain the technical
-   minimum of macOS 13.0 and Universal 2 packaging, record the environments
-   actually tested, and do not certify untested systems. Older installations
-   outside the support target carry no compatibility guarantee. A full
-   maintained-macOS matrix is not a release gate. Start with an alpha while other
-   public-release acceptance remains incomplete.
+1. Update [the changelog](../CHANGELOG.md), merge the intended changes into
+   `master` and complete the [native checks](#native-acceptance-checks).
 2. Run **Release** from `master` as described [above](#release-from-github-actions).
    New tags sign the commit selected when the run begins. Existing tags use their
    verified commit. Accepted forms are `vMAJOR.MINOR.PATCH` with an optional
    `-alpha.N`, `-beta.N` or `-rc.N` suffix. Numbers have no leading zeros and `N`
-   is positive. For a manually signed draft, `git tag -s v1.0.0-alpha.1 -m "TrayNook 1.0.0 alpha 1"`
-   followed by `git push origin v1.0.0-alpha.1` also starts the build.
+   is positive. For a manually signed draft, `git tag -s v1.1.0-alpha.1 -m "TrayNook 1.1.0 alpha 1"`
+   followed by `git push origin v1.1.0-alpha.1` also starts the build.
 3. Open GitHub Actions → **Release**, check tag validation, and approve the
    `release` environment deployment. The signing job tests, cross-compiles
    `arm64` and `x86_64`, combines them into a Universal 2 app, ad-hoc signs and
@@ -237,7 +238,7 @@ Homebrew verification; it does not replace the updater's Ed25519 signature.
    Runtime, notarizes, staples, and checks Gatekeeper before ZIP signing.
 4. Open the draft linked in the run summary. Review the stable appcast when
    present. Download the ZIP and checksum; run
-   `shasum -a 256 -c TrayNook-1.0.0-alpha.1.zip.sha256` in their directory. Test
+   `shasum -a 256 -c TrayNook-1.1.0-alpha.1.zip.sha256` in their directory. Test
    the downloaded app on available systems and record exact macOS builds,
    architectures, hardware, display configurations, acceptance results, and known
    limitations in the release notes. State the actual `TrayNookDistribution`
@@ -257,8 +258,8 @@ Homebrew verification; it does not replace the updater's Ed25519 signature.
    Releases to publish manually. Keep **Latest** off for older versions.
    A manual publication triggers the tap workflow through `release.published`.
 
-For `v1.0.0-alpha.1`, the assets are `TrayNook-1.0.0-alpha.1.zip` and
-`TrayNook-1.0.0-alpha.1.zip.sha256`. The app's marketing version is `1.0.0`;
+For `v1.1.0-alpha.1`, the assets are `TrayNook-1.1.0-alpha.1.zip` and
+`TrayNook-1.1.0-alpha.1.zip.sha256`. The app's marketing version is `1.1.0`;
 its numeric build is the **Release workflow's run number**. Preserve this workflow
 and its run sequence. Before distributing from a replacement workflow or a
 repository with previous public builds, ensure its run number exceeds the last
@@ -327,7 +328,7 @@ changes, with up to three push attempts. Never force-push generated casks.
 ### Preview or retry an existing release
 
 Open Actions → **Homebrew tap → Run workflow** on the default branch. Enter a
-published tag such as `v1.0.0` or `v1.1.0-beta.2`. Leave **publish** off to run the checks
+published tag such as `v1.1.0` or `v1.1.0-beta.2`. Leave **publish** off to run the checks
 and download the generated cask artifact. Enable **publish** to update the tap.
 Use a new dispatch after changing the workflow so the new run uses the fix.
 
@@ -346,12 +347,18 @@ brew upgrade --greedy traynook
 To see all published versions, browse the [tap](https://github.com/TrayNook/homebrew-tap)
 or run `brew tap traynook/tap`, `brew update` and `ls "$(brew --repository traynook/tap)/Casks"`.
 
-To switch to a historical version, quit TrayNook and uninstall the installed
-cask without `--zap` before installing, for example,
-`brew install --cask traynook/tap/traynook@1.0.0`. All casks install the same
-`TrayNook.app`, so they cannot coexist. Turn off the app's automatic update checks
-and downloads when intentionally remaining on an older version. Homebrew
-uninstallation without `--zap` preserves saved layout and preferences.
+All versions install `TrayNook.app`. To switch, quit the app and uninstall
+the current cask without `--zap` to preserve your layout and preferences.
+For example, once the release candidate below is available, run
+
+```sh
+brew uninstall --cask traynook
+brew install --cask traynook/tap/traynook@1.1.0-rc.1
+```
+
+Substitute a version listed in the tap. To stay on that version, turn off
+**Check for updates automatically** and **Automatically download updates**
+in **Settings → General → Updates**.
 
 Before uninstalling, turn off Launch at Login in TrayNook Settings and quit the
 app. Then run `brew uninstall traynook`. Adding `--zap`
@@ -365,10 +372,10 @@ erase command. macOS privacy approvals are managed in System Settings.
 Given a release ZIP and its checksum from `Scripts/release.sh`, run
 
 ```sh
-python3 Scripts/homebrew-cask.py --version 1.0.0 \
-  --archive dist/TrayNook-1.0.0.zip \
-  --checksum dist/TrayNook-1.0.0.zip.sha256 \
-  --casks homebrew-tap/Casks
+python3 Scripts/homebrew-cask.py --version 1.1.0 \
+  --archive dist/TrayNook-1.1.0.zip \
+  --checksum dist/TrayNook-1.1.0.zip.sha256 \
+  --casks dist/Casks
 Scripts/test-homebrew-cask.sh
 Scripts/test-release-workflow.sh
 ```
@@ -385,7 +392,7 @@ ad-hoc signed:
 ```sh
 export TRAYNOOK_UPDATE_PUBLIC_KEY="$("$sparkle_tools/generate_keys" --account io.github.mahenzon.TrayNook -p)"
 export TRAYNOOK_UPDATE_PRIVATE_KEY_FILE="$update_key_dir/ed25519-private-key"
-TRAYNOOK_VERSION=1.0.0 TRAYNOOK_BUILD=2 Scripts/release.sh
+TRAYNOOK_VERSION=1.1.0 TRAYNOOK_BUILD=2 Scripts/release.sh
 ```
 
 Set `TRAYNOOK_DISTRIBUTION=adhoc` explicitly if desired. For the optional paid
@@ -401,7 +408,7 @@ When `TRAYNOOK_DISTRIBUTION` is unset, supplying the legacy identity/profile
 arguments selects `notarized`; no arguments selects `adhoc`. An explicitly set
 mode takes precedence.
 
-For a prerelease, also set `TRAYNOOK_RELEASE_VERSION=1.0.0-alpha.1`.
+For a prerelease, also set `TRAYNOOK_RELEASE_VERSION=1.1.0-alpha.1`.
 `TRAYNOOK_VERSION` stays numeric and must match the prerelease's base version.
 `TRAYNOOK_NOTARY_KEYCHAIN` optionally selects the keychain containing the stored
 notarytool profile in `notarized` mode. `TRAYNOOK_UPDATE_PRIVATE_KEY_FILE` selects

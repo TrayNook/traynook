@@ -5,7 +5,8 @@ to a dropdown, or hide them. Universal app for Intel and Apple silicon.
 
 ## Install
 
-Install TrayNook with [Homebrew](https://brew.sh/) once the first stable release is in the tap.
+If the [Homebrew](https://brew.sh/) tap has no stable release yet,
+[build from source](#build-from-source). To install the latest stable version, run
 
 ```sh
 brew install --cask traynook/tap/traynook
@@ -23,7 +24,8 @@ in release notes.
 
 ## Use
 
-1. Open TrayNook and grant **Accessibility** in Settings → Permissions.
+1. Open TrayNook, choose **Allow Accessibility…**, then enable TrayNook in
+   **System Settings → Privacy & Security → Accessibility**.
 2. In **Layout**, choose **Menu Bar**, **Dropdown**, or **Always Hidden** beside
    each app. Drag a row to reorder it or move it to another section.
 3. Click the tray icon to open the dropdown. Right-click it for **Open Settings**
@@ -39,9 +41,10 @@ items. Interrupted moves wait for idle input and a fresh inventory. After
 three interruptions the queue pauses. Choose **Resume Moves** for the queue
 or **Retry** beside one app. **Stop and Show All** cancels active work.
 
-Your layout is saved automatically. Screen Recording is optional and enables
-menu-bar icon previews. Your layout and preferences stay on your Mac; TrayNook
-sends no analytics, application inventory, or screenshots.
+Your layout is saved automatically. To use menu-bar glyphs instead of app icons,
+grant Screen Recording in **Settings → Permissions**, reopen TrayNook and turn
+on the glyph option in **General**. Your layout and preferences stay on your
+Mac. TrayNook sends no analytics, application inventory, or screenshots.
 
 TrayNook targets all stable macOS major versions receiving current Apple
 security updates. Older systems may run it down to the technical minimum of
@@ -50,30 +53,31 @@ environments tested; untested versions and hardware are not certified.
 
 ## Updates
 
-Use **Check for Updates…** in Settings → General or the tray icon's context menu.
-General shows the changelog. **Check automatically** is on by default and checks
-at launch and daily; **Automatically download updates** is off by default.
-Downloads stay in a local cache. **Install & Relaunch** approves installation
-and relaunch without another Sparkle confirmation; macOS may request authorization.
-Before that approval, quitting or crashing does not install a downloaded update.
+In a public build, choose **Settings → General → Updates → Check Now** or
+right-click the tray icon and choose **Check for Updates…**. When an update
+is available, expand **Release notes** in General to see what's changed.
+
+**Check for updates automatically** is on by default and checks at launch and
+daily. **Automatically download updates** is off by default. Downloads stay in
+a local cache until you choose **Install & Relaunch**. Quitting or crashing
+before approval leaves the app unchanged. macOS may ask for authorization.
 
 Update checks and downloads contact GitHub over HTTPS, exposing the usual request
-metadata and IP address. Turn off **Check automatically** to stop background
-update activity; manual checks remain available. See [releasing](docs/RELEASING.md)
-for update-signing setup.
+metadata and IP address. Turn off **Check for updates automatically** to stop
+background checks. You can still check manually.
 
 ## Report a problem
 
-Open **Settings → General → Report a Problem…**, or
+Open **Settings → General → Diagnostics → Report a Problem…**, or
 [create a GitHub issue](https://github.com/TrayNook/traynook/issues/new).
 Diagnostics are never attached automatically. Review any copied diagnostics
-before posting: they can include affected applications' bundle identifiers.
+before posting. They can include affected applications' bundle identifiers.
 
 TrayNook also keeps a local diagnostic history of operation outcomes, scan
 failures, timing, and affected apps' bundle/process identifiers. It retains up to
 seven days within a 1 MiB limit. Item labels, window titles, images, and input
-contents are excluded. This history is neither uploaded nor attached to copied
-diagnostics; see [Development](docs/DEVELOPMENT.md#local-settings) for its location.
+contents are excluded. This [local history](docs/DEVELOPMENT.md#local-settings)
+stays on your Mac and is excluded from copied diagnostics.
 
 ## Build from source
 
@@ -84,4 +88,4 @@ Scripts/build-app.sh
 open "dist/TrayNook Dev.app"
 ```
 
-[Development](docs/DEVELOPMENT.md) · [Releasing](docs/RELEASING.md) · [MIT license](LICENSE)
+[Development](docs/DEVELOPMENT.md) · [Translating](TRANSLATING.md) · [Releasing](docs/RELEASING.md) · [MIT license](LICENSE)

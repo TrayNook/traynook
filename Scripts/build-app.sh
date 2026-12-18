@@ -112,7 +112,7 @@ if [[ "$mode" == release && "$distribution" == notarized ]]; then
     sign_options=(--force --sign "$TRAYNOOK_SIGNING_IDENTITY" --options runtime --timestamp)
 elif [[ "$mode" == dev && -n "$dev_signing_identity" ]]; then
     # A self-signed code-signing certificate keeps macOS privacy grants across
-    # rebuilds; ad-hoc signatures change with every build. See README.
+    # rebuilds. Ad-hoc signatures change with every build. See docs/DEVELOPMENT.md.
     sign_options=(--force --sign "$dev_signing_identity")
 fi
 framework="$contents/Frameworks/Sparkle.framework"
