@@ -1071,7 +1071,7 @@ final class AppModel: ObservableObject {
   /// be a prerequisite for showing the gear, reading status or pressing Escape.
   func dropdownOpened() {
     dropdownShown = true
-    guard !native.hasPendingActivation, !concealed, canEdit, deferredPlacements.requests.isEmpty,
+    guard !native.hasPendingActivation, !concealed, canApplyLayout, deferredPlacements.requests.isEmpty,
       reapplyNotBefore == nil, !layout.hiddenKeys.isEmpty else { return }
     // Preserve Show All Temporarily's resume-on-open behavior without closing the popover.
     runLayoutOperation(recovering: false, fromDropdown: true) { failure in

@@ -34,6 +34,25 @@ struct ConcealmentRecoveryTests {
     #expect(model.dropdownGuidance == nil)
   }
 
+  @Test("Reopening after Show All resumes a verified layout even when a visible owner times out",
+    arguments: ["mirror", "budget", "mirrorHidden"])
+  func resumeOnOpenDuringTimeout(_ change: String) async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.reveal()
+    let snapshot = TimeoutInventory.snapshot(change)
+    if model.acceptScanStatus(snapshot) { model.items = snapshot.items }
+    #expect(model.canApplyLayout == (change == "mirror"))
+    #expect(!model.canEdit)
+    model.dropdownOpened()
+    #expect(model.dropdownShown)
+    #expect(model.busy == (change == "mirror"))
+    model.reveal()
+    try await waitUntil { !model.busy }
+    #expect(model.reapplyNotBefore == nil)
+  }
+
   @Test("An empty dropdown never starts native layout work")
   func noHiddenItems() {
     let fixture = Fixture()
