@@ -1629,7 +1629,7 @@ final class NativeMenuBarController: NSObject {
     return (before, frame)
   }
 
-  static func moveSelectedReturn<Geometry: Equatable>(from expected: Geometry,
+  static func moveSelectedReturn<Geometry: Equatable & Sendable>(from expected: Geometry,
     waitForIdle: () async throws -> Void, revalidate: () async throws -> Geometry,
     move: () async throws -> Void) async throws {
     try await waitForIdle()
