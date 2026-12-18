@@ -161,6 +161,85 @@ struct ConcealmentRecoveryTests {
     #expect(persisted.map(\.activationRefusal) == [nil, .readiness])
   }
 
+  @Test("A healthy dropdown click requests fresh verification after a timeout or an exhausted poll",
+    arguments: ["mirror", "budget"])
+  func clickDuringSlowDiscovery(_ change: String) async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let snapshot = TimeoutInventory.snapshot(change)
+    if model.acceptScanStatus(snapshot) { model.items = snapshot.items }
+    let item = try #require(model.dropdownItems.first)
+    model.dropdownOpened()
+    #expect(!model.canEdit)
+    #expect(model.canApplyLayout == (change == "mirror"))
+    #expect(model.dropdownGuidance != L("Checking menu-bar items…"))
+    // Stop at native readiness. A refused attempt must surface a failure without posting input.
+    model.native.remove()
+    var closed = 0
+    var failures = 0
+    model.closeDropdown = { closed += 1 }
+    model.showSettings = { failures += 1 }
+    model.activate(item, secondary: change == "budget")
+    model.activate(item)
+    #expect(model.busy && closed == 1)
+    try await waitUntil { !model.busy }
+    #expect(failures == 1)
+    #expect(model.layout == saved)
+  }
+
+  @Test("An exhausted background scan grants no input until the selected source is freshly verified",
+    arguments: ["mirror", "budget", "mirrorHidden", "sibling", "stale", "denied"])
+  func slowClickRevalidation(_ change: String) async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let item = try #require(model.dropdownItems.first)
+    #expect(!model.acceptScanStatus(TimeoutInventory.snapshot("budget")))
+    #expect(!model.canApplyLayout && model.canActivate(item))
+    var deliveries = 0
+    do {
+      _ = try await model.prepareActivation(item, prepare: { original, validate in
+        try validate(TimeoutInventory.snapshot(change))
+        return original
+      }, revalidate: { fresh in
+        #expect(model.acceptScanStatus(fresh))
+        model.items = fresh.items
+        model.validateConcealment { _ in false }
+      })
+      try await AppModel.deliverActivationOnce(activate: { started in
+        started()
+        deliveries += 1
+      }, cleanupUndelivered: { Issue.record("No source was promoted by the fixture") })
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(change != "mirror")
+    }
+    #expect(deliveries == (change == "mirror" ? 1 : 0))
+    #expect(!model.canEdit)
+  }
+
+  @Test("A retry cannot bypass permission, recovery, placement, or active-operation checks")
+  func activationGates() throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let item = try #require(model.dropdownItems.first)
+    model.scanComplete = false
+    #expect(model.canActivate(item))
+    model.permissionGranted = false
+    #expect(!model.canActivate(item))
+    model.permissionGranted = true
+    model.recoveryRequired = true
+    #expect(!model.canActivate(item))
+    model.recoveryRequired = false
+    model.busy = true
+    #expect(!model.canActivate(item))
+    model.busy = false
+    model.layout.items[0].placement = .alwaysHidden
+    #expect(!model.canActivate(item))
+  }
+
   enum ActivationChange: CaseIterable {
     case none, row, secondRow, screenNotification, reveal, incompleteScan, replacedOwner, staleGeometry, unrelatedFailure
   }

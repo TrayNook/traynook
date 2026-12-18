@@ -56,7 +56,10 @@ extension AppModel {
     if !permissionGranted { return L("Allow Accessibility in Settings to use your dropdown.") }
     if observingMenu { return L("Waiting for the app’s menu to close…") }
     if busy { return L("Updating the menu bar…") }
-    if !canApplyLayout { return L("Checking menu-bar items…") }
+    if !canApplyLayout {
+      return dropdownItems.contains(where: canActivate)
+        ? L("Click an item to check it again and open its menu.") : L("Checking menu-bar items…")
+    }
     if reapplyNotBefore != nil || deferredPlacements.isWaiting {
       return L("Close the dropdown to resume pending moves.")
     }

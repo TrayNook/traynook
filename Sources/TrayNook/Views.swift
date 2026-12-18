@@ -382,7 +382,7 @@ struct DropdownView: View {
       ForEach(items, id: \.observation.runtimeID) { item in
         let key = item.identity.persistentKey ?? ""
         let name = model.name(for: key)
-        let enabled = model.canApplyLayout && model.isManageable(item)
+        let enabled = model.canActivate(item)
         let captured = showGlyphs ? model.proxyImages[key] : nil
         Button { model.activate(item) } label: {
           proxy(key, captured: captured)
@@ -394,6 +394,7 @@ struct DropdownView: View {
             }
         }
         .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
         .help(captured != nil && item.observation.isOnscreen != true
           ? name + " — " + L("as last seen in the menu bar") : name)
         .accessibilityLabel(name)

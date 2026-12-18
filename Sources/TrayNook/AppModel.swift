@@ -191,6 +191,16 @@ final class AppModel: ObservableObject {
   }
   var canApplyLayout: Bool { layoutAvailable && !busy && !observingMenu }
   var canEdit: Bool { canApplyLayout && scanComplete }
+
+  /// A cached proxy can request a fresh check. Only the native preparation
+  /// scan can authorize moving or clicking its source.
+  func canActivate(_ item: ClassifiedSourceItem) -> Bool {
+    guard permissionGranted, !recoveryRequired, !sessionSuspended, !busy, !observingMenu,
+      isManageable(item), let key = item.identity.persistentKey,
+      layout.items.contains(where: { $0.id == key && $0.placement == .dropdown }),
+      let current = liveItem(key) else { return false }
+    return NativeMenuBarController.preservesSourceIdentity(original: item, current: current)
+  }
   func canEditPlacement(_ key: String) -> Bool {
     layoutAvailable && scanComplete && !observingMenu
       && (!busy || (placementOperationRunning && operationTask?.isCancelled == false))
@@ -1528,11 +1538,27 @@ final class AppModel: ObservableObject {
     // Deactivating the dropdown can move the AX row to another connected display.
     // Only the first pre-promotion scan may follow it. Screen notifications,
     // explicit Reveal and session changes still cancel the operation.
+    func verify(_ snapshot: InventorySnapshot) throws {
+      try Task.checkCancellation()
+      guard currentAccessibilityPermission(), snapshot.layoutReadiness != .unavailable
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      let wasConcealed = concealed
+      revalidate(snapshot)
+      try Task.checkCancellation()
+      guard concealed == wasConcealed, layoutAvailable, unsafeScans == 0,
+        let key = item.identity.persistentKey, let current = liveItem(key),
+        isManageable(current), NativeMenuBarController.preservesSourceIdentity(original: item, current: current)
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      message = nil
+    }
+
     let revision = displayChangeRevision
     do {
       canFollowActiveRow = true
       defer { canFollowActiveRow = false }
-      return try await prepare(item) { _ in }
+      return try await prepare(item) { snapshot in
+        if !self.layoutAvailable { try verify(snapshot) }
+      }
     } catch NativeMenuActionError.inventoryUnavailable {
       try Task.checkCancellation()
       guard displayChangeRevision != revision, waitingForDisplayInventory,
@@ -1543,21 +1569,14 @@ final class AppModel: ObservableObject {
     // Use the new preparation's bracketed scan. A separate AX pass would wait
     // for every owner again and could describe a different row.
     return try await prepare(item) { snapshot in
-      try Task.checkCancellation()
-      guard currentAccessibilityPermission(), snapshot.layoutReadiness != .unavailable
-      else { throw NativeMenuActionError.inventoryUnavailable }
-      revalidate(snapshot)
-      try Task.checkCancellation()
-      guard concealed, layoutAvailable, let key = item.identity.persistentKey, let current = liveItem(key),
-        isManageable(current), NativeMenuBarController.preservesSourceIdentity(original: item, current: current)
-      else { throw NativeMenuActionError.inventoryUnavailable }
-      message = nil
+      guard self.concealed else { throw NativeMenuActionError.inventoryUnavailable }
+      try verify(snapshot)
       modelLog.notice("verified new active menu-bar row before promotion")
     }
   }
 
   func activate(_ item: ClassifiedSourceItem, secondary: Bool = false) {
-    guard canApplyLayout, isManageable(item) else { return }
+    guard canActivate(item) else { return }
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
     // A previous panel's lifetime must never restore this new interaction.
     cancelPanelWatch()

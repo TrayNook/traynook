@@ -191,6 +191,14 @@ an owner responds again, TrayNook can retry just its saved hidden placement.
 Missing or ambiguous windows, expired scans, permission loss and exhausted
 scan budgets do not qualify. Check the saved-layout outcome separately.
 
+If a poll expires, a previously identified Dropdown item can still request
+activation. The native operation must verify fresh inventory, the selected
+identity and current geometry before promotion. A refusal surfaces in Settings.
+No click is queued for a later poll or repeated after delivery. To replay
+both display arrangements and the click after a slow poll, run
+`Scripts/test.sh --filter 'timeoutMirrors|TimeoutInventoryTests'` and
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'clickDuringSlowDiscovery|slowClickRevalidation|activationGates'`.
+
 An already hidden owner can time out while another app adds or removes a
 visible icon. TrayNook can retain concealment when it verifies the visible
 change and the hidden windows still match. This check authorizes no input.
