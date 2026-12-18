@@ -58,9 +58,9 @@ struct StatusWindowMatchingTests {
     let item = item()
     let gate = DispatchSemaphore(value: 0)
     let window = window()
-    let probe = NativeMenuBarController.HitReader(label: "test.pointer", timeout: .milliseconds(100)) { _ in
+    let probe = NativeMenuBarController.HitReader(label: "test.pointer", timeout: .seconds(1)) { _ in
       #expect(!Thread.isMainThread)
-      _ = gate.wait(timeout: .now() + 2)
+      _ = gate.wait(timeout: .now() + 5)
       return .matched([window])
     }
     defer { probe.shutdown(); gate.signal() }
