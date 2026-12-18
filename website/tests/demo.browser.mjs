@@ -44,15 +44,34 @@ test('hover and dropdown shadow cannot darken the menu bar', async t => {
   // Compare the opaque area, including every control and the edge above the dropdown.
   const radius = await page.locator('.mac-bar').evaluate(bar => parseFloat(getComputedStyle(bar).borderTopLeftRadius));
   const clip = { x: box.x + radius, y: box.y + 1, width: box.width - 2 * radius, height: box.height - 2 };
-  const capture = () => page.screenshot({ clip });
-  const baseline = await capture();
+  // The controls are white on a solid bar. A leaking shadow makes the background
+  // darker, whereas a different PNG encoding or text antialiasing does not.
+  const background = await page.locator('.mac-bar').evaluate(bar =>
+    getComputedStyle(bar).backgroundColor.match(/\d+/g).map(Number));
+  async function checkBar(state) {
+    const png = await page.screenshot({ clip });
+    const darkPixels = await page.evaluate(async ({ png, background }) => {
+      const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+      const { width, height } = bitmap;
+      const ctx = new OffscreenCanvas(width, height).getContext('2d');
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const { data } = ctx.getImageData(0, 0, width, height);
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] < background[0] || data[i + 1] < background[1] || data[i + 2] < background[2]) count++;
+      }
+      return count;
+    }, { png: new Uint8Array(png), background });
+    assert.equal(darkPixels, 0, `${darkPixels} darkened menu bar pixels ${state}`);
+  }
+  await checkBar('with the dropdown open');
   for (const button of await page.locator('.dropdown-grid button').all()) {
     await button.hover();
-    assert.ok(baseline.equals(await capture()), 'menu bar changed on hover');
+    await checkBar('on hover');
   }
-  // Force a repaint of the overlapping shadow even on GPUs that never flicker.
   await page.locator('.dropdown').evaluate(panel => { panel.style.boxShadow = 'none'; });
-  assert.ok(baseline.equals(await capture()), 'dropdown shadow painted over the menu bar');
+  await checkBar('without the dropdown shadow');
 });
 
 test('selecting an icon leaves every row and icon in place', async t => {

@@ -50,11 +50,13 @@
   color: white;
   letter-spacing: -.15px;
   font-weight: 510;
-  background: #734132;
+  --bar-color: #734132;
+  background: var(--bar-color);
   box-shadow: 0 1px #0001;
   white-space: nowrap;
   position: relative;
   z-index: 5;
+  transform: translateZ(0);
 }
 .native-view .mac-bar strong { font-size: 14px; }
 .native-view .space { flex: 1; }
@@ -78,7 +80,7 @@
   content: "";
   width: 15px;
   height: 6px;
-  background: radial-gradient(circle at 3.2px center,#664337 2px,white 2.4px);
+  background: radial-gradient(circle at 3.2px center,var(--bar-color) 2px,white 2.4px);
   border-radius: 8px;
 }
 .native-view .cc:after { rotate: 180deg; }
@@ -116,7 +118,12 @@
 }
 .native-view .popup:not(#drop) button { padding: 5px 10px; text-align: left; display: block; width: 100%; border-radius: 5px; }
 .native-view .popup:not(#drop) button:hover { background: var(--accent); color: white; }
-.native-view #drop, .native-view #context, .native-view #appMenu { top: calc(var(--bar) + 9px); }
+/* The arrow can reach the bar, but the popup shadow must stop at its bottom edge. */
+.native-view .desktop > .popup {
+  --offset: 9px;
+  top: calc(var(--bar) + var(--offset));
+  clip-path: inset(calc(-1 * var(--offset)) -48px -48px);
+}
 .native-view #drop {
   padding: 11px 12px;
   border-radius: 14px;
