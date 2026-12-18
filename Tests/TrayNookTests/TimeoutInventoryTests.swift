@@ -7,6 +7,8 @@ enum TimeoutInventory {
   static func snapshot(_ change: String = "") -> InventorySnapshot {
     let source = ItemFrame(x: 1000, y: 0, width: 38, height: 37)
     let protected = ItemFrame(x: 1038, y: 0, width: 32, height: 37)
+    let main = ItemFrame(x: 0, y: 0, width: 1728, height: 37)
+    let external = ItemFrame(x: -700, y: -1692, width: 3008, height: 24)
     let items = IdentityAssessor().classify([
       RawSourceItemObservation(runtimeID: "100:0", processIdentifier: 100, bundleIdentifier: "example.hidden",
         applicationName: nil, role: "AXMenuBarItem", frame: source, actions: ["AXPress"],
@@ -17,13 +19,18 @@ enum TimeoutInventory {
         isOnscreen: true, statusWindowIdentifier: 102)
     ])
     var windows = [
-      StatusWindowState(processIdentifier: 100, windowIdentifier: 100, frame: source, isOnscreen: true),
+      StatusWindowState(processIdentifier: 100, windowIdentifier: 100, frame: source, isOnscreen: true, menuBarRow: main),
       StatusWindowState(processIdentifier: change == "owner" ? 103 : 102, windowIdentifier: 102,
-        frame: change == "geometry" ? source : protected, isOnscreen: change != "offscreen"),
+        frame: change == "geometry" ? source : protected, isOnscreen: change != "offscreen", menuBarRow: main),
     ]
     if change == "sibling" || change == "duplicate" {
       windows.append(.init(processIdentifier: 102, windowIdentifier: change == "sibling" ? 103 : 102,
-        frame: protected, isOnscreen: true))
+        frame: protected, isOnscreen: true, menuBarRow: main))
+    }
+    if change.hasPrefix("mirror") {
+      windows.append(.init(processIdentifier: 102, windowIdentifier: 103,
+        frame: ItemFrame(x: 1774, y: -1692, width: change == "mirrorWidth" ? 33 : 32, height: 24),
+        isOnscreen: change != "mirrorHidden", menuBarRow: change == "mirrorUnknown" ? nil : external))
     }
     let failure = AccessibilityScanFailure(processIdentifier: 102,
       bundleIdentifier: change == "bundle" ? "example.other" : "example.slow", operation: .message,
@@ -41,9 +48,16 @@ enum TimeoutInventory {
 
 @Suite("Layout with unresponsive owners")
 struct TimeoutInventoryTests {
+  @Test("An unresponsive app mirrored on another display leaves the healthy dropdown item available")
+  func mirroredTimeout() {
+    let snapshot = TimeoutInventory.snapshot("mirror")
+    #expect(snapshot.layoutReadiness == .protectedTimeouts)
+  }
+
   @Test("Only freshly located protected windows can stand in for timed-out owners",
     arguments: ["covered", "unavailable", "owner", "bundle", "geometry", "offscreen", "sibling", "duplicate",
-      "missing", "denied", "unaccounted", "budget", "error", "actionable", "stale"])
+      "mirrorWidth", "mirrorHidden", "mirrorUnknown", "missing", "denied", "unaccounted", "budget", "error",
+      "actionable", "stale"])
   func coverage(_ change: String) {
     let snapshot = TimeoutInventory.snapshot(change)
     #expect(snapshot.layoutReadiness == (change == "covered" ? .protectedTimeouts : .unavailable))

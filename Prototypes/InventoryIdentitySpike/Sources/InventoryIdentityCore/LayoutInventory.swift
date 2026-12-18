@@ -41,14 +41,27 @@ extension InventorySnapshot {
       }
       // Never infer sibling identities from a partial tree. The scanner clips
       // vertical padding to the AX row but preserves the full horizontal span.
-      guard owned.count == 1, let window = owned.first, window.isOnscreen,
-        matches.count == 1, let item = matches.first, item.manageability.status == .protected,
+      guard matches.count == 1, let item = matches.first, item.manageability.status == .protected,
         item.observation.role == "UnverifiedStatusWindow", item.observation.isOnscreen == true,
         item.observation.processIdentifier == failure.processIdentifier, item.observation.bundleIdentifier == bundle,
-        item.observation.statusWindowIdentifier == window.windowIdentifier,
+        let window = owned.first(where: { $0.windowIdentifier == item.observation.statusWindowIdentifier }),
+        window.isOnscreen, owned.count == 1 || Self.areVisibleMirrors(owned),
         let frame = item.observation.frame, frame.isUsable, frame.x == window.frame.x,
         frame.width == window.frame.width, window.frame.contains(frame) else { return .unavailable }
     }
     return .protectedTimeouts
+  }
+
+  /// AX reports one row, while WindowServer lists the same icon on every display.
+  /// An unknown row, hidden window or second window on one display could be a sibling.
+  private static func areVisibleMirrors(_ windows: [StatusWindowState]) -> Bool {
+    var rows: [ItemFrame] = []
+    for window in windows {
+      guard window.isOnscreen, let row = window.menuBarRow, row.isUsable,
+        row.contains(window.frame), window.frame.height == row.height,
+        window.frame.width == windows.first?.frame.width, !rows.contains(row) else { return false }
+      rows.append(row)
+    }
+    return true
   }
 }

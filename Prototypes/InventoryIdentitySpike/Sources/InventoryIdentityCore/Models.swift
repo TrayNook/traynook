@@ -267,12 +267,16 @@ public struct StatusWindowState: Codable, Equatable, Sendable {
   public let windowIdentifier: UInt32
   public let frame: ItemFrame
   public let isOnscreen: Bool
+  /// Present only for windows fully bound to a menu-bar row measured from our controls.
+  public let menuBarRow: ItemFrame?
 
-  public init(processIdentifier: Int32, windowIdentifier: UInt32, frame: ItemFrame, isOnscreen: Bool) {
+  public init(processIdentifier: Int32, windowIdentifier: UInt32, frame: ItemFrame, isOnscreen: Bool,
+    menuBarRow: ItemFrame? = nil) {
     self.processIdentifier = processIdentifier
     self.windowIdentifier = windowIdentifier
     self.frame = frame
     self.isOnscreen = isOnscreen
+    self.menuBarRow = menuBarRow
   }
 }
 

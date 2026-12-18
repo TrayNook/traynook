@@ -180,8 +180,11 @@ by TrayNook can confirm clipping for the out-of-range slot repair.
 
 An incomplete Accessibility inventory can still support saved-layout recovery.
 For a `scanIncomplete` sample, `protectedTimeouts: true` means every failing
-owner timed out and had one visible, uniquely bound, protected status window.
-Native operations also recheck the full window list after the scan. TrayNook
+owner timed out and had one visible, uniquely bound, protected item on the
+active row. Additional windows must be visible, equal-width copies on distinct
+menu bars measured from TrayNook's controls. The displays may have different
+row heights. Native operations recheck the full window list, including mirrors,
+after the scan. TrayNook
 keeps those owners visible, skips optional reordering and leaves the saved
 layout untouched. Other verified items can be concealed and opened. When
 an owner responds again, TrayNook can retry just its saved hidden placement.

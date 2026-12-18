@@ -52,6 +52,7 @@ struct StatusWindowObservation: Equatable {
   let windowIdentifier: UInt32
   let frame: ItemFrame
   let isOnscreen: Bool
+  var menuBarRow: ItemFrame?
 }
 
 struct StatusWindowInventory {
@@ -66,7 +67,7 @@ struct StatusWindowInventory {
   var concealmentStates: [StatusWindowState] {
     sources.sorted { $0.windowIdentifier < $1.windowIdentifier }.map {
       StatusWindowState(processIdentifier: $0.processIdentifier, windowIdentifier: $0.windowIdentifier,
-        frame: $0.frame, isOnscreen: $0.isOnscreen)
+        frame: $0.frame, isOnscreen: $0.isOnscreen, menuBarRow: $0.menuBarRow)
     }
   }
 }
@@ -135,18 +136,25 @@ func statusWindowSourceCandidates(
     }.map(\.height).min()
     return (display: display, rowHeight: height)
   }
-  return windows.filter { window in
+  return windows.compactMap { window in
     let frame = window.frame
-    guard frame.isUsable else { return true }
+    guard frame.isUsable else { return window }
     let bounds = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
     let matching = geometry.filter { $0.display.intersects(bounds) }
     // Concealed windows can lie outside all displays; unknown rows remain possible sources.
-    guard !matching.isEmpty, matching.allSatisfy({ $0.rowHeight != nil }) else { return true }
-    return matching.contains { geometry in
+    guard !matching.isEmpty, matching.allSatisfy({ $0.rowHeight != nil }) else { return window }
+    guard matching.contains(where: { geometry in
       guard let height = geometry.rowHeight else { return true }
       return frame.height <= 2 * height
         && frame.y < geometry.display.minY + height && frame.maxY > geometry.display.minY
-    }
+    }) else { return nil }
+    guard matching.count == 1, let match = matching.first, let height = match.rowHeight,
+      window.isOnscreen, match.display.contains(bounds),
+      frame.y == match.display.minY, frame.height == height else { return window }
+    var bound = window
+    bound.menuBarRow = ItemFrame(x: match.display.minX, y: match.display.minY,
+      width: match.display.width, height: height)
+    return bound
   }
 }
 
@@ -188,8 +196,19 @@ func unrepresentedStatusWindows(
   _ windows: [StatusWindowObservation], comparedTo items: [RawSourceItemObservation]
 ) -> [StatusWindowObservation] {
   let rows = items.compactMap(\.frame).filter(\.isUsable)
+  // Side-by-side displays can share a Y coordinate. Use visible AX bindings
+  // to distinguish their menu bars, retaining unknown or conflicting rows.
+  let boundRows = windows.compactMap { window -> ItemFrame? in
+    guard let row = window.menuBarRow, items.contains(where: { statusWindow(window, overlaps: $0) })
+    else { return nil }
+    return row
+  }
+  let activeRow = boundRows.first.flatMap { first in boundRows.allSatisfy { $0 == first } ? first : nil }
   return windows.filter { window in
-    window.isOnscreen && !items.contains { statusWindow(window, overlaps: $0) }
+    if let activeRow, let row = window.menuBarRow, row != activeRow,
+      windows.contains(where: { $0.menuBarRow == activeRow && $0.processIdentifier == window.processIdentifier
+        && $0.frame.width == window.frame.width }) { return false }
+    return window.isOnscreen && !items.contains { statusWindow(window, overlaps: $0) }
       // Every status item owns one window per display. Windows on another
       // display's menu bar share no row with any AX item and are duplicates;
       // status-level panels taller than the row are not items either.

@@ -262,6 +262,37 @@ struct AccessibilityErrorClassificationTests {
     #expect(IdentityAssessor().classify([raw]).first?.manageability.status == .protected)
   }
 
+  @Test("Timeout placeholders use the AX display while native checks retain both measured windows",
+    arguments: [false, true])
+  func timeoutMirrors(sideBySide: Bool) throws {
+    let own = Int(ProcessInfo.processInfo.processIdentifier)
+    let main = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    let other = CGRect(x: sideBySide ? 1728 : -700, y: sideBySide ? 0 : -1692, width: 3008, height: 1692)
+    func window(_ owner: Int, _ id: Int, x: CGFloat, on display: CGRect) -> [String: Any] {
+      var result = windowMetadata(owner: owner, identifier: id)
+      result[kCGWindowBounds as String] = CGRect(x: display.minX + x, y: display.minY,
+        width: 34, height: display == main ? 37 : 24).dictionaryRepresentation
+      return result
+    }
+    let metadata = [
+      window(own, 10, x: 1331, on: main), window(own, 11, x: 2609, on: other),
+      window(100, 1, x: 1300, on: main), window(100, 2, x: 2578, on: other),
+      window(102, 3, x: 1196, on: main), window(102, 4, x: 2474, on: other),
+    ]
+    let inventory = StatusWindowInventory(windows: try #require(statusWindowObservations(in: metadata)),
+      metadata: metadata, displays: [main, other])
+    let states = inventory.concealmentStates
+    #expect(states.map(\.windowIdentifier) == [1, 2, 3, 4])
+    #expect(states.compactMap(\.menuBarRow).count == 4)
+    for (index, expected) in [(0, UInt32(3)), (1, UInt32(4))] {
+      let known = RawSourceItemObservation(runtimeID: "100:0", processIdentifier: 100,
+        bundleIdentifier: "example.known", applicationName: nil, role: "AXMenuBarItem",
+        frame: states[index].frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 0)
+      let protected = unrepresentedStatusWindows(inventory.sources, comparedTo: [known])
+      #expect(protected.map(\.windowIdentifier) == [expected])
+    }
+  }
+
   @Test("Status windows on another display's menu bar are not unexposed sources")
   func ignoresOtherDisplayStatusWindows() throws {
     var secondDisplay = windowMetadata(owner: 200, identifier: 2, x: 1300)
