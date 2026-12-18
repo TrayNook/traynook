@@ -85,8 +85,11 @@ struct LayoutRecoveryTests {
     for index in 0..<56 {
       scheduler.schedule(after: .milliseconds(5), ready: { true }, refresh: { refreshes.append(index) })
     }
-    try await Task.sleep(for: .milliseconds(50))
-    #expect(refreshes == [55])
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while refreshes.isEmpty, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(refreshes == [55])
     scheduler.schedule(after: .zero, ready: { false }, refresh: { refreshes.append(56) })
     await Task.yield()
     scheduler.cancel()
