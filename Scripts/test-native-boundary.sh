@@ -13,7 +13,7 @@ export CLANG_MODULE_CACHE_PATH="$check_dir/modules"
 swiftc -swift-version 6 -parse-as-library -whole-module-optimization \
   -emit-object -emit-module -module-name InventoryIdentityCore \
   -emit-module-path "$check_dir/InventoryIdentityCore.swiftmodule" \
-  "$repo_dir"/Prototypes/InventoryIdentitySpike/Sources/InventoryIdentityCore/*.swift \
+  "$repo_dir"/Sources/InventoryIdentityCore/*.swift \
   -o "$check_dir/InventoryIdentityCore.o"
 app_dir="$check_dir/BoundaryCheck.app"
 mkdir -p "$app_dir/Contents/MacOS"

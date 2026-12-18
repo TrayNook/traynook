@@ -1,14 +1,16 @@
 import Foundation
 
+import InventoryIdentityCore
+
 /// Retains the last complete inventory baseline. Denied or incomplete scans
 /// never replace it, because diffing a partial snapshot can fabricate removals
 /// and later additions that are unsafe to act on.
-public struct CompleteSnapshotChangeTracker: Sendable {
+struct CompleteSnapshotChangeTracker: Sendable {
   private var previousItems: [ClassifiedSourceItem]?
 
-  public init() {}
+  init() {}
 
-  public mutating func changes(
+  mutating func changes(
     for snapshot: InventorySnapshot,
     using differ: SnapshotDiffer = SnapshotDiffer()
   ) -> [SnapshotChange] {

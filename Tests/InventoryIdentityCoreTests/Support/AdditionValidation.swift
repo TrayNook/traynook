@@ -1,6 +1,8 @@
 import Foundation
 
-public enum AdditionValidationStatus: String, Codable, Sendable {
+import InventoryIdentityCore
+
+enum AdditionValidationStatus: String, Codable, Sendable {
   case detected
   case accessibilityDenied
   case inventoryIncomplete
@@ -8,16 +10,16 @@ public enum AdditionValidationStatus: String, Codable, Sendable {
   case additionTimedOut
 }
 
-public struct ValidationEnvironment: Codable, Equatable, Sendable {
-  public let operatingSystem: String
-  public let architecture: String
+struct ValidationEnvironment: Codable, Equatable, Sendable {
+  let operatingSystem: String
+  let architecture: String
 
-  public init(operatingSystem: String, architecture: String) {
+  init(operatingSystem: String, architecture: String) {
     self.operatingSystem = operatingSystem
     self.architecture = architecture
   }
 
-  public static var current: Self {
+  static var current: Self {
     #if arch(arm64)
       let architecture = "arm64"
     #elseif arch(x86_64)
@@ -36,23 +38,23 @@ public struct ValidationEnvironment: Codable, Equatable, Sendable {
 /// Sanitized output for the live Gate A addition scenario. It deliberately
 /// excludes the target bundle, Source Item inventory, Accessibility metadata,
 /// geometry, process IDs, and provisional identity values.
-public struct AdditionValidationReport: Codable, Equatable, Sendable {
-  public let scenario: String
-  public let status: AdditionValidationStatus
-  public let environment: ValidationEnvironment
-  public let intervalMilliseconds: Double
-  public let timeoutSeconds: Double
-  public let completedScanCount: Int
-  public let completeScanCount: Int
-  public let incompleteScanCount: Int
-  public let cannotCompleteApplicationScanCount: Int
-  public let messagingTimeoutMilliseconds: Double
-  public let markerToDetectionMilliseconds: Double?
-  public let averageScanMilliseconds: Double
-  public let maximumScanMilliseconds: Double
-  public let detectedChangeKind: SnapshotChangeKind?
+struct AdditionValidationReport: Codable, Equatable, Sendable {
+  let scenario: String
+  let status: AdditionValidationStatus
+  let environment: ValidationEnvironment
+  let intervalMilliseconds: Double
+  let timeoutSeconds: Double
+  let completedScanCount: Int
+  let completeScanCount: Int
+  let incompleteScanCount: Int
+  let cannotCompleteApplicationScanCount: Int
+  let messagingTimeoutMilliseconds: Double
+  let markerToDetectionMilliseconds: Double?
+  let averageScanMilliseconds: Double
+  let maximumScanMilliseconds: Double
+  let detectedChangeKind: SnapshotChangeKind?
 
-  public init(
+  init(
     status: AdditionValidationStatus,
     environment: ValidationEnvironment,
     intervalMilliseconds: Double,
@@ -86,10 +88,10 @@ public struct AdditionValidationReport: Codable, Equatable, Sendable {
   }
 }
 
-public struct AdditionChangeEvaluator: Sendable {
-  public init() {}
+struct AdditionChangeEvaluator: Sendable {
+  init() {}
 
-  public func relevantAddition(
+  func relevantAddition(
     in changes: [SnapshotChange],
     targetBundleIdentifier: String?
   ) -> SnapshotChange? {
@@ -99,7 +101,7 @@ public struct AdditionChangeEvaluator: Sendable {
     ).first
   }
 
-  public func relevantAdditions(
+  func relevantAdditions(
     in changes: [SnapshotChange],
     targetBundleIdentifier: String?
   ) -> [SnapshotChange] {
@@ -147,14 +149,14 @@ public struct AdditionChangeEvaluator: Sendable {
   }
 }
 
-public struct AdditionValidationRunner {
+struct AdditionValidationRunner {
   private let scanner: any InventoryScanning
   private let differ: SnapshotDiffer
   private let evaluator: AdditionChangeEvaluator
   private let uptimeNanoseconds: @Sendable () -> UInt64
   private let sleep: @Sendable (Double) -> Void
 
-  public init(
+  init(
     scanner: any InventoryScanning = AccessibilityInventoryScanner(),
     differ: SnapshotDiffer = SnapshotDiffer(),
     evaluator: AdditionChangeEvaluator = AdditionChangeEvaluator(),
@@ -172,7 +174,7 @@ public struct AdditionValidationRunner {
     self.sleep = sleep
   }
 
-  public func run(
+  func run(
     intervalSeconds: Double,
     timeoutSeconds: Double,
     targetBundleIdentifier: String?,

@@ -1,17 +1,19 @@
 import Foundation
 
-public struct BoundaryConfiguration: Equatable, Sendable {
-  public static let defaultExpandedWidth = 400.0
-  public static let allowedExpandedWidth = 80.0...2_000.0
-  public static let defaultPollingInterval = 0.25
-  public static let allowedPollingInterval = 0.1...5.0
+import InventoryIdentityCore
 
-  public let expandedWidth: Double
-  public let targetBundleIdentifier: String?
-  public let executeCorrection: Bool
-  public let pollingInterval: Double
+struct BoundaryConfiguration: Equatable, Sendable {
+  static let defaultExpandedWidth = 400.0
+  static let allowedExpandedWidth = 80.0...2_000.0
+  static let defaultPollingInterval = 0.25
+  static let allowedPollingInterval = 0.1...5.0
 
-  public init(
+  let expandedWidth: Double
+  let targetBundleIdentifier: String?
+  let executeCorrection: Bool
+  let pollingInterval: Double
+
+  init(
     expandedWidth: Double = defaultExpandedWidth,
     targetBundleIdentifier: String? = nil,
     executeCorrection: Bool = false,
@@ -57,7 +59,7 @@ public struct BoundaryConfiguration: Equatable, Sendable {
     self.pollingInterval = pollingInterval
   }
 
-  public init(arguments: [String]) throws {
+  init(arguments: [String]) throws {
     var arguments = Array(arguments.dropFirst())
     var expandedWidth = Self.defaultExpandedWidth
     var targetBundleIdentifier: String?
@@ -117,12 +119,12 @@ public struct BoundaryConfiguration: Equatable, Sendable {
   }
 }
 
-public struct BoundaryConfigurationError: Error, Equatable,
+struct BoundaryConfigurationError: Error, Equatable,
   CustomStringConvertible
 {
-  public let description: String
+  let description: String
 
-  public init(_ description: String) {
+  init(_ description: String) {
     self.description = description
   }
 }

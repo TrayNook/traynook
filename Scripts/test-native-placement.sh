@@ -13,7 +13,7 @@ mkdir -p "$CLANG_MODULE_CACHE_PATH"
 swiftc -swift-version 6 -parse-as-library -whole-module-optimization \
   -emit-object -emit-module -module-name InventoryIdentityCore \
   -emit-module-path "$check_dir/InventoryIdentityCore.swiftmodule" \
-  "$repo_dir"/Prototypes/InventoryIdentitySpike/Sources/InventoryIdentityCore/*.swift \
+  "$repo_dir"/Sources/InventoryIdentityCore/*.swift \
   -o "$check_dir/InventoryIdentityCore.o"
 swiftc -swift-version 6 -parse-as-library -I "$check_dir" \
   "$check_dir/InventoryIdentityCore.o" "$repo_dir/Sources/TrayNook/NativeMenuBarController.swift" \

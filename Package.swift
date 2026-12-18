@@ -10,10 +10,7 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.0"),
     ],
     targets: [
-        .target(
-            name: "InventoryIdentityCore",
-            path: "Prototypes/InventoryIdentitySpike/Sources/InventoryIdentityCore"
-        ),
+        .target(name: "InventoryIdentityCore"),
         .executableTarget(
             name: "TrayNook",
             dependencies: ["InventoryIdentityCore", .product(name: "Sparkle", package: "Sparkle")],
@@ -27,7 +24,6 @@ let package = Package(
         .testTarget(
             name: "InventoryIdentityCoreTests",
             dependencies: ["InventoryIdentityCore"],
-            path: "Prototypes/InventoryIdentitySpike/Tests/InventoryIdentityCoreTests",
             resources: [.copy("Fixtures")]
         ),
     ]
