@@ -83,18 +83,18 @@ struct WindowMetadataReaderTests {
   @Test("Active and queued reads expire without overlapping loads, then recover after the physical call returns")
   func blockedReadsExpireAndRecover() async throws {
     let probe = BlockingWindowLoad()
-    let reader = WindowMetadataReader(timeout: .milliseconds(100), load: probe.load)
+    let reader = WindowMetadataReader(load: probe.load)
     defer { reader.shutdown(); probe.release(3) }
     var firstFinished = false
     let first = Task {
-      let result = await reader.read([1])
+      let result = await reader.read([1], until: .now.advanced(by: .milliseconds(100)))
       firstFinished = true
       return result
     }
     try await waitUntil { probe.calls == [[1]] }
     var pendingFinished = false
     let pending = Task {
-      let result = await reader.read([2])
+      let result = await reader.read([2], until: .now.advanced(by: .milliseconds(100)))
       pendingFinished = true
       return result
     }
