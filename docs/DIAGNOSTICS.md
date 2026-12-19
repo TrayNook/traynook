@@ -25,6 +25,24 @@ whether it lasted. Older records can omit these fields. To exercise the
 reveal and history readback with TrayNook quit, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.
 
+When a poll misses its deadline, goes stale or fails native inspection,
+TrayNook can still keep items concealed if the full set of source windows
+matches the last verified snapshot. On a reveal, `concealmentRefusal`
+records why that fallback was unavailable. Check it separately from
+`nativeInspectionRefusal`. The two checks can involve different windows.
+
+- `unsafeGeometry` or `baselineUnavailable` means the previous observation
+  could not support the check.
+- `sourcesUnavailable` covers an absent or empty result, including a late
+  read. `invalidSources` covers duplicate IDs, invalid IDs or invalid frames.
+- `windowSetChanged`, `ownerChanged`, `visibilityChanged` or `geometryChanged`
+  identifies the first difference in the ordered comparison. Geometry
+  includes the menu-bar row. The record contains no window IDs or frames.
+
+Earlier records and permission refusals can omit this field. Replay the
+fallback with TrayNook quit using
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'slowDiscovery|visibilityChangeHistory'`.
+
 For a saved-layout deferral with `compactControlGeometry` and
 `launcher.homeOffscreen`, `controlGeometryRefusal.launcherVisibleWithoutSeparator`
 is the earlier observation with the separator hidden, before any launcher
@@ -72,6 +90,13 @@ with simulated delivery, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ConcealmentRecoveryTests/activationFollowsActiveRow`.
 
 ## Returning an item after dismissal
+
+An activation deferred by physical input retains its `activationRefusal`
+stage, including when it was waiting for a previous return. A `delivery`
+stage alone cannot establish whether a click reached the other app.
+TrayNook never automatically repeats a click. With TrayNook quit, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter deferredActivationStage`
+to check the recorded outcome without posting any input.
 
 After dismissal, automatic return waits for 500 ms without pointer movement,
 dragging, scrolling or a button release. The icon can stay visible while the

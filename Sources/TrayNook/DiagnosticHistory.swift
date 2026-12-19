@@ -24,6 +24,10 @@ final class DiagnosticHistory: @unchecked Sendable {
   enum InventoryFailure: String, Codable, Sendable {
     case discoveryDeadline, staleSnapshot, nativeInspectionUnavailable, permissionDenied, scanIncomplete
   }
+  enum ConcealmentRefusal: String, Codable, Sendable {
+    case unsafeGeometry, baselineUnavailable, sourcesUnavailable, invalidSources
+    case windowSetChanged, ownerChanged, visibilityChanged, geometryChanged
+  }
   enum NativeInspectionRefusal: String, Codable, Sendable {
     case operationState, environmentChanged, metadataUnavailable
     case windowMissing, windowAmbiguous, ownerChanged, visibilityChanged
@@ -100,6 +104,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let protectedTimeouts: Bool?
     let scanAgeMilliseconds: Double?
     let inventoryFailure: InventoryFailure?
+    let concealmentRefusal: ConcealmentRefusal?
     let nativeInspectionRefusal: NativeInspectionRefusal?
     let nativeVisibilityChange: NativeVisibilityChange?
     let selectedReturnRefusal: SelectedReturnRefusal?
@@ -156,7 +161,7 @@ final class DiagnosticHistory: @unchecked Sendable {
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
     scanAgeMilliseconds: Double? = nil, protectedTimeouts: Bool? = nil, inventoryFailure: InventoryFailure? = nil,
-    nativeInspectionFailure: NativeInspectionFailure? = nil,
+    concealmentRefusal: ConcealmentRefusal? = nil, nativeInspectionFailure: NativeInspectionFailure? = nil,
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
     controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil) {
     guard url != nil else { return }
@@ -166,7 +171,8 @@ final class DiagnosticHistory: @unchecked Sendable {
       metrics: metrics.map(Self.sanitized), protectedTimeouts: protectedTimeouts,
       scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
-      }, inventoryFailure: inventoryFailure, nativeInspectionRefusal: nativeInspectionFailure?.refusal,
+      }, inventoryFailure: inventoryFailure, concealmentRefusal: concealmentRefusal,
+      nativeInspectionRefusal: nativeInspectionFailure?.refusal,
       nativeVisibilityChange: nativeInspectionFailure?.visibilityChange,
       selectedReturnRefusal: selectedReturnRefusal,
       savedLayoutRefusal: savedLayoutRefusal, controlGeometryRefusal: controlGeometryRefusal,

@@ -38,6 +38,7 @@ struct BackgroundInventoryTests {
     let reveal = try #require(events.first { $0.category == .concealment })
     #expect(reveal.bundleIdentifier == "example.slow")
     #expect(reveal.nativeVisibilityChange == .becameOffscreen)
+    #expect(reveal.concealmentRefusal == .baselineUnavailable)
   }
 
   @Test("Metadata timeouts reveal safely, preserve the layout, and allow a later healthy inventory",

@@ -203,6 +203,31 @@ struct ConcealmentRecoveryTests {
     #expect(persisted.map(\.activationRefusal) == [nil, .readiness])
   }
 
+  @Test("Input deferral keeps the activation stage without retrying the click",
+    arguments: [NativeMenuActionError.inputNotIdle, .inputInterrupted])
+  func deferredActivationStage(_ interruption: NativeMenuActionError) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-input-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("history.jsonl")
+    let history = DiagnosticHistory(url: url)
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    var attempts = 0
+    model.runOperation(revealOnFailure: false, deactivateApp: false,
+      diagnosticContext: "activation", activationRefusal: { .delivery }) {
+      attempts += 1
+      throw interruption
+    }
+    try await waitUntil { !model.busy }
+    _ = try await history.read()
+    let events = try await DiagnosticHistory(url: url).read().filter { $0.category == .activation }
+    #expect(attempts == 1)
+    #expect(events.map(\.outcome) == [.started, .deferred])
+    #expect(events.map(\.reason) == [nil, NativeMenuBarController.diagnosticReason(interruption)])
+    #expect(events.map(\.activationRefusal) == [nil, .delivery])
+  }
+
   @Test("A healthy dropdown click requests fresh verification after a timeout or an exhausted poll",
     arguments: ["mirror", "budget"])
   func clickDuringSlowDiscovery(_ change: String) async throws {
@@ -988,21 +1013,32 @@ struct ConcealmentRecoveryTests {
     let scanner = HeldConcealmentScanner()
     let metadata = HeldSourceMetadata(blocked: condition == "late")
     defer { scanner.release(); metadata.release() }
-    var granted = true
-    let fixture = Fixture(scanner: scanner, sourceStatusSnapshot: metadata.read,
-      currentPermission: { granted })
+    final class Permission { var granted = true }
+    let permission = Permission()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-slow-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl"))
+    let fixture = Fixture(scanner: scanner, diagnosticHistory: history, sourceStatusSnapshot: metadata.read,
+      currentPermission: { permission.granted })
     defer { fixture.close() }
     try await beginSlowScan(fixture, scanner: scanner, metadata: metadata)
     if condition == "changed" {
       metadata.set(fixture.windows + [StatusWindowState(processIdentifier: 999, windowIdentifier: 999,
         frame: ItemFrame(x: 1400, y: 6, width: 24, height: 24), isOnscreen: true)])
     } else if condition == "missing" { metadata.set(nil) }
-    else if condition == "permission" { granted = false }
+    else if condition == "permission" { permission.granted = false }
     await fixture.model.handleSlowInventory()
     #expect(!fixture.model.concealed)
     #expect(!fixture.model.canEdit)
     #expect(fixture.model.reapplyNotBefore != nil)
     if condition == "permission" { #expect(!fixture.model.permissionGranted) }
+    let reveals = try await history.read().filter { $0.category == .concealment && $0.reason == .inventoryUnavailable }
+    #expect(reveals.count == 1)
+    let reveal = try #require(reveals.first)
+    let expected: [String: DiagnosticHistory.ConcealmentRefusal] = [
+      "changed": .windowSetChanged, "missing": .sourcesUnavailable, "late": .sourcesUnavailable,
+    ]
+    #expect(reveal.concealmentRefusal == expected[condition])
   }
 
   @Test("Late watchdog evidence cannot change Reveal, shutdown, or a newer accepted inventory",

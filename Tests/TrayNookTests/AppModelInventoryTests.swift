@@ -115,6 +115,26 @@ struct AppModelInventoryTests {
     #expect(!AppModel.canRetainConcealment(lastVerified: baseline, current: baseline, unsafeScans: 1))
   }
 
+  @Test("Full-window refusal distinguishes ownership, visibility and geometry without relaxing equality")
+  func concealmentRefusalDetail() {
+    func source(pid: Int32 = 10, id: UInt32 = 1, visible: Bool = true, x: Double = 900,
+      row: ItemFrame? = nil) -> StatusWindowState {
+      StatusWindowState(processIdentifier: pid, windowIdentifier: id,
+        frame: ItemFrame(x: x, y: 0, width: 24, height: 24), isOnscreen: visible, menuBarRow: row)
+    }
+    let original = source()
+    let changes: [(StatusWindowState, DiagnosticHistory.ConcealmentRefusal)] = [
+      (source(pid: 0), .invalidSources), (source(id: 2), .windowSetChanged),
+      (source(pid: 11), .ownerChanged), (source(visible: false), .visibilityChanged),
+      (source(x: 901), .geometryChanged),
+      (source(row: ItemFrame(x: 0, y: 0, width: 1500, height: 24)), .geometryChanged),
+    ]
+    for (changed, reason) in changes {
+      #expect(AppModel.concealmentRefusal(lastVerified: [original], current: [changed], unsafeScans: 0) == reason)
+    }
+    #expect(AppModel.concealmentRefusal(lastVerified: [original], current: nil, unsafeScans: 1) == .unsafeGeometry)
+  }
+
   @Test("Only visible lifecycle returns of saved hidden identities request individual repair")
   func returnedHiddenSourcesNeedPlacementRepair() {
     let assessor = IdentityAssessor()

@@ -476,12 +476,15 @@ final class AppModel: ObservableObject {
     case .permissionDenied: "accessibility permission denied"
     case .scanIncomplete: "accessibility scan incomplete"
     }
-    if granted, Self.canRetainConcealment(lastVerified: baseline, current: current, unsafeScans: unsafeScans) {
+    let refusal = granted ? Self.concealmentRefusal(lastVerified: baseline, current: current,
+      unsafeScans: unsafeScans) : nil
+    if granted, refusal == nil {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       modelLog.notice("\(description, privacy: .public) with unchanged native sources; keeping items concealed")
       return
     }
-    revealForInventoryRecovery(.inventoryUnavailable(cause, inspectionRefusal: granted ? inspectionRefusal : nil))
+    revealForInventoryRecovery(.inventoryUnavailable(cause, inspectionRefusal: granted ? inspectionRefusal : nil,
+      concealmentRefusal: refusal))
     if !granted {
       message = L("Grant Accessibility to discover and organize menu-bar items.")
     } else if failure == .discoveryDeadline {
@@ -494,9 +497,27 @@ final class AppModel: ObservableObject {
 
   static func canRetainConcealment(lastVerified: [StatusWindowState]?, current: [StatusWindowState]?,
     unsafeScans: Int) -> Bool {
-    guard unsafeScans == 0, let lastVerified, !lastVerified.isEmpty, let current,
-      current == lastVerified, Set(current.map(\.windowIdentifier)).count == current.count else { return false }
-    return current.allSatisfy { $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable }
+    concealmentRefusal(lastVerified: lastVerified, current: current, unsafeScans: unsafeScans) == nil
+  }
+
+  /// Diagnose the same full-window comparison that authorizes retention. A targeted
+  /// inspection and this fallback can disagree for entirely different reasons.
+  static func concealmentRefusal(lastVerified: [StatusWindowState]?, current: [StatusWindowState]?,
+    unsafeScans: Int) -> DiagnosticHistory.ConcealmentRefusal? {
+    guard unsafeScans == 0 else { return .unsafeGeometry }
+    guard let lastVerified, !lastVerified.isEmpty else { return .baselineUnavailable }
+    guard let current, !current.isEmpty else { return .sourcesUnavailable }
+    guard Set(current.map(\.windowIdentifier)).count == current.count,
+      current.allSatisfy({ $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable })
+    else { return .invalidSources }
+    guard current.count == lastVerified.count else { return .windowSetChanged }
+    for (old, new) in zip(lastVerified, current) where old != new {
+      if old.windowIdentifier != new.windowIdentifier { return .windowSetChanged }
+      if old.processIdentifier != new.processIdentifier { return .ownerChanged }
+      if old.isOnscreen != new.isOnscreen { return .visibilityChanged }
+      return .geometryChanged
+    }
+    return nil
   }
 
   private func canRetainConcealmentDuringAXTimeout(_ snapshot: InventorySnapshot) -> Bool {
@@ -982,7 +1003,8 @@ final class AppModel: ObservableObject {
   private enum RevealCause {
     case userReveal, environmentChange, identityChanged, geometryUnavailable, identityReview, operationFailure
     case inventoryUnavailable(DiagnosticHistory.InventoryFailure,
-      inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil)
+      inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil,
+      concealmentRefusal: DiagnosticHistory.ConcealmentRefusal? = nil)
   }
 
   private func revealForInventoryRecovery(_ cause: RevealCause, affectedBundles: [String] = []) {
@@ -1006,20 +1028,23 @@ final class AppModel: ObservableObject {
   }
 
   private func recordConcealmentReveal(_ cause: RevealCause) -> DiagnosticsReport.Reason {
-    let (reason, code, inventoryFailure, refusal): (DiagnosticsReport.Reason, DiagnosticHistory.Reason,
-      DiagnosticHistory.InventoryFailure?, DiagnosticHistory.NativeInspectionFailure?) = switch cause {
-    case .userReveal: (.userReveal, .userReveal, nil, nil)
-    case .environmentChange: (.environmentChange, .environmentChange, nil, nil)
-    case .inventoryUnavailable(let failure, let detail): (.inventoryUnavailable, .inventoryUnavailable, failure, detail)
-    case .identityChanged: (.identityChanged, .identityChanged, nil, nil)
-    case .geometryUnavailable: (.geometryUnavailable, .geometryUnavailable, nil, nil)
-    case .identityReview: (.identityReview, .identityReview, nil, nil)
-    case .operationFailure: (.operationFailure, .operationFailure, nil, nil)
+    let reason: DiagnosticsReport.Reason
+    let code: DiagnosticHistory.Reason
+    switch cause {
+    case .userReveal: (reason, code) = (.userReveal, .userReveal)
+    case .environmentChange: (reason, code) = (.environmentChange, .environmentChange)
+    case .inventoryUnavailable(let failure, let inspection, let refusal):
+      if concealed {
+        diagnosticHistory.record(.concealment, outcome: .changed, reason: .inventoryUnavailable,
+          inventoryFailure: failure, concealmentRefusal: refusal, nativeInspectionFailure: inspection)
+      }
+      return .inventoryUnavailable
+    case .identityChanged: (reason, code) = (.identityChanged, .identityChanged)
+    case .geometryUnavailable: (reason, code) = (.geometryUnavailable, .geometryUnavailable)
+    case .identityReview: (reason, code) = (.identityReview, .identityReview)
+    case .operationFailure: (reason, code) = (.operationFailure, .operationFailure)
     }
-    if concealed {
-      diagnosticHistory.record(.concealment, outcome: .changed, reason: code, inventoryFailure: inventoryFailure,
-        nativeInspectionFailure: refusal)
-    }
+    if concealed { diagnosticHistory.record(.concealment, outcome: .changed, reason: code) }
     return reason
   }
 
@@ -1824,7 +1849,7 @@ final class AppModel: ObservableObject {
       }
       if let diagnosticCategory {
         let failure = diagnosticReason == .inventoryUnavailable ? savedLayoutFailure?() : nil
-        let refusal = diagnosticOutcome == .failed || diagnosticReason == .inventoryUnavailable
+        let refusal = diagnosticOutcome == .failed || diagnosticOutcome == .deferred
           ? activationRefusal?() : nil
         diagnosticHistory.record(diagnosticCategory, outcome: diagnosticOutcome, reason: diagnosticReason,
           operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID,
