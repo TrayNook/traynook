@@ -6,7 +6,7 @@ set -euo pipefail
 # disposable fixture's menu. Layout and preferences use unique test bundle IDs.
 # --layout copies existing placements read-only, then adds a selected fixture
 # and an independently monitored Always Hidden sentinel. This
-# lets crowded bars retain the user's requested hidden section during the test.
+# allows Apply to move those sources. Refuse unlisted third-party sources.
 # --require-still-pointer enforces zero sampled motion; currently a known failure.
 # Usage: Scripts/test-dropdown-ui.sh [--layout layout.json] [--invalid-positions] [--require-still-pointer] [app]
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
@@ -46,7 +46,12 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 export CLANG_MODULE_CACHE_PATH="$repo_dir/.build/ModuleCache"
 mkdir -p "$CLANG_MODULE_CACHE_PATH"
-swiftc -swift-version 6 -parse-as-library \
+swiftc -swift-version 6 -parse-as-library -whole-module-optimization \
+  -emit-object -emit-module -module-name InventoryIdentityCore \
+  -emit-module-path "$check_dir/InventoryIdentityCore.swiftmodule" \
+  "$repo_dir"/Sources/InventoryIdentityCore/*.swift -o "$check_dir/InventoryIdentityCore.o"
+swiftc -swift-version 6 -parse-as-library -I "$check_dir" "$check_dir/InventoryIdentityCore.o" \
+  "$repo_dir/Tests/InventoryIdentityCoreTests/Support/DropdownPreflight.swift" \
   "$repo_dir/Tests/Manual/DropdownUIRegression.swift" -o "$check_dir/DropdownUIRegression"
 for role in Harness Fixture Sentinel; do
   app_dir="$check_dir/$role.app"

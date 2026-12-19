@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import InventoryIdentityCore
 
 /// Drives the packaged production app through Accessibility. This helper does
 /// not import or call AppModel, DropdownView, or NativeMenuBarController.
@@ -274,6 +275,12 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       try await checkFixtureCapacity(fixture: fixture, sentinel: sentinel)
       print("PASS: visible owned fixture and sentinel preflight")
+      guard let entries = layout["items"] as? [[String: Any]] else { throw CheckFailure("Missing layout items.") }
+      let allowedKeys = Set(entries.compactMap { $0["id"] as? String })
+      let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
+      guard dropdownLayoutCoversSources(snapshot, allowedKeys: allowedKeys) else {
+        throw CheckFailure("Cannot verify that the test layout covers every third-party source. The copied app was not launched.")
+      }
       production = try launch("App.app/Contents/MacOS/TrayNook", arguments: [])
       guard let production else { throw CheckFailure("Production process was not created.") }
       let application = AXUIElementCreateApplication(production.processIdentifier)
