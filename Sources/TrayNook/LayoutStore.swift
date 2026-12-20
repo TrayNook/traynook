@@ -71,6 +71,18 @@ struct SavedLayout: Codable, Equatable {
     }
   }
 
+  /// Between an edit and Undo, inventory can drop system rows and append
+  /// new sources. Restore a missing row only if the edit itself removed it.
+  func undoingChange(from original: Self, to edited: Self) -> Self {
+    let currentKeys = Set(items.map(\.id))
+    let editedKeys = Set(edited.items.map(\.id))
+    let known = editedKeys.union(original.items.map(\.id))
+    var restored = self
+    restored.items = original.items.filter { currentKeys.contains($0.id) || !editedKeys.contains($0.id) }
+      + items.filter { !known.contains($0.id) }
+    return restored
+  }
+
   /// Reorder only the supplied identities, leaving the other saved slots intact.
   func reordering(_ keys: [String]) -> Self? {
     let lane = Set(keys)

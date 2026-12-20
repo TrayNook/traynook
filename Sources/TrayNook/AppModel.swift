@@ -1904,8 +1904,8 @@ final class AppModel: ObservableObject {
     if replaceLayout(next, undoable: true, restoringAll: true) { applyRestoredMenuBarOrder() }
   }
 
-  private func applyRestoredMenuBarOrder() {
-    let ordered = menuBarItems(in: layout)
+  private func applyRestoredMenuBarOrder(limitedTo keys: Set<String>? = nil) {
+    let ordered = menuBarItems(in: layout, limitedTo: keys)
     if ordered.count > 1 {
       pendingMenuBarOrder = ordered
       applyPendingMenuBarOrder()
@@ -1925,8 +1925,8 @@ final class AppModel: ObservableObject {
     return layout.reordering(order.keys.filter { menuBarKeys.contains($0) }) ?? layout
   }
 
-  private func menuBarItems(in layout: SavedLayout) -> [ClassifiedSourceItem] {
-    layout.items.filter { $0.placement == .menuBar }
+  private func menuBarItems(in layout: SavedLayout, limitedTo keys: Set<String>? = nil) -> [ClassifiedSourceItem] {
+    layout.items.filter { $0.placement == .menuBar && keys?.contains($0.id) != false }
       .compactMap { liveItem($0.id) }.filter { isManageable($0) }
   }
 
@@ -2007,7 +2007,7 @@ final class AppModel: ObservableObject {
   }
 
   @discardableResult private func replaceLayout(_ next: SavedLayout, undoable: Bool,
-    applyingMenuBarOrder: Bool = false, restoringAll: Bool = false) -> Bool {
+    applyingMenuBarOrder: Bool = false, restoringAll: Bool = false, originalKeys: Set<String>? = nil) -> Bool {
     let previous = layout
     guard previous != next else { return true }
     for (key, request) in deferredPlacements.requests
@@ -2017,17 +2017,20 @@ final class AppModel: ObservableObject {
     layout = next
     guard persist() else { return false }
     if undoable {
+      // Keep the original scope through successive Undo/Redo registrations.
+      let orderKeys = originalKeys ?? Set(items.filter { isManageable($0) }.compactMap(\.identity.persistentKey))
       undoManager.registerUndo(withTarget: self) { target in
         MainActor.assumeIsolated {
+          let restored = target.layout.undoingChange(from: previous, to: next)
           // Changing the proxy order or an offline app never needs to reveal other apps.
-          let changed = target.layout.hiddenKeys.symmetricDifference(previous.hiddenKeys)
+          let changed = target.layout.hiddenKeys.symmetricDifference(restored.hiddenKeys)
             .filter { target.liveItem($0) != nil }
-          let merge = restoringAll && previous.hiddenKeys.isEmpty
+          let merge = restoringAll && restored.hiddenKeys.isEmpty
           if merge || (!changed.isEmpty && target.busy) { target.reveal() }
-          guard target.replaceLayout(previous, undoable: true, applyingMenuBarOrder: applyingMenuBarOrder,
-            restoringAll: restoringAll), !applyingMenuBarOrder else { return }
+          guard target.replaceLayout(restored, undoable: true, applyingMenuBarOrder: applyingMenuBarOrder,
+            restoringAll: restoringAll, originalKeys: orderKeys), !applyingMenuBarOrder else { return }
           if merge {
-            target.applyRestoredMenuBarOrder()
+            target.applyRestoredMenuBarOrder(limitedTo: orderKeys)
           } else if !changed.isEmpty {
             if target.canEdit {
               if changed.count == 1, let key = changed.first, target.concealed {
@@ -2044,9 +2047,10 @@ final class AppModel: ObservableObject {
       undoManager.setActionName(L("Change Layout"))
     }
     if applyingMenuBarOrder {
-      let ordered = menuBarItems(in: next)
+      let ordered = menuBarItems(in: next, limitedTo: originalKeys)
+      let prior = menuBarItems(in: previous, limitedTo: originalKeys)
       if ordered.count > 1,
-        ordered.compactMap(\.identity.persistentKey) != menuBarItems(in: previous).compactMap(\.identity.persistentKey) {
+        ordered.compactMap(\.identity.persistentKey) != prior.compactMap(\.identity.persistentKey) {
         pendingMenuBarOrder = ordered
         applyPendingMenuBarOrder()
       }

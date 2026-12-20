@@ -84,6 +84,81 @@ func reorderReadbackUsesOneSnapshot() throws {
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct MenuBarReorderTests {
+  @Test("Undo can restore a forgotten app and Redo can forget it again")
+  func undoForget() throws {
+    let fixture = try Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let original = model.layout.items
+    model.undoManager.beginUndoGrouping()
+    model.forget(Fixture.missing)
+    model.undoManager.endUndoGrouping()
+    model.setRowCapacity(8)
+    model.undoManager.undo()
+    #expect(model.layout.items == original)
+    #expect(model.layout.rowCapacity == 8)
+    model.undoManager.redo()
+    #expect(model.layout.items == original.filter { $0.id != Fixture.missing })
+    #expect(try fixture.store.load() == model.layout)
+  }
+
+  @Test("Undo and Redo of a reorder never enlist a new or previously offline icon",
+    arguments: [false, true])
+  func undoKeepsNativeScope(returning: Bool) async throws {
+    let arrival = returning ? Fixture.missing : "example.new"
+    let fixture = try Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.undoManager.beginUndoGrouping()
+    model.setOrder([Fixture.tunnelblick, Fixture.broglow], undoable: true)
+    model.undoManager.endUndoGrouping()
+    await fixture.settle()
+    let observation = RawSourceItemObservation(runtimeID: "new", processIdentifier: 901,
+      bundleIdentifier: arrival, applicationName: nil, role: "AXMenuBarItem",
+      frame: ItemFrame(x: 100, y: 0, width: 24, height: 24), actions: ["AXPress"],
+      metadata: LiveAccessibilityMetadata(), observedOrder: 0)
+    model.items += IdentityAssessor().classify([observation])
+    model.layout = InventoryIndex(model.items).reconciling(model.layout, known: Set(model.layout.items.map(\.id)))
+    model.undoManager.undo()
+    await fixture.settle()
+    #expect(model.layout.items.contains { $0.id == arrival })
+    model.undoManager.redo()
+    await fixture.settle()
+    #expect(fixture.recorder.requests == [
+      [Fixture.tunnelblick, Fixture.broglow], [Fixture.broglow, Fixture.tunnelblick],
+      [Fixture.tunnelblick, Fixture.broglow],
+    ])
+    #expect(try fixture.store.load() == model.layout)
+  }
+
+  @Test("Undo and Redo keep later capacity and inventory changes")
+  func undoPreservesReconciliation() throws {
+    let fixture = try Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.undoManager.beginUndoGrouping()
+    model.setPlacement(Fixture.missing, .dropdown)
+    model.undoManager.endUndoGrouping()
+    // A later poll drops a transient system item and appends a new source.
+    let newSource = RawSourceItemObservation(runtimeID: "new", processIdentifier: 901,
+      bundleIdentifier: "example.new", applicationName: nil, role: "AXMenuBarItem",
+      frame: nil, actions: [], metadata: LiveAccessibilityMetadata(), observedOrder: 0)
+    let index = InventoryIndex(IdentityAssessor().classify([newSource]))
+    model.layout = index.reconciling(model.layout, known: Set(model.layout.items.map(\.id)))
+    model.setRowCapacity(17)
+    let edited = model.layout
+    model.undoManager.undo()
+    #expect(model.layout.rowCapacity == 17)
+    #expect(model.layout.items.last?.id == "example.new")
+    #expect(!model.layout.items.contains { $0.id == Fixture.protected })
+    #expect(model.layout.items.first { $0.id == Fixture.missing }?.placement == .menuBar)
+    #expect(try fixture.store.load() == model.layout)
+    model.undoManager.redo()
+    #expect(model.layout == edited)
+    #expect(try fixture.store.load() == edited)
+    #expect(fixture.recorder.requests.isEmpty && !model.busy)
+  }
+
   @Test("Closing Settings immediately after a preview drop preserves the saved order")
   func dropSurvivesSettingsClose() async throws {
     let fixture = try Fixture()
