@@ -414,14 +414,14 @@ final class AppModel: ObservableObject {
       guard accepted, self.pendingRefreshShowsProgress == nil else { return }
       if self.takeLayoutRecovery(inputIsIdle: NativeMenuBarController.physicalInputIsIdle(recentMovement: true)) {
         modelLog.notice("re-applying the saved layout after a temporary reveal")
-        self.applySavedLayout(recovering: true)
+        self.resumeLayout(recovering: true)
       } else if self.deferredPlacements.isWaiting && self.canEdit {
         self.resumeDeferredPlacements()
       } else if !self.attemptedLaunchRestore && self.canApplyLayout && !self.dropdownShown {
         self.attemptedLaunchRestore = true
         if self.layout.items.contains(where: { $0.placement != .menuBar }) {
           self.launchRestoreRunning = true
-          self.applySavedLayout()
+          self.resumeLayout()
         } else {
           modelLog.notice("settings: nothing hidden in the saved layout")
           self.showSettings?() // nothing to hide yet: let the user arrange
@@ -1089,7 +1089,13 @@ final class AppModel: ObservableObject {
 
   func toggleConcealment() {
     if concealed { reveal(); return }
-    applySavedLayout()
+    resumeLayout()
+  }
+
+  private func resumeLayout(recovering: Bool = false, fromDropdown: Bool = false) {
+    runLayoutOperation(recovering: recovering, fromDropdown: fromDropdown) { failure in
+      try await self.applyAndConceal(menuBarMoves: .only([]), markFailure: failure)
+    }
   }
 
   /// Called only after AppKit has presented the popover. Native work must never
@@ -1099,9 +1105,7 @@ final class AppModel: ObservableObject {
     guard !native.hasPendingActivation, !concealed, canApplyLayout, deferredPlacements.requests.isEmpty,
       reapplyNotBefore == nil, !layout.hiddenKeys.isEmpty else { return }
     // Preserve Show All Temporarily's resume-on-open behavior without closing the popover.
-    runLayoutOperation(recovering: true, fromDropdown: true) { failure in
-      try await self.applyAndConceal(restoringToMenuBar: [], markFailure: failure)
-    }
+    resumeLayout(recovering: true, fromDropdown: true)
   }
 
   func setPlacement(_ key: String, _ placement: Placement) {
@@ -1281,7 +1285,7 @@ final class AppModel: ObservableObject {
               }
             }, reorder: {
               if requested.items.contains(where: { keys.contains($0.id) && $0.placement == .menuBar }) {
-                try await self.synchronizeMenuBarOrder(self.menuBarItems(in: requested))
+                try await self.synchronizeMenuBarOrder(self.menuBarItems(in: requested), allowing: .only(keys))
               }
             })
             warnings += batchWarnings + deferredWarnings
@@ -1289,7 +1293,7 @@ final class AppModel: ObservableObject {
             self.message = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
           } else {
             let restoring = Set(requested.items.filter { keys.contains($0.id) && $0.placement == .menuBar }.map(\.id))
-            try await self.applyAndConceal(restoringToMenuBar: restoring, layout: requested)
+            try await self.applyAndConceal(menuBarMoves: .only(restoring), layout: requested)
           }
         } catch where Self.shouldRetryPlacement(after: error) {
           try Task.checkCancellation()
@@ -1349,9 +1353,9 @@ final class AppModel: ObservableObject {
     return true
   }
 
-  func applySavedLayout(restoringToMenuBar key: String? = nil, recovering: Bool = false) {
-    runLayoutOperation(recovering: recovering) { markFailure in
-      try await self.applyAndConceal(restoringToMenuBar: Set(key.map { [$0] } ?? []), markFailure: markFailure)
+  func applySavedLayout(menuBarMoves: MenuBarMoves = .savedOrder) {
+    runLayoutOperation(recovering: false) { markFailure in
+      try await self.applyAndConceal(menuBarMoves: menuBarMoves, markFailure: markFailure)
     }
   }
 
@@ -1409,25 +1413,44 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func applyAndConceal(restoringToMenuBar keys: Set<String>, layout requested: SavedLayout? = nil,
+  /// A scan can append newly discovered sources to the saved Menu Bar lane.
+  /// Resuming concealment must not treat that order as a request to drag them.
+  struct LayoutMovePlan {
+    let placements: [SavedItem]
+    let keepingVisible: Set<String>
+    let fixedVisible: Set<String>
+    let reorder: Bool
+
+    init(_ layout: SavedLayout, menuBarMoves: MenuBarMoves) {
+      let visible = layout.items.filter { $0.placement == .menuBar }
+      let movable = visible.filter { menuBarMoves.allows($0.id) }
+      placements = layout.items.filter { $0.placement != .menuBar } + movable
+      keepingVisible = Set(visible.map(\.id))
+      fixedVisible = keepingVisible.subtracting(movable.map(\.id))
+      reorder = !movable.isEmpty
+    }
+  }
+
+  private func applyAndConceal(menuBarMoves: MenuBarMoves, layout requested: SavedLayout? = nil,
     markFailure: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     applyingFullLayout = true
     defer { applyingFullLayout = false }
     let layout = requested ?? self.layout
     reapplyNotBefore = nil
-    let keepingVisible = Set(layout.items.filter { $0.placement == .menuBar }.map(\.id))
-    try await native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markFailure)
+    let plan = LayoutMovePlan(layout, menuBarMoves: menuBarMoves)
+    try await native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
+      inventoryRefused: markFailure)
     markFailure(.init(.operationInventory))
     try await freshOperationInventory()
-    for key in keys {
-      if let item = liveItem(key), native.isClipped(item.observation) {
+    if case .only = menuBarMoves {
+      for saved in plan.placements where saved.placement == .menuBar {
+        let key = saved.id
+        guard let item = liveItem(key), native.isClipped(item.observation) else { continue }
         throw AppError.message("\(name(for: key)): \(L("macOS has clipped this item. Free some menu-bar space, then retry moving it to Menu Bar."))")
       }
     }
-    let placements = layout.items.filter { $0.placement != .menuBar }
-      + layout.items.filter { $0.placement == .menuBar }
     var failedSource: ClassifiedSourceItem?
-    let warnings = try await Self.applyPlacementsWithFallback(placements, diagnosticHistory: diagnosticHistory,
+    let warnings = try await Self.applyPlacementsWithFallback(plan.placements, diagnosticHistory: diagnosticHistory,
       move: { saved in
         failedSource = nil
         guard let item = self.liveItem(saved.id), self.isManageable(item) else { return false }
@@ -1476,7 +1499,8 @@ final class AppModel: ObservableObject {
         }
       }
     }, repairBoundary: {
-      try await self.native.prepareLayout(keepingVisible: keepingVisible, inventoryRefused: markFailure)
+      try await self.native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
+        inventoryRefused: markFailure)
     }, conceal: {
       markFailure(.init(.finalConcealment))
       let hidden = layout.hiddenKeys
@@ -1488,7 +1512,9 @@ final class AppModel: ObservableObject {
       }
       self.concealed = self.native.isConcealed
     }, reorder: {
-      if self.scanComplete { try await self.synchronizeMenuBarOrder(self.menuBarItems(in: layout)) }
+      if self.scanComplete && plan.reorder {
+        try await self.synchronizeMenuBarOrder(self.menuBarItems(in: layout), allowing: menuBarMoves)
+      }
     })
     concealed = native.isConcealed
     message = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
@@ -1916,11 +1942,12 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func synchronizeMenuBarOrder(_ ordered: [ClassifiedSourceItem]) async throws {
+  private func synchronizeMenuBarOrder(_ ordered: [ClassifiedSourceItem],
+    allowing moves: MenuBarMoves = .savedOrder) async throws {
     guard ordered.count > 1 else { return }
     do {
       if let applyMenuBarOrder { try await applyMenuBarOrder(ordered) }
-      else { try await native.reorderMenuBarItems(ordered) }
+      else { try await native.reorderMenuBarItems(ordered, allowing: moves) }
     } catch is CancellationError { throw CancellationError() }
     catch {
       recordOperationFailure(error, context: "menuBarOrder",
@@ -2006,7 +2033,7 @@ final class AppModel: ObservableObject {
               if changed.count == 1, let key = changed.first, target.concealed {
                 target.retryPlacement(key)
               } else {
-                target.applySavedLayout()
+                target.applySavedLayout(menuBarMoves: .only(changed))
               }
             } else {
               target.message = L("Previous layout saved. Choose Apply Saved Layout when editing resumes.")

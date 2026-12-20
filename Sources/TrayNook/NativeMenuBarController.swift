@@ -42,6 +42,18 @@ enum NativeMenuActionError: LocalizedError, Equatable {
   }
 }
 
+enum MenuBarMoves {
+  case savedOrder
+  case only(Set<String>)
+
+  func allows(_ key: String) -> Bool {
+    switch self {
+    case .savedOrder: true
+    case .only(let keys): keys.contains(key)
+    }
+  }
+}
+
 private struct MenuBarEnvironment: Equatable {
   let display: UInt32
   let displayWidth: Double
@@ -535,7 +547,7 @@ final class NativeMenuBarController: NSObject {
 
   /// Establish our controls without asking the user to drag an offscreen item.
   /// Preserve the launcher slot while looking for a safe place for the separator.
-  func prepareLayout(keepingVisible: Set<String> = [],
+  func prepareLayout(keepingVisible: Set<String> = [], fixedVisible: Set<String> = [],
     inventoryRefused: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
@@ -644,7 +656,10 @@ final class NativeMenuBarController: NSObject {
               source.isOnscreen != false, let frame = source.frame,
               Self.visibleSideIsSafe(frame, safeFrame: current.safeFrame),
               frame.minX < current.boundary.maxX - 1 else { continue }
-            if item.manageability.status == .protected || item.identity.persistentKey == nil {
+            // For an automatic resume, move our separator or fail visible.
+            // Never fall back to dragging a fixed source across the divider.
+            if item.manageability.status == .protected || item.identity.persistentKey == nil
+              || fixedVisible.contains(item.identity.persistentKey ?? "") {
               if frame.minX < firstRequired {
                 firstRequired = frame.minX
                 firstRequiredSource = source
@@ -1973,7 +1988,8 @@ final class NativeMenuBarController: NSObject {
   }
 
   /// Reorder visible sources without revealing or moving anything in the hidden section.
-  func reorderMenuBarItems(_ ordered: [ClassifiedSourceItem]) async throws {
+  func reorderMenuBarItems(_ ordered: [ClassifiedSourceItem],
+    allowing moves: MenuBarMoves = .savedOrder) async throws {
     guard ordered.count > 1 else { return }
     guard !isBusy, pendingActivation == nil else {
       throw MenuBarFailure(L("Finish the current item interaction before changing item order."))
@@ -2056,7 +2072,7 @@ final class NativeMenuBarController: NSObject {
     for _ in 0..<desired.count {
       let currentKeys = current.visible.compactMap(\.identity.persistentKey)
       if currentKeys == desired { return }
-      guard let move = Self.nextMenuBarOrderMove(desired: desired, current: currentKeys),
+      guard let move = Self.nextMenuBarOrderMove(desired: desired, current: currentKeys, allowing: moves),
         let source = bindings[move.source], let anchor = bindings[move.anchor] else { throw failure }
       try checkOperation(token)
       let environment = try checkedEnvironment(allowingExpanded: true)
@@ -2115,10 +2131,15 @@ final class NativeMenuBarController: NSObject {
   }
 
   /// Inserting at the first mismatch preserves the relative order of unrelated sources.
-  static func nextMenuBarOrderMove(desired: [String], current: [String]) -> (source: String, anchor: String)? {
+  static func nextMenuBarOrderMove(desired: [String], current: [String],
+    allowing moves: MenuBarMoves = .savedOrder) -> (source: String, anchor: String)? {
     guard desired.count == current.count, Set(desired).count == desired.count,
       Set(current) == Set(desired), let index = desired.indices.first(where: { desired[$0] != current[$0] })
     else { return nil }
+    // A placement retry can see a different native order after waiting for
+    // idle input. Refuse before the first drag if other sources would swap.
+    guard moves.allows(desired[index]),
+      desired.filter({ !moves.allows($0) }) == current.filter({ !moves.allows($0) }) else { return nil }
     return (desired[index], current[index])
   }
 

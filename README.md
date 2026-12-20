@@ -35,6 +35,11 @@ Select an app name and use ↑ or ↓ to reorder it, or ← or → to change its
 section. Turn on **Show system and offline items** to see system controls and saved apps that
 aren’t running. Drag near the top or bottom of a long list to scroll.
 
+On launch, after a display change, and when you choose **Resume Layout**,
+TrayNook hides the assigned items and leaves the visible icons in their current
+order. To restore their saved order, choose **Apply Saved Layout** from the
+Layout menu. If the separator cannot fit safely, the items stay revealed.
+
 Opening the tray shows the dropdown immediately, including while a menu is
 open or a move is pending. The gear opens Settings without revealing other
 items. Interrupted moves wait for idle input and a fresh inventory. After

@@ -6,6 +6,64 @@ import Testing
 @Suite("Native Menu Bar ordering")
 @MainActor
 struct MenuBarOrderTests {
+  @Test("Resuming concealment after discovery never drags Menu Bar sources or replays stale order")
+  func resumePreservesNativeOrder() async throws {
+    let saved = SavedLayout(items: [
+      SavedItem(id: "example.right"), SavedItem(id: "example.hidden", placement: .dropdown),
+      SavedItem(id: "example.left"), SavedItem(id: "example.sentinel", placement: .alwaysHidden),
+    ])
+    let inventory = InventoryIndex([item("new", x: 100), item("left", x: 150), item("right", x: 200)])
+    let layout = inventory.reconciling(saved, known: Set(saved.items.map(\.id)))
+    let plan = AppModel.LayoutMovePlan(layout, menuBarMoves: .only([]))
+    // The new item is on the wrong side of a compact separator. The other
+    // two are already visible in a different order than the saved layout.
+    let native = ["example.new", "example.left", "example.right"]
+    var dragged: [String] = []
+    var concealed = false
+    _ = try await AppModel.applyPlacementsWithFallback(plan.placements, move: { saved in
+      if saved.placement == .menuBar && saved.id != "example.new" { return false }
+      dragged.append(saved.id)
+      return true
+    }, refresh: {}, repairBoundary: {}, conceal: { concealed = true }, reorder: {
+      guard plan.reorder else { return }
+      let desired = layout.items.filter { $0.placement == .menuBar }.map(\.id)
+      if let move = NativeMenuBarController.nextMenuBarOrderMove(desired: desired, current: native) {
+        dragged.append(move.source)
+      }
+    })
+    #expect(concealed)
+    #expect(dragged == ["example.hidden", "example.sentinel"])
+    #expect(plan.fixedVisible == Set(native))
+    #expect(!plan.reorder)
+    let explicit = AppModel.LayoutMovePlan(layout, menuBarMoves: .savedOrder)
+    #expect(explicit.fixedVisible.isEmpty)
+    #expect(explicit.reorder)
+    #expect(explicit.placements.map(\.id) == [
+      "example.hidden", "example.sentinel", "example.right", "example.left", "example.new",
+    ])
+  }
+
+  @Test("A placement retry cannot reorder unrelated visible sources")
+  func onlyRequestedSourcesCanMove() {
+    let layout = SavedLayout(items: ["example.first", "example.second", "example.target"].map { SavedItem(id: $0) })
+    let moves = MenuBarMoves.only(["example.target"])
+    let plan = AppModel.LayoutMovePlan(layout, menuBarMoves: moves)
+    #expect(plan.placements.map(\.id) == ["example.target"])
+    #expect(plan.fixedVisible == ["example.first", "example.second"])
+    let desired = layout.items.map(\.id)
+    #expect(NativeMenuBarController.nextMenuBarOrderMove(desired: desired,
+      current: ["example.second", "example.first", "example.target"], allowing: moves) == nil)
+    #expect(NativeMenuBarController.nextMenuBarOrderMove(desired: desired,
+      current: ["example.target", "example.first", "example.second"], allowing: moves) == nil)
+    let reversed = Array(desired.reversed())
+    #expect(NativeMenuBarController.nextMenuBarOrderMove(desired: reversed,
+      current: desired, allowing: moves) == nil)
+    let move = NativeMenuBarController.nextMenuBarOrderMove(
+      desired: ["example.target", "example.first", "example.second"], current: desired, allowing: moves)
+    #expect(move?.source == "example.target")
+    #expect(move?.anchor == "example.first")
+  }
+
   @Test("A reversed pair moves the desired left source before the current left source")
   func reversesPair() throws {
     let move = try #require(NativeMenuBarController.nextMenuBarOrderMove(
