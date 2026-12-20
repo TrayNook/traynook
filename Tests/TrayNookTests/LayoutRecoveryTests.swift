@@ -7,7 +7,7 @@ import Testing
 @Suite("Deferred layout work")
 @MainActor
 struct LayoutRecoveryTests {
-  private func fixture(window: UInt32 = 11) -> ClassifiedSourceItem {
+  private func fixture(window: UInt32? = 11) -> ClassifiedSourceItem {
     IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "100:fixture", processIdentifier: 100,
       bundleIdentifier: "example.fixture", applicationName: "Fixture", role: "AXMenuBarItem",
       frame: ItemFrame(x: 1250, y: 0, width: 24, height: 24), actions: ["AXPress"],
@@ -47,6 +47,15 @@ struct LayoutRecoveryTests {
     #expect(!request.matches(fixture(), destination: .menuBar))
     #expect(!request.matches(fixture(window: 12), destination: .dropdown))
     #expect(!request.matches(nil, destination: .dropdown))
+  }
+
+  @Test("Missing or null window IDs cannot confirm the source of a deferred drag",
+    arguments: [UInt32?.none, 0])
+  func unverifiedDeferredSource(window: UInt32?) throws {
+    var queue = PlacementBacklog()
+    queue.deferMove("example.fixture", source: fixture(window: window), to: .dropdown, priorInterruptions: 0)
+    let request = try #require(queue.requests["example.fixture"])
+    #expect(!request.matches(fixture(window: window), destination: .dropdown))
   }
 
   @Test("Only a current Control Center visibility transition gets a second targeted read")

@@ -6,6 +6,51 @@ import Testing
 @Suite("Native Menu Bar ordering")
 @MainActor
 struct MenuBarOrderTests {
+  @Test("An interrupted move can place its selected source farther right before a verified neighbor")
+  func retryToTheRight() throws {
+    let move = try #require(NativeMenuBarController.nextMenuBarOrderMove(
+      desired: ["left", "target", "right"], current: ["target", "left", "right"], allowing: .only(["target"])))
+    #expect(move.source == "target")
+    #expect(move.anchor == "right")
+  }
+
+  @Test("Restricted retries converge without touching fixed sources or starting an impossible reorder")
+  func restrictedPermutations() {
+    let desired = ["a", "b", "c", "d", "e"]
+    func check(_ start: [String]) {
+      for mask in 0..<(1 << desired.count) {
+        let allowed = Set(desired.indices.filter { mask & (1 << $0) != 0 }.map { desired[$0] })
+        let fixed = desired.filter { !allowed.contains($0) }
+        // A drop needs an item on its right. A desired last item stuck
+        // before a fixed source cannot reach the end with these moves.
+        let reachable = start.filter { !allowed.contains($0) } == fixed
+          && start.drop(while: { $0 != desired.last }).dropFirst().allSatisfy(allowed.contains)
+        var current = start
+        var moved = Set<String>()
+        while let move = NativeMenuBarController.nextMenuBarOrderMove(
+          desired: desired, current: current, allowing: .only(allowed)) {
+          guard reachable, allowed.contains(move.source), moved.insert(move.source).inserted,
+            let source = current.firstIndex(of: move.source) else {
+            Issue.record("Unexpected drag from \(start) with \(allowed): \(move)")
+            return
+          }
+          current.remove(at: source)
+          guard let anchor = current.firstIndex(of: move.anchor) else {
+            Issue.record("No distinct anchor")
+            return
+          }
+          current.insert(move.source, at: anchor)
+        }
+        #expect(current == (reachable ? desired : start))
+      }
+    }
+    func visit(_ prefix: [String]) {
+      if prefix.count == desired.count { check(prefix); return }
+      for key in desired where !prefix.contains(key) { visit(prefix + [key]) }
+    }
+    visit([])
+  }
+
   @Test("Resuming concealment after discovery never drags Menu Bar sources or replays stale order")
   func resumePreservesNativeOrder() async throws {
     let saved = SavedLayout(items: [

@@ -11,9 +11,10 @@ struct PlacementBacklog {
     let interruptions: Int
 
     @MainActor func matches(_ item: ClassifiedSourceItem?, destination: Placement?) -> Bool {
-      guard let item, destination == self.destination else { return false }
+      guard let item, destination == self.destination,
+        let window = source.observation.statusWindowIdentifier, window != 0,
+        item.observation.statusWindowIdentifier == window else { return false }
       return NativeMenuBarController.preservesSourceIdentity(original: source, current: item)
-        && source.observation.statusWindowIdentifier == item.observation.statusWindowIdentifier
     }
   }
 

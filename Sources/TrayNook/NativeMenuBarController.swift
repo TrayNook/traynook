@@ -1774,11 +1774,13 @@ final class NativeMenuBarController: NSObject {
     func bindings(for items: [ClassifiedSourceItem], visibleKeys: Set<String>)
       -> [String: StatusWindowBinding]? {
       var result: [String: StatusWindowBinding] = [:]
+      var boundWindows = Set<UInt32>()
       for item in items {
         let source = item.observation
-        guard let key = item.identity.persistentKey,
+        guard let key = item.identity.persistentKey, result[key] == nil,
           let match = NativeMenuBarController.matchingStatusWindow(for: source,
             in: byOwner[source.processIdentifier] ?? [], requiringOnscreen: visibleKeys.contains(key)),
+          match.binding.id != 0, boundWindows.insert(match.binding.id).inserted,
           source.statusWindowIdentifier.map({ $0 == match.binding.id }) ?? true else { return nil }
         result[key] = match.binding
       }
@@ -2130,17 +2132,27 @@ final class NativeMenuBarController: NSObject {
     return visible
   }
 
-  /// Inserting at the first mismatch preserves the relative order of unrelated sources.
+  /// Every drop inserts the source immediately before an existing anchor.
   static func nextMenuBarOrderMove(desired: [String], current: [String],
     allowing moves: MenuBarMoves = .savedOrder) -> (source: String, anchor: String)? {
     guard desired.count == current.count, Set(desired).count == desired.count,
       Set(current) == Set(desired), let index = desired.indices.first(where: { desired[$0] != current[$0] })
     else { return nil }
-    // A placement retry can see a different native order after waiting for
-    // idle input. Refuse before the first drag if other sources would swap.
-    guard moves.allows(desired[index]),
-      desired.filter({ !moves.allows($0) }) == current.filter({ !moves.allows($0) }) else { return nil }
-    return (desired[index], current[index])
+    if case .savedOrder = moves { return (desired[index], current[index]) }
+    let fixed = desired.filter { !moves.allows($0) }
+    guard fixed == current.filter({ !moves.allows($0) }) else { return nil }
+
+    // Work from right to left so the next neighbor is already in order
+    // relative to the fixed sources. Each selected key needs at most one
+    // insertion. Refuse an unreachable last slot before moving anything.
+    var settled = Set(fixed)
+    for i in desired.indices.reversed() where moves.allows(desired[i]) {
+      settled.insert(desired[i])
+      if current.filter(settled.contains) == desired.filter(settled.contains) { continue }
+      guard i + 1 < desired.count else { return nil }
+      return (desired[i], desired[i + 1])
+    }
+    return nil
   }
 
   func activate(_ item: ClassifiedSourceItem, secondary: Bool) async throws {

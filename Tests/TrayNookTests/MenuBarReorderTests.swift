@@ -26,6 +26,25 @@ func reorderAnimationHint() {
 }
 
 @MainActor
+@Test("Two Accessibility siblings must not share one window in a native reorder")
+func rejectsSharedReorderWindow() throws {
+  let items = IdentityAssessor().classify(["left", "right"].enumerated().map { index, key in
+    RawSourceItemObservation(runtimeID: key, processIdentifier: 101, bundleIdentifier: "example.siblings",
+      applicationName: nil, role: "AXMenuBarItem",
+      frame: ItemFrame(x: Double(100 + index * 24), y: 0, width: 24, height: 24),
+      actions: ["AXPress"], metadata: LiveAccessibilityMetadata(identifierCandidate: key),
+      observedOrder: index, isOnscreen: true)
+  })
+  let keys = Set(items.compactMap(\.identity.persistentKey))
+  try #require(keys.count == 2)
+  let snapshot = NativeMenuBarController.ReorderWindowSnapshot(
+    row: ItemFrame(x: 0, y: 0, width: 500, height: 24)) {
+      [(.init(id: 7, pid: 101, bundle: "example.siblings"), ItemFrame(x: 100, y: 0, width: 48, height: 24), true)]
+    }
+  #expect(snapshot.bindings(for: items, visibleKeys: keys) == nil)
+}
+
+@MainActor
 @Test("Reorder binds an entire row from one read and rejects a replacement in the next phase")
 func reorderReadbackUsesOneSnapshot() throws {
   let row = ItemFrame(x: 0, y: 0, width: 1200, height: 24)

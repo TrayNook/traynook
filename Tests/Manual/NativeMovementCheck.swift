@@ -302,6 +302,24 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     let sentinelKey = observed.fixtures[0].identity.persistentKey!
     let pairKeys = observed.fixtures.dropFirst().compactMap(\.identity.persistentKey)
 
+    // A retry can only drag its own source. Use the third disposable window
+    // as the right-hand anchor and restore the original order before hiding.
+    let original = [sentinelKey] + pairKeys
+    for requested in [[pairKeys[0], sentinelKey, pairKeys[1]], original] {
+      let targets = try requested.map { key in
+        guard let item = observed.fixtures.first(where: { $0.identity.persistentKey == key }),
+          native.isVerifiedVisible(item) else { throw CheckFailure("A retry fixture is no longer safely visible.") }
+        return item
+      }
+      try await native.reorderMenuBarItems(targets, allowing: .only([sentinelKey]))
+      observed = try await read()
+      guard observed.fixtures.compactMap(\.identity.persistentKey) == requested,
+        !native.isConcealed, try String(contentsOf: eventsURL, encoding: .utf8).isEmpty else {
+        throw CheckFailure("The single-source retry changed unrelated order or activated a fixture.")
+      }
+    }
+    print("PASS: one disposable source moved right and back without activating any fixture")
+
     for concealed in [false, true] {
       if concealed {
         guard let sentinel = observed.fixtures.first(where: { $0.identity.persistentKey == sentinelKey }) else {

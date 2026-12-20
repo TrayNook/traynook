@@ -108,6 +108,9 @@ Scripts/test-native-placement.sh
 ```
 
 The `--clipped` check fails if macOS does not actually clip the fixture.
+The `--reorder` check first moves one disposable source to the right and back
+with the other two fixed. It then reverses and restores the pair with the
+separator compact and expanded, including a cancellation while concealed.
 On a crowded menu bar, append `--layout /path/to/layout.json` to `--clipped`
 or `--reorder` to make room. The harness reads the layout without writing it.
 It may temporarily conceal existing icons only if you saved them in Dropdown
