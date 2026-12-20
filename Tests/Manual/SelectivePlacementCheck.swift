@@ -139,7 +139,9 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
   private func source(_ role: String, in snapshot: InventorySnapshot) throws -> ClassifiedSourceItem {
     let matches = snapshot.items.filter { $0.observation.bundleIdentifier == bundle(role) }
     guard matches.count == 1, let source = matches.first,
-      source.identity.persistentKey == bundle(role) else {
+      source.identity.persistentKey == bundle(role), source.manageability.status != .protected,
+      children.contains(where: { $0.isRunning && $0.processIdentifier == source.observation.processIdentifier
+        && $0.executableURL == directory.appendingPathComponent("\(role).app/Contents/MacOS/Check") }) else {
       throw PlacementFailure("The exact \(role) fixture could not be bound.")
     }
     return source
@@ -209,18 +211,15 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
         try await wait("\(role) launch") { FileManager.default.fileExists(atPath: self.signal("\(role)-ready").path) }
       }
       try await Task.sleep(for: .milliseconds(500))
-      try await native.prepareLayout(keepingVisible: [bundle("Anchor")])
       let initial = try await snapshot()
-      let allowed = Set(initial.items.compactMap { item -> String? in
-        guard let key = item.identity.persistentKey, item.manageability.status != .protected,
-          let owner = item.observation.bundleIdentifier, !owner.hasPrefix("com.apple."),
-          owner != bundle("Anchor") else { return nil }
-        return key
-      })
+      for role in ["Source", "Sentinel", "Anchor"] { _ = try source(role, in: initial) }
+      let allowed: Set = [bundle("Source"), bundle("Sentinel")]
+      let fixed = Set(initial.items.compactMap(\.identity.persistentKey)).subtracting(allowed)
+      try await native.prepareLayout(fixedVisible: fixed)
       try await native.conceal(allowedKeys: allowed)
       let hidden = try await snapshot()
-      guard try source("Source", in: hidden).observation.isOnscreen == false,
-        try source("Sentinel", in: hidden).observation.isOnscreen == false,
+      guard try fixtureIsOffscreen(source("Source", in: hidden), in: hidden),
+        try fixtureIsOffscreen(source("Sentinel", in: hidden), in: hidden),
         native.isBehindBoundary(try source("Anchor", in: hidden)) == false else {
         throw PlacementFailure("The hidden source/sentinel and visible anchor were not established.")
       }
@@ -249,7 +248,7 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
             throw PlacementFailure("The restored source appeared to the right of an existing visible source.")
           }
         }
-        guard try source("Sentinel", in: after).observation.isOnscreen == false else {
+        guard try fixtureIsOffscreen(source("Sentinel", in: after), in: after) else {
           throw PlacementFailure("The hidden sentinel was revealed by showing the selected source.")
         }
         stage = "hide \(cycle)"

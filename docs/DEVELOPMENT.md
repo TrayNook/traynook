@@ -116,6 +116,14 @@ or `--reorder` to make room. The harness reads the layout without writing it.
 It may temporarily conceal existing icons only if you saved them in Dropdown
 or Always Hidden. It moves and activates only disposable test icons.
 
+The selective placement and cancellation checks allow only their own
+source and sentinel behind the separator. They stop if the other visible
+items cannot fit. Both checks verify each hidden fixture window against
+every display, including displays to the left of its own row. On a crowded
+display, first make a window on a wider display active and leave input idle.
+Keep the original icons in their current order and compare both rows
+after fixture cleanup.
+
 To check the packaged dropdown and native-menu flow using a read-only copy of
 your saved layout:
 

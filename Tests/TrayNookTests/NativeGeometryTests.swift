@@ -910,6 +910,33 @@ struct NativeGeometryTests {
       items: items, concealedSources: concealedSources) == nil)
   }
 
+  @Test("Fixture concealment needs every native mirror clear of all displays")
+  func fixtureMirrorsAreOffscreen() {
+    let main = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    let wide = CGRect(x: 1728, y: -356, width: 1920, height: 1080)
+    let source = observation(bundle: "example.fixture", x: 763, y: -356, width: 26,
+      isOnscreen: false, window: 10)
+    let primary = StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
+      frame: ItemFrame(x: -1162, y: 0, width: 40, height: 37), isOnscreen: false)
+    let mirror = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: ItemFrame(x: 756, y: -356, width: 40, height: 24), isOnscreen: false)
+    #expect(fixtureIsOffscreen(source, windows: [primary, mirror], displays: [wide, main]))
+    let visible = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: mirror.frame, isOnscreen: true)
+    let extra = StatusWindowState(processIdentifier: 100, windowIdentifier: 12,
+      frame: mirror.frame, isOnscreen: false)
+    for windows in [[mirror], [primary, primary], [mirror, mirror], [primary, mirror, extra],
+      [primary, visible], [primary, extra]] {
+      #expect(!fixtureIsOffscreen(source, windows: windows, displays: [main, wide]))
+    }
+    // Both windows are left of their own row, but one now overlaps the other screen.
+    let aligned = observation(bundle: "example.fixture", x: 763, width: 26, isOnscreen: false, window: 10)
+    let overlapping = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: ItemFrame(x: 756, y: 0, width: 40, height: 24), isOnscreen: false)
+    #expect(!fixtureIsOffscreen(aligned, windows: [primary, overlapping],
+      displays: [main, wide.offsetBy(dx: 0, dy: 356)]))
+  }
+
   private func statusWindow(id: UInt32, pid: Int32, y: Double = 0, visible: Bool = true) -> StatusWindowState {
     StatusWindowState(processIdentifier: pid, windowIdentifier: id,
       frame: ItemFrame(x: visible ? 1000 + Double(id) * 32 : -200, y: y, width: 24, height: 24),

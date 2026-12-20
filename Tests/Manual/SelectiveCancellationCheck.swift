@@ -60,8 +60,10 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
 
   private func read(_ pid: Int32, in snapshot: InventorySnapshot, expectedBundle: String? = nil) throws -> ClassifiedSourceItem {
     let matches = snapshot.items.filter { $0.observation.processIdentifier == pid }
+    let bundle = expectedBundle ?? fixtureBundle
     guard snapshot.completeness == .complete, matches.count == 1,
-      let item = matches.first, item.observation.bundleIdentifier == (expectedBundle ?? fixtureBundle) else {
+      let item = matches.first, item.observation.bundleIdentifier == bundle,
+      item.identity.persistentKey == bundle, item.manageability.status != .protected else {
       print("Cancellation scan=\(snapshot.completeness), fixtures=\(matches.count), "
         + "failures=\(snapshot.metrics.firstFailures.map(\.operation))")
       throw Failure("The exact owned fixture could not be bound in a complete inventory.")
@@ -101,21 +103,14 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
     }
     var stage = "setup"
     do {
-      let probe = await Task.detached { AccessibilityInventoryScanner().scan() }.value
-      print("Setup inventory: permission=\(probe.permission.rawValue) completeness=\(probe.completeness.rawValue) items=\(probe.items.count) scanMs=\(Int(probe.metrics.durationMilliseconds)) incompleteApps=\(probe.metrics.incompleteApplicationCount) warnings=\(probe.warnings)")
-      try await native.prepareLayout()
       try sentinel.run(); try fixture.run()
       try await Task.sleep(for: .seconds(1))
       let snapshot = try await readFixtureInventory()
-      guard snapshot.completeness == .complete else { throw Failure("Initial inventory is incomplete.") }
-      // This isolated check does not save a layout or move any pre-existing item.
-      // Its temporary separator may conceal the third-party sources already to
-      // its left; native guards still protect every visible system/unknown item.
-      let allowed = Set(snapshot.items.compactMap { item -> String? in
-        guard let key = item.identity.persistentKey, item.manageability.status != .protected,
-          let bundle = item.observation.bundleIdentifier, !bundle.hasPrefix("com.apple.") else { return nil }
-        return key
-      })
+      _ = try read(fixture.processIdentifier, in: snapshot)
+      _ = try read(sentinel.processIdentifier, in: snapshot, expectedBundle: sentinelBundle)
+      let allowed: Set = [fixtureBundle, sentinelBundle]
+      let fixed = Set(snapshot.items.compactMap(\.identity.persistentKey)).subtracting(allowed)
+      try await native.prepareLayout(fixedVisible: fixed)
       for phase in ["queued-down", "delivered-down", "delivered-up", "queued-motion", "queued-up-motion", "motion-down", "motion-up",
         "return-motion-down", "return-motion-up"] {
         stage = "\(phase): conceal"
@@ -126,7 +121,8 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
         let initialSentinel = try read(sentinel.processIdentifier, in: initial, expectedBundle: sentinelBundle)
         guard native.isConcealed, let sourceFrame = source.observation.frame,
           let sentinelFrame = initialSentinel.observation.frame,
-          sourceFrame.maxX < 0, sentinelFrame.maxX < 0,
+          fixtureIsOffscreen(source, in: initial), fixtureIsOffscreen(initialSentinel, in: initial),
+          native.isBehindBoundary(source) == true, native.isBehindBoundary(initialSentinel) == true,
           sourceFrame.minX < sentinelFrame.minX else {
           throw Failure("The owned source must begin fully offscreen behind the expanded separator.")
         }
@@ -239,7 +235,8 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
           let restoredSentinel = try read(sentinel.processIdentifier, in: after, expectedBundle: sentinelBundle)
           guard native.isConcealed, native.isBehindBoundary(restored) == true,
             let restoredFrame = restored.observation.frame, let restoredSentinelFrame = restoredSentinel.observation.frame,
-            restoredFrame.maxX < 0, restoredSentinelFrame.maxX < 0,
+            fixtureIsOffscreen(restored, in: after), fixtureIsOffscreen(restoredSentinel, in: after),
+            native.isBehindBoundary(restoredSentinel) == true,
             restoredFrame.minX < restoredSentinelFrame.minX,
             abs(restoredSentinelFrame.minX - restoredFrame.maxX - originalGap) <= 2 else {
             throw Failure("The cancelled source did not return behind the still-expanded separator.")

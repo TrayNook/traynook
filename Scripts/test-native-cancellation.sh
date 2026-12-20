@@ -46,6 +46,7 @@ swiftc -swift-version 6 -parse-as-library -I "$check_dir" \
   "$repo_dir/Sources/TrayNook/WindowMetadataReader.swift" \
   "$repo_dir/Sources/TrayNook/DiagnosticHistory.swift" \
   "$repo_dir/Tests/Manual/FixtureInventory.swift" \
+  "$repo_dir/Tests/TrayNookTests/FixtureVisibility.swift" \
   "$repo_dir/Tests/Manual/SelectiveCancellationCheck.swift" -o "$check_dir/Check"
 for role in Harness Fixture Sentinel; do
   app_dir="$check_dir/$role.app"
