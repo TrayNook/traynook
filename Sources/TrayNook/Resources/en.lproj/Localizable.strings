@@ -1,4 +1,5 @@
 /* US English. Keep keys stable for community translations. */
+"A clipped item may still be visible on another display. Command-drag it to the right of TrayNook there, then choose Resume Layout." = "A clipped item may still be visible on another display. Command-drag it to the right of TrayNook there, then choose Resume Layout.";
 "A complete, fresh menu-bar inventory is unavailable. Refresh and try again." = "A complete, fresh menu-bar inventory is unavailable. Refresh and try again.";
 "A new, protected, or unassigned item would be hidden. Choose Apply Saved Layout to keep it visible before hiding." = "A new, protected, or unassigned item would be hidden. Choose Apply Saved Layout to keep it visible before hiding.";
 "Accessibility" = "Accessibility";

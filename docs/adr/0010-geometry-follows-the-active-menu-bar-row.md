@@ -53,3 +53,26 @@ end clipped; that is accepted as success. Clipped Menu Bar items cannot be
 dragged out there, but on a wider display the same items are visible and
 draggable. A later option is to steer the row deliberately (a key window on
 the widest display during Apply); not done.
+
+## Clipping on one display
+
+The compact separator can have a Menu Bar item on its left that macOS has
+already clipped on the active display. Expanding it can still remove the
+item from a wider display. Before expanding, TrayNook checks the native
+windows from the same inventory for a visible window from that owner on
+another menu-bar row. If the clipped item has no valid hidden assignment,
+TrayNook leaves the section revealed. This check also covers displays with
+the same vertical origin.
+
+An owner can have several items. A possible mirror can veto concealment
+but cannot authorize a move. To correct the placement, use the display
+where the item is visible, Command-drag it to the right of TrayNook and
+choose **Resume Layout**. Automatic recovery never switches focus or
+drags a clipped Menu Bar item.
+
+AppKit may round a requested separator position past one or more items
+already grouped for hiding. If those items are immediately to its right,
+TrayNook places its own divider before the next visible item or launcher.
+It checks the window inventory again before the move and rescans afterward.
+Moving a source back across an overshooting divider can reverse the order
+of two neighbors even when the final placements look correct.

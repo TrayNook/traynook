@@ -1439,7 +1439,7 @@ final class AppModel: ObservableObject {
     reapplyNotBefore = nil
     let plan = LayoutMovePlan(layout, menuBarMoves: menuBarMoves)
     try await native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
-      inventoryRefused: markFailure)
+      hiddenKeys: layout.hiddenKeys, inventoryRefused: markFailure)
     markFailure(.init(.operationInventory))
     try await freshOperationInventory()
     if case .only = menuBarMoves {
@@ -1500,7 +1500,7 @@ final class AppModel: ObservableObject {
       }
     }, repairBoundary: {
       try await self.native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
-        inventoryRefused: markFailure)
+        hiddenKeys: layout.hiddenKeys, inventoryRefused: markFailure)
     }, conceal: {
       markFailure(.init(.finalConcealment))
       let hidden = layout.hiddenKeys

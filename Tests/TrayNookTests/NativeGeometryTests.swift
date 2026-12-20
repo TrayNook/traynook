@@ -690,6 +690,87 @@ struct NativeGeometryTests {
       boundary: boundary, displayFrame: display))
   }
 
+  @Test("A separator that overshoots a hidden neighbor moves back without swapping sources")
+  func separatorOvershoot() throws {
+    let divider = ItemFrame(x: 1064, y: 7.5, width: 2, height: 22)
+    let hidden = observation(bundle: "example.hidden", x: 1081, y: 6.5, isOnscreen: true)
+    let previous = observation(bundle: "example.previous", x: 1014, isOnscreen: true, pid: 101)
+    let fixed = observation(bundle: "com.apple.fixed", x: 1112, isOnscreen: true, window: 12, pid: 102)
+    let next = observation(bundle: "example.next", x: 1150, isOnscreen: true, pid: 103)
+    func run(_ observations: [RawSourceItemObservation], allowed: Set<String>) ->
+      (count: Int, anchor: RawSourceItemObservation?)? {
+      NativeMenuBarController.adjacentHiddenRun(in: IdentityAssessor().classify(observations),
+        hiddenKeys: allowed, boundary: divider, launcher: launcher,
+        safeFrame: ItemFrame(x: 956, y: -1, width: 772, height: 39))
+    }
+    let all = [next, previous, fixed, hidden]
+    let keys: Set = ["example.previous", "example.hidden", "example.next"]
+    let correction = try #require(run(all, allowed: keys))
+    #expect(correction.count == 1)
+    #expect(correction.anchor == fixed)
+    #expect(run(all, allowed: ["example.next"]) == nil)
+    #expect(run([previous, fixed, next], allowed: keys) == nil)
+    let last = try #require(run([previous, next, hidden], allowed: keys))
+    #expect(last.count == 2)
+    #expect(last.anchor == nil)
+  }
+
+  @Test("Clipping on the active row cannot authorize hiding a visible mirror",
+    arguments: [false, true])
+  func protectsVisibleMirror(underCamera: Bool) throws {
+    let display = ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
+    let safe = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    let cutout = ItemFrame(x: 772, y: 0, width: 184, height: 32)
+    let divider = ItemFrame(x: 1140, y: 7.5, width: 2, height: 22)
+    let source = observation(bundle: "example.disk", x: 839, y: 6.5, width: 39,
+      isOnscreen: underCamera, window: 10)
+    let items = IdentityAssessor().classify([source])
+    let primary = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: ItemFrame(x: 840, y: 0, width: 37, height: 37), isOnscreen: underCamera)
+    let row = ItemFrame(x: 1728, y: -356, width: 1920, height: 24)
+    let mirror = StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
+      frame: ItemFrame(x: 2758, y: -356, width: 37, height: 24), isOnscreen: true, menuBarRow: row)
+    func validate(_ windows: [StatusWindowState], allowed: Set<String> = []) throws {
+      try NativeMenuBarController.validateConcealment(items, allowedKeys: allowed,
+        boundary: divider, safeFrame: safe, displayFrame: display, occlusionFrame: cutout,
+        statusWindows: windows)
+    }
+
+    try validate([primary])
+    try validate([primary, mirror], allowed: ["example.disk"])
+    try validate([primary, StatusWindowState(processIdentifier: 200, windowIdentifier: 11,
+      frame: mirror.frame, isOnscreen: true, menuBarRow: row)])
+    try validate([primary, StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
+      frame: mirror.frame, isOnscreen: false)])
+    try validate([primary, StatusWindowState(processIdentifier: 100, windowIdentifier: 12,
+      frame: ItemFrame(x: 1300, y: 0, width: 37, height: 37), isOnscreen: true,
+      menuBarRow: ItemFrame(x: 0, y: 0, width: 1728, height: 37))])
+    do {
+      try validate([primary, mirror])
+      Issue.record("The expanded separator would take a visible Menu Bar item off both displays")
+    } catch {
+      #expect(NativeMenuBarController.diagnosticReason(error) == .unsafeConcealment)
+    }
+  }
+
+  @Test("An assigned sibling cannot authorize losing a clipped Menu Bar item on a second row")
+  func mixedPlacementMirror() throws {
+    let items = IdentityAssessor().classify([
+      observation(bundle: "example.mixed", x: 840, isOnscreen: false, window: 10, identifier: "keep"),
+      observation(bundle: "example.mixed", x: 1100, isOnscreen: true, window: 11, identifier: "hide"),
+    ])
+    let mirror = StatusWindowState(processIdentifier: 100, windowIdentifier: 12,
+      frame: ItemFrame(x: 2200, y: 0, width: 24, height: 24), isOnscreen: true,
+      menuBarRow: ItemFrame(x: 1440, y: 0, width: 1920, height: 24))
+    func validate(_ allowed: Set<String>) throws {
+      try NativeMenuBarController.validateConcealment(items, allowedKeys: allowed,
+        boundary: boundary, safeFrame: safeFrame,
+        displayFrame: ItemFrame(x: 0, y: 0, width: 1440, height: 900), statusWindows: [mirror])
+    }
+    try validate(["example.mixed#ax:hide", "example.mixed#ax:keep"])
+    #expect(throws: (any Error).self) { try validate(["example.mixed#ax:hide"]) }
+  }
+
   @Test("A whole source under this display's notch is occluded even when WindowServer says onscreen")
   func recognizesPhysicalNotchOcclusion() {
     let display = ItemFrame(x: 0, y: 0, width: 1440, height: 900)

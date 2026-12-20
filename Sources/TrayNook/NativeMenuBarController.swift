@@ -545,9 +545,32 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
+  /// AppKit can put the separator one slot too far left. If the next
+  /// items already belong together, move our divider past that run.
+  static func adjacentHiddenRun(in items: [ClassifiedSourceItem], hiddenKeys: Set<String>,
+    boundary: ItemFrame, launcher: ItemFrame, safeFrame: ItemFrame)
+    -> (count: Int, anchor: RawSourceItemObservation?)? {
+    guard !hiddenKeys.isEmpty else { return nil }
+    let candidates = items.filter { item in
+      guard let frame = item.observation.frame else { return false }
+      return frame.minX < launcher.minX && hiddenSide(frame, boundary: boundary) == false
+    }.sorted { $0.observation.frame!.minX < $1.observation.frame!.minX }
+    var count = 0
+    for item in candidates {
+      let source = item.observation
+      guard source.isOnscreen == true, let frame = source.frame, safeFrame.contains(frame) else { return nil }
+      guard mayHide(item, allowedKeys: hiddenKeys) else {
+        return count == 0 ? nil : (count, source)
+      }
+      count += 1
+    }
+    return count == 0 ? nil : (count, nil)
+  }
+
   /// Establish our controls without asking the user to drag an offscreen item.
   /// Preserve the launcher slot while looking for a safe place for the separator.
   func prepareLayout(keepingVisible: Set<String> = [], fixedVisible: Set<String> = [],
+    hiddenKeys: Set<String> = [],
     inventoryRefused: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
@@ -644,6 +667,7 @@ final class NativeMenuBarController: NSObject {
       var previousBoundaryEdge: Double?
       var unchangedRequests = 0
       var triedNativePlacement = false
+      var adjustedHiddenRun = false
       for attempt in 0..<8 {
         if let current = compactEnvironment() {
           var firstRequired = current.launcher.minX
@@ -672,21 +696,33 @@ final class NativeMenuBarController: NSObject {
           let requiredFits = blocking.isEmpty && Self.launcherIsSafe(current.launcher,
             boundary: current.boundary, safeFrame: current.safeFrame, expanded: false)
           let target = min(firstRequired, firstPreferred)
-          if requiredFits && target >= current.boundary.maxX - 1 { return }
+          let alignHiddenRun: Bool
+          if requiredFits && target >= current.boundary.maxX - 1 {
+            guard let run = Self.adjacentHiddenRun(in: snapshot.items, hiddenKeys: hiddenKeys,
+              boundary: current.boundary, launcher: current.launcher, safeFrame: current.safeFrame) else { return }
+            guard !adjustedHiddenRun else { throw NativeMenuActionError.inventoryUnavailable }
+            adjustedHiddenRun = true
+            alignHiddenRun = true
+            firstRequiredSource = run.anchor
+            nativeLog.notice("aligning separator past \(run.count) already grouped hidden items")
+          } else { alignHiddenRun = false }
           if requiredFits { usableBeforePreferredMove = position }
           unchangedRequests = previousBoundaryEdge == current.boundary.maxX ? unchangedRequests + 1 : 0
           previousBoundaryEdge = current.boundary.maxX
-          if !requiredFits, unchangedRequests >= 2, !triedNativePlacement {
+          if alignHiddenRun || (!requiredFits && unchangedRequests >= 2 && !triedNativePlacement) {
             triedNativePlacement = true
             let pid = ProcessInfo.processInfo.processIdentifier
             let bundle = Bundle.main.bundleIdentifier
             let control = StatusWindowBinding(id: current.boundaryWindowID, pid: pid, bundle: bundle)
-            let anchor = try firstRequiredSource.map { try statusWindow(for: $0, requiringOnscreen: true) }
-              ?? StatusWindowBinding(id: current.launcherWindowID, pid: pid, bundle: bundle)
             // AppKit can clamp preferred positions at the edge of its slots.
             // Command-drag only our separator, using the fixed item as an anchor.
             try await waitForIdleInput(token: token)
-            guard environment() == current else { throw NativeMenuActionError.inventoryUnavailable }
+            guard environment() == current,
+              !alignHiddenRun || (snapshot.statusWindows != nil
+                && snapshot.statusWindows == AccessibilityInventoryScanner.sourceStatusSnapshot())
+            else { throw NativeMenuActionError.inventoryUnavailable }
+            let anchor = try firstRequiredSource.map { try statusWindow(for: $0, requiringOnscreen: true) }
+              ?? StatusWindowBinding(id: current.launcherWindowID, pid: pid, bundle: bundle)
             try await moveTargeted(source: control, anchor: anchor, fallback: control, token: token)
             try await pause(0.25, token: token)
             snapshot = try await scan(.repositionedNativeInventory)
@@ -838,7 +874,7 @@ final class NativeMenuBarController: NSObject {
       do {
         try Self.validateConcealment(items, allowedKeys: allowedKeys,
           boundary: before.boundary, safeFrame: before.safeFrame, displayFrame: before.displayFrame,
-          occlusionFrame: before.occlusionFrame)
+          occlusionFrame: before.occlusionFrame, statusWindows: snapshot.statusWindows)
       } catch {
         for item in items where !Self.canConceal([item], allowedKeys: allowedKeys,
           boundary: before.boundary, safeFrame: before.safeFrame, displayFrame: before.displayFrame,
@@ -852,10 +888,8 @@ final class NativeMenuBarController: NSObject {
         throw NativeMenuActionError.inventoryUnavailable
       }
       concealedSourcePIDs = Dictionary(items.compactMap { item in
-        guard let key = item.identity.persistentKey, let bundle = item.observation.bundleIdentifier,
-          let frame = item.observation.frame,
-          allowedKeys.contains(key), !bundle.hasPrefix("com.apple."),
-          item.manageability.status != .protected,
+        guard Self.mayHide(item, allowedKeys: allowedKeys),
+          let key = item.identity.persistentKey, let frame = item.observation.frame,
           Self.isClipped(item.observation, boundary: before.boundary, displayFrame: before.displayFrame,
             occlusionFrame: before.occlusionFrame)
             || (before.safeFrame.contains(frame) && Self.hiddenSide(frame, boundary: before.boundary) == true)
@@ -2962,6 +2996,13 @@ final class NativeMenuBarController: NSObject {
       && frame.y >= safeFrame.y && frame.maxY <= safeFrame.maxY
   }
 
+  private static func mayHide(_ item: ClassifiedSourceItem, allowedKeys: Set<String>) -> Bool {
+    guard let bundle = item.observation.bundleIdentifier, let key = item.identity.persistentKey else {
+      return false
+    }
+    return !bundle.hasPrefix("com.apple.") && allowedKeys.contains(key) && item.manageability.status != .protected
+  }
+
   static func canConceal(_ items: [ClassifiedSourceItem],
     allowedKeys: Set<String>, boundary: ItemFrame, safeFrame: ItemFrame,
     displayFrame: ItemFrame? = nil, occlusionFrame: ItemFrame? = nil) -> Bool {
@@ -2979,17 +3020,31 @@ final class NativeMenuBarController: NSObject {
         let behind = hiddenSide(frame, boundary: boundary) else { return false }
       guard behind else { return visibleSideIsSafe(frame, safeFrame: safeFrame) }
       guard safeFrame.contains(frame) || clipped else { return false }
-      guard let bundle = item.observation.bundleIdentifier, let key = item.identity.persistentKey,
-        !bundle.hasPrefix("com.apple."), allowedKeys.contains(key),
-        item.manageability.status != .protected
-      else { return false }
-      return true
+      return mayHide(item, allowedKeys: allowedKeys)
     }
   }
 
   static func validateConcealment(_ items: [ClassifiedSourceItem],
     allowedKeys: Set<String>, boundary: ItemFrame, safeFrame: ItemFrame,
-    displayFrame: ItemFrame? = nil, occlusionFrame: ItemFrame? = nil) throws {
+    displayFrame: ItemFrame? = nil, occlusionFrame: ItemFrame? = nil,
+    statusWindows: [StatusWindowState]? = nil) throws {
+    // AX describes one display. The separator grows on every display. An
+    // onscreen window on another row can veto the clipped-item exception,
+    // but cannot identify a sibling or authorize a drag.
+    if let displayFrame, let statusWindows {
+      for item in items where !mayHide(item, allowedKeys: allowedKeys) {
+        let source = item.observation
+        guard let frame = source.frame, hiddenSide(frame, boundary: boundary) == true,
+          isClipped(source, boundary: boundary, displayFrame: displayFrame, occlusionFrame: occlusionFrame)
+            || outsideDisplay(frame, display: displayFrame),
+          statusWindows.contains(where: { window in
+            guard window.processIdentifier == source.processIdentifier, window.isOnscreen,
+              let row = window.menuBarRow else { return false }
+            return !displayFrame.contains(row)
+          }) else { continue }
+        throw MenuBarFailure(L("A clipped item may still be visible on another display. Command-drag it to the right of TrayNook there, then choose Resume Layout."), reason: .unsafeConcealment)
+      }
+    }
     let blocked = items.filter {
       !canConceal([$0], allowedKeys: allowedKeys, boundary: boundary, safeFrame: safeFrame,
         displayFrame: displayFrame, occlusionFrame: occlusionFrame)
