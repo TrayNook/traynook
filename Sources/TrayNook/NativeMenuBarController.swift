@@ -1900,6 +1900,29 @@ final class NativeMenuBarController: NSObject {
     return event
   }
 
+  /// WindowServer can clamp an offscreen event to a nearer display than
+  /// the AX row. Predict one position for cursor restoration only. Never
+  /// redirect the event itself or claim a pointer at an ambiguous edge.
+  static func targetedPointerPosition(at point: CGPoint, displays: [CGRect]) -> CGPoint? {
+    guard point.x.isFinite, point.y.isFinite else { return nil }
+    var closest: CGPoint?
+    var distance = CGFloat.infinity
+    for display in displays {
+      guard display.width >= 1, display.height >= 1, display.minX.isFinite, display.minY.isFinite,
+        display.maxX.isFinite, display.maxY.isFinite else { return nil }
+      let candidate = CGPoint(x: min(max(point.x, display.minX), display.maxX - 1),
+        y: min(max(point.y, display.minY), display.maxY - 1))
+      let delta = hypot(candidate.x - point.x, candidate.y - point.y)
+      if delta < distance {
+        closest = candidate
+        distance = delta
+      } else if delta == distance, candidate != closest {
+        closest = nil
+      }
+    }
+    return closest
+  }
+
   private func moveTargeted(source: StatusWindowBinding, anchor: StatusWindowBinding,
     fallback: StatusWindowBinding, token: Int, rightEdgeInHiddenSection: Bool? = nil) async throws {
     try checkOperation(token)
@@ -1919,10 +1942,13 @@ final class NativeMenuBarController: NSObject {
       at: CGPoint(x: afterAnchor && fallback == anchor ? recovery.maxX - 1 : recovery.minX, y: recovery.midY),
       window: fallback, sourcePID: source.pid)
     let display = environment()?.displayFrame
-    func expectedPointer(at point: CGPoint) -> CGPoint {
-      guard let display else { return point }
-      return CGPoint(x: min(max(point.x, display.minX), display.maxX - 1),
-        y: min(max(point.y, display.y), display.maxY - 1))
+    let displays = Self.inventoryScreens().map(\.bounds)
+    func expectedPointer(at point: CGPoint) throws -> CGPoint {
+      guard displays.count == NSScreen.screens.count,
+        let target = Self.targetedPointerPosition(at: point, displays: displays) else {
+        throw NativeMenuActionError.inventoryUnavailable
+      }
+      return target
     }
     hideCursor()
     defer {

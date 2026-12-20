@@ -6,6 +6,26 @@ import Testing
 @Suite("Targeted menu-bar event delivery")
 @MainActor
 struct TargetedMenuBarEventRelayTests {
+  @Test("An offscreen drag can land on a different display from the active menu bar")
+  func nearestPointerEdge() {
+    let active = CGRect(x: 1728, y: -356, width: 1920, height: 1080)
+    let home = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    for displays in [[active, home], [home, active]] {
+      func position(_ x: CGFloat, _ y: CGFloat) -> CGPoint? {
+        NativeMenuBarController.targetedPointerPosition(at: CGPoint(x: x, y: y), displays: displays)
+      }
+      #expect(position(776, -344) == CGPoint(x: 776, y: 0))
+      #expect(position(1700, -344) == CGPoint(x: 1728, y: -344))
+      #expect(position(3100, -344) == CGPoint(x: 3100, y: -344))
+      #expect(position(-1200, 18) == CGPoint(x: 0, y: 18))
+      #expect(position(1628, -100) == nil)
+    }
+    #expect(NativeMenuBarController.targetedPointerPosition(at: .zero, displays: []) == nil)
+    #expect(NativeMenuBarController.targetedPointerPosition(at: .zero, displays: [home, .zero]) == nil)
+    #expect(NativeMenuBarController.targetedPointerPosition(at: CGPoint(x: -70, y: 10),
+      displays: [home, CGRect(x: -1440, y: 0, width: 1440, height: 900)]) == CGPoint(x: -70, y: 10))
+  }
+
   @Test("The return waits for a pause after menu dismissal and continued physical movement",
     arguments: [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
       .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp])
