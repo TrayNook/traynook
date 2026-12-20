@@ -123,11 +123,15 @@ Scripts/test-dropdown-ui.sh \
 ```
 
 The test copies placements into an isolated identity and adds disposable
-sources. **Apply can move real status items listed in the copy.** The harness
+sources. **Real items assigned to Dropdown or Always Hidden can move.** The harness
 checks the current inventory just before starting the copy. It stops on an
 incomplete or stale scan, an unidentified source, or a third-party item
 missing from the layout. Without `--layout`, use a session with only system
 items and the fixtures. Avoid starting other menu-bar apps during the run.
+Older packages can also reorder visible items on startup. After cleanup,
+the harness compares all surviving original visible windows on each display,
+including windows listed in the copy. It fails if their relative order changed
+or fewer than two windows survived on a previously comparable row.
 The test checks menu opening, restoration, hidden-item visibility, launcher
 toggles, Settings during handoff, and cleanup. Unit and smoke tests alone do not
 verify the native interaction. See the [release checklist](RELEASING.md#native-acceptance-checks)

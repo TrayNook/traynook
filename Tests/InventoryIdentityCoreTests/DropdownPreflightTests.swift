@@ -4,6 +4,18 @@ import Testing
 
 @Suite("Packaged dropdown test isolation")
 struct DropdownPreflightTests {
+  @Test("Check every original row, including siblings, even when another display is stable")
+  func verifiesEachRow() {
+    let a = StatusWindowIdentity(pid: 100, id: 1, display: 1)
+    let b = StatusWindowIdentity(pid: 100, id: 2, display: 1)
+    let c = StatusWindowIdentity(pid: 100, id: 3, display: 2)
+    let d = StatusWindowIdentity(pid: 200, id: 4, display: 2)
+    let before: [StatusWindowIdentity: CGFloat] = [a: 100, b: 140, c: 400, d: 440]
+    #expect(verifiedDropdownWindowCount(before: before, after: [a: 60, b: 100, c: 400, d: 440]) == 4)
+    #expect(verifiedDropdownWindowCount(before: before, after: [a: 140, b: 100, c: 400, d: 440]) == nil)
+    #expect(verifiedDropdownWindowCount(before: before, after: [a: 100, b: 140, d: 440]) == nil)
+  }
+
   private func scan(_ bundles: [String], complete: Bool = true, capturedAt: Date = Date()) -> InventorySnapshot {
     let items = IdentityAssessor().classify(bundles.enumerated().map { index, bundle in
       RawSourceItemObservation(runtimeID: "source:\(index)", processIdentifier: 101,

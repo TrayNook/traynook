@@ -5,8 +5,8 @@ set -euo pipefail
 # invoking terminal. Quit real TrayNook and leave input idle. Opens only the
 # disposable fixture's menu. Layout and preferences use unique test bundle IDs.
 # --layout copies existing placements read-only, then adds a selected fixture
-# and an independently monitored Always Hidden sentinel. This
-# allows Apply to move those sources. Refuse unlisted third-party sources.
+# and an independently monitored Always Hidden sentinel. Real hidden
+# placements can move. Check all surviving original windows after cleanup.
 # --require-still-pointer enforces zero sampled motion; currently a known failure.
 # Usage: Scripts/test-dropdown-ui.sh [--layout layout.json] [--invalid-positions] [--require-still-pointer] [app]
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)

@@ -30,12 +30,6 @@ private struct PointerWitness: Codable {
   var maximumExcursionSeconds: Double = 0
 }
 
-private struct StatusWindowIdentity: Hashable {
-  let pid: Int32
-  let id: UInt32
-  let display: CGDirectDisplayID
-}
-
 @MainActor
 private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private static let deadlineSeconds: TimeInterval = 200
@@ -52,7 +46,6 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
   private var controlSnapshots: [String] = []
   private var sourceLayout: (url: URL, data: Data)?
   private var sourceWindowOrder: [StatusWindowIdentity: CGFloat]?
-  private var expectedMovedBundles: Set<String> = []
   var appID: String { "io.github.mahenzon.TrayNook.UIRegression.App.\(token)" }
   var fixtureID: String { "io.github.mahenzon.TrayNook.UIRegression.Fixture.\(token)" }
   var sentinelID: String { "io.github.mahenzon.TrayNook.UIRegression.Sentinel.\(token)" }
@@ -244,9 +237,6 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("The supplied layout is not a TrayNook layout object.")
         }
         sourceLayout = (url, data)
-        expectedMovedBundles = Set(items.compactMap { item in
-          (item["id"] as? String)?.split(separator: "#", maxSplits: 1).first.map(String.init)
-        })
         items.append(["id": fixtureID, "placement": "menuBar"])
         items.append(["id": sentinelID, "placement": "alwaysHidden"])
         copied["items"] = items
@@ -750,16 +740,11 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       return (id, CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: height))
     }
     guard !displays.isEmpty else { return nil }
-    let requestedPIDs = Set(NSWorkspace.shared.runningApplications.compactMap { app -> pid_t? in
-      guard let bundle = app.bundleIdentifier, expectedMovedBundles.contains(bundle) else { return nil }
-      return app.processIdentifier
-    })
     var positions: [StatusWindowIdentity: CGFloat] = [:]
     for window in windows {
       guard (window[kCGWindowLayer as String] as? NSNumber)?.intValue == Int(CGWindowLevelForKey(.statusWindow)),
         (window[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
         let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-        !requestedPIDs.contains(pid),
         let id = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
         let bounds = window[kCGWindowBounds as String] as? [String: Any],
         let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
@@ -785,30 +770,16 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         preserved = false
       }
     }
-    // Compare surviving, visible windows on the same row and exclude sources
-    // that the explicitly supplied layout allowed Apply to rearrange.
     if let before = sourceWindowOrder {
       guard let after = visibleStatusWindowPositions() else {
         print("FAILED: the final menu-bar order could not be read.")
         return false
       }
-      let windowsByDisplay = Dictionary(grouping: Set(before.keys).intersection(after.keys), by: \.display)
-      var compared = 0
-      for windows in windowsByDisplay.values where windows.count > 1 {
-        let first = windows.sorted { (before[$0]!, $0.id) < (before[$1]!, $1.id) }
-        let last = windows.sorted { (after[$0]!, $0.id) < (after[$1]!, $1.id) }
-        if first != last {
-          print("FAILED: relative native order changed for untouched visible source windows.")
-          preserved = false
-        }
-        compared += windows.count
+      guard let compared = verifiedDropdownWindowCount(before: before, after: after) else {
+        print("FAILED: a display's original visible windows changed order or could no longer be compared.")
+        return false
       }
-      let baselineRows = Dictionary(grouping: before.keys, by: \.display)
-      if compared == 0, baselineRows.values.contains(where: { $0.count > 1 }) {
-        print("FAILED: no untouched visible row retained enough windows to verify order.")
-        preserved = false
-      }
-      if preserved { print("Untouched status windows compared for relative order: \(compared)") }
+      if preserved { print("Original status windows compared for relative order: \(compared)") }
     }
     return preserved
   }
