@@ -60,12 +60,18 @@ The compact separator can have a Menu Bar item on its left that macOS has
 already clipped on the active display. Expanding it can still remove the
 item from a wider display. Before expanding, TrayNook checks the native
 windows from the same inventory for a visible window from that owner on
-another menu-bar row. If the clipped item has no valid hidden assignment,
-TrayNook leaves the section revealed. This check also covers displays with
-the same vertical origin.
+another menu-bar row. This check also covers displays with the same vertical
+origin.
+
+On launch or Resume, one clipped Menu Bar item can block the whole layout.
+If the item was saved before launch, has a unique AX binding and has room
+on the visible side, TrayNook can expand the separator provisionally. It
+then verifies the same window offscreen and returns it to the leftmost
+visible position. Every original copy must be visible again and the hidden
+windows must pass verification. A failed check reveals the section.
 
 An owner can have several items. A possible mirror can veto concealment
-but cannot authorize a move. To correct the placement, use the display
+but cannot authorize a move. If recovery is refused, use the display
 where the item is visible, Command-drag it to the right of TrayNook and
 choose **Resume Layout**. Automatic recovery never switches focus or
 drags a clipped Menu Bar item.

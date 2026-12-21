@@ -753,6 +753,58 @@ struct NativeGeometryTests {
     }
   }
 
+  @Test("Resume can return a saved Menu Bar singleton clipped on the compact row")
+  func resumeWithClippedMenuBarItem() throws {
+    let display = ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
+    let safe = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    let cutout = ItemFrame(x: 772, y: 0, width: 184, height: 32)
+    let divider = ItemFrame(x: 1131, y: 7.5, width: 2, height: 22)
+    let items = IdentityAssessor().classify([
+      observation(bundle: "example.bar", x: 873, y: 6.5, width: 34, isOnscreen: true, window: 10),
+      observation(bundle: "example.hidden", x: 1050, y: 6.5, isOnscreen: true, window: 20, pid: 200),
+    ])
+    let primary = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: ItemFrame(x: 873, y: 0, width: 34, height: 37), isOnscreen: true)
+    let mirror = StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
+      frame: ItemFrame(x: 2791, y: -356, width: 34, height: 24), isOnscreen: true,
+      menuBarRow: ItemFrame(x: 1728, y: -356, width: 1920, height: 24))
+    func plan(_ windows: [StatusWindowState], keys: Set<String> = ["example.bar"]) throws -> ClassifiedSourceItem? {
+      try NativeMenuBarController.validateConcealment(items, allowedKeys: ["example.hidden"],
+        boundary: divider, safeFrame: safe, displayFrame: display, occlusionFrame: cutout,
+        statusWindows: windows, restoringClipped: keys)
+    }
+    #expect(try plan([primary, mirror])?.observation.statusWindowIdentifier == 10)
+    #expect(throws: (any Error).self) { try plan([primary, mirror], keys: []) }
+    #expect(throws: (any Error).self) { try plan([mirror]) }
+    #expect(throws: (any Error).self) { try plan([primary, mirror, mirror]) }
+    let another = StatusWindowState(processIdentifier: 100, windowIdentifier: 12,
+      frame: mirror.frame, isOnscreen: true, menuBarRow: mirror.menuBarRow)
+    #expect(throws: (any Error).self) { try plan([primary, mirror, another]) }
+  }
+
+  @Test("The restored Menu Bar icon must be visible on every original row before accepting concealment")
+  func verifiesRestoredMenuBarWindows() {
+    let main = ItemFrame(x: 0, y: 0, width: 1728, height: 37)
+    let external = ItemFrame(x: 1728, y: -356, width: 1920, height: 24)
+    func window(_ id: UInt32, row: ItemFrame, visible: Bool = true) -> StatusWindowState {
+      StatusWindowState(processIdentifier: 100, windowIdentifier: id,
+        frame: ItemFrame(x: row.maxX - 600, y: row.y, width: 34, height: row.height),
+        isOnscreen: visible, menuBarRow: visible ? row : nil)
+    }
+    let before = [window(10, row: main, visible: false), window(11, row: external)]
+    let restored = [window(10, row: main), window(11, row: external)]
+    func verified(_ current: [StatusWindowState]) -> Bool {
+      NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: current,
+        items: [], concealedSources: [:], restoredOwner: 100) != nil
+    }
+    #expect(verified(restored))
+    #expect(!verified(before))
+    #expect(!verified([restored[0]]))
+    #expect(!verified([restored[0], window(11, row: external, visible: false)]))
+    #expect(!verified([restored[0], window(11, row: main)]))
+    #expect(!verified([restored[0], window(12, row: external)]))
+  }
+
   @Test("An assigned sibling cannot authorize losing a clipped Menu Bar item on a second row")
   func mixedPlacementMirror() throws {
     let items = IdentityAssessor().classify([

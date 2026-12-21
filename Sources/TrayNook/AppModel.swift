@@ -130,6 +130,7 @@ final class AppModel: ObservableObject {
     }
   }
   private var hasAcceptedSnapshot = false
+  private var savedMenuBarAtLaunch: Set<String> = []
   private var previousItems: [ClassifiedSourceItem] = []
   private var hiddenSourceRepairs: [String: HiddenSourceRepair] = [:]
 
@@ -149,7 +150,12 @@ final class AppModel: ObservableObject {
     let loginItemStatus = loginItemStatus ?? LoginItemStatus()
     self.loginItemStatus = loginItemStatus
     loginEnabled = loginItemStatus.isEnabled
-    do { layout = try store?.load() ?? SavedLayout() }
+    do {
+      layout = try store?.load() ?? SavedLayout()
+      // Discovery also appends new items to Menu Bar. Only a preexisting
+      // assignment can authorize restoring a clipped source during Resume.
+      savedMenuBarAtLaunch = Set(layout.items.filter { $0.placement == .menuBar }.map(\.id))
+    }
     catch {
       recoveryRequired = true
       recordReveal(.operationFailure, failure: "layoutLoadFailed")
@@ -1133,7 +1139,8 @@ final class AppModel: ObservableObject {
 
   private func resumeLayout(recovering: Bool = false, fromDropdown: Bool = false) {
     runLayoutOperation(recovering: recovering, fromDropdown: fromDropdown) { failure in
-      try await self.applyAndConceal(menuBarMoves: .only([]), markFailure: failure)
+      try await self.applyAndConceal(menuBarMoves: .only([]),
+        restoringClipped: self.savedMenuBarAtLaunch, markFailure: failure)
     }
   }
 
@@ -1477,6 +1484,7 @@ final class AppModel: ObservableObject {
   }
 
   private func applyAndConceal(menuBarMoves: MenuBarMoves, layout requested: SavedLayout? = nil,
+    restoringClipped: Set<String> = [],
     markFailure: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     applyingFullLayout = true
     defer { applyingFullLayout = false }
@@ -1553,6 +1561,7 @@ final class AppModel: ObservableObject {
         self.native.reveal()
       } else {
         self.lastCompleteStatusWindows = try await self.native.conceal(allowedKeys: hidden,
+          restoringClipped: restoringClipped.intersection(plan.keepingVisible),
           readSourceStatusWindows: self.inventoryService.readSources)
       }
       self.concealed = self.native.isConcealed

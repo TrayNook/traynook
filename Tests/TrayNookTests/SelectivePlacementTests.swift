@@ -1,3 +1,4 @@
+import CoreGraphics
 import InventoryIdentityCore
 import Testing
 
@@ -9,6 +10,23 @@ struct SelectivePlacementTests {
   private let safe = ItemFrame(x: 900, y: 0, width: 540, height: 24)
   private let display = ItemFrame(x: 0, y: 0, width: 1440, height: 900)
   private let boundary = ItemFrame(x: -1560, y: 0, width: 2562, height: 24)
+
+  @Test("An onscreen flag beyond the divider requires both AX and native bounds clear of every display")
+  func offscreenCameraWindow() {
+    let source = item("example.source", x: -1048, y: 6.5, window: 10)
+    let divider = ItemFrame(x: -751, y: 7.5, width: 1922, height: 22)
+    let window = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: ItemFrame(x: -1047, y: 0, width: 34, height: 37), isOnscreen: true)
+    let primary = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    let external = CGRect(x: 1728, y: -356, width: 1920, height: 1080)
+    func canReturn(_ displays: [CGRect]) -> Bool {
+      NativeMenuBarController.isOffscreenReturn(source, boundary: divider, windows: [window], displays: displays)
+    }
+    #expect(canReturn([primary, external]))
+    #expect(!canReturn([]))
+    #expect(!canReturn([primary, CGRect(x: -1920, y: 0, width: 1920, height: 1080)]))
+    #expect(!canReturn([primary, CGRect(x: -1014, y: 0, width: 1014, height: 1080)]))
+  }
 
   @Test("An automatic Menu Bar return needs one offscreen AX binding beyond the active divider")
   func verifiesOffscreenReturn() {
