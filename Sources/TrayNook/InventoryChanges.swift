@@ -13,6 +13,15 @@ extension AppModel {
     var isSibling: Bool { key?.contains("#") == true }
     var isRankedSibling: Bool { key?.contains("#w") == true }
 
+    var isSourceReturn: Bool {
+      switch change.kind {
+      case .created, .processReplaced: true
+      // A running app can recreate its status item. Geometry alone could be a user drag.
+      case .runtimeMetadataChanged: becameManageable || (windowReplaced && !isRankedSibling)
+      default: false
+      }
+    }
+
     var requiresReview: Bool {
       if change.kind == .ambiguousInventoryChanged { return true }
       // Re-keyed siblings can inherit another source's saved placement.
@@ -79,9 +88,7 @@ extension AppModel {
     verifiedVisible: Set<String>) -> Set<String> {
     guard !inventoryRequiresReview(changes) else { return [] }
     return Set(changes.compactMap { change in
-      guard let key = change.key, hidden.contains(key),
-        change.becameManageable || rebindsProcess(change, hidden: hidden)
-          || (change.windowReplaced && !change.isRankedSibling),
+      guard change.isSourceReturn, let key = change.key, hidden.contains(key),
         verifiedVisible.contains(key) else { return nil }
       return key
     })

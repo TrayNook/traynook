@@ -63,18 +63,36 @@ windows from the same inventory for a visible window from that owner on
 another menu-bar row. This check also covers displays with the same vertical
 origin.
 
-On launch or Resume, one clipped Menu Bar item can block the whole layout.
-If the item was saved before launch, has a unique AX binding and has room
-on the visible side, TrayNook can expand the separator provisionally. It
-then verifies the same window offscreen and returns it to the leftmost
-visible position. Every original copy must be visible again and the hidden
-windows must pass verification. A failed check reveals the section.
+On launch or Resume, TrayNook can restore clipped Menu Bar items saved
+before launch or assigned by the user during this session. Apply and Retry
+also include the Menu Bar items explicitly requested by that operation.
+Discovery alone never authorizes an automatic move.
 
-An owner can have several items. A possible mirror can veto concealment
-but cannot authorize a move. If recovery is refused, use the display
+Each app being restored must have a single item with a unique AX binding. TrayNook checks
+that all the items fit together before expanding the separator provisionally.
+It then verifies each original window offscreen and inserts it at the left
+edge of the visible section, working right to left to preserve relative
+order. This also covers a single display with no mirrors. Every original
+copy must be visible again and the hidden windows must pass verification.
+A failed check reveals the section.
+
+A possible mirror can veto concealment but cannot authorize a move. If
+recovery is refused, use the display
 where the item is visible, Command-drag it to the right of TrayNook and
 choose **Resume Layout**. Automatic recovery never switches focus or
 drags a clipped Menu Bar item.
+
+## Status items returning while concealed
+
+A running app can replace its status window without restarting. TrayNook
+checks the new window just as it checks a relaunched app. Moving an existing
+window alone does not trigger a repair. During a display change, discovery
+keeps the previous inventory until the expanded divider can be located.
+A pending repair can follow a verified mirror of the same source while
+retaining its retry count. A protected timeout for a different app can
+delay the move until a complete scan without exposing the hidden section.
+
+## Separator placement
 
 AppKit may round a requested separator position past one or more items
 already grouped for hiding. If those items are immediately to its right,

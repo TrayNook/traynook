@@ -840,6 +840,19 @@ final class NativeMenuBarController: NSObject {
     isClipped(item, in: environment())
   }
 
+  func clippingPreventsPlacement(_ item: ClassifiedSourceItem, restoringClipped: Set<String>) -> Bool {
+    let current = environment()
+    guard isClipped(item.observation, in: current) else { return false }
+    guard let current, let frame = item.observation.frame,
+      Self.hiddenSide(frame, boundary: current.boundary) == true else { return true }
+    return !Self.canRestoreClipped(item, keys: restoringClipped)
+  }
+
+  private static func canRestoreClipped(_ item: ClassifiedSourceItem, keys: Set<String>) -> Bool {
+    guard let key = item.identity.persistentKey, key == item.observation.bundleIdentifier else { return false }
+    return keys.contains(key) && item.manageability.status != .protected && item.observation.role == "AXMenuBarItem"
+  }
+
   private func isClipped(_ item: RawSourceItemObservation, in environment: MenuBarEnvironment?) -> Bool {
     if let environment {
       return Self.isClipped(item, boundary: environment.boundary, displayFrame: environment.displayFrame,
@@ -874,12 +887,12 @@ final class NativeMenuBarController: NSObject {
       let items = snapshot.items.filter {
         $0.observation.processIdentifier != ProcessInfo.processInfo.processIdentifier
       }
-      let pending: ClassifiedSourceItem?
+      let pending: [ClassifiedSourceItem]
       do {
         pending = try Self.validateConcealment(items, allowedKeys: allowedKeys,
           boundary: before.boundary, safeFrame: before.safeFrame, displayFrame: before.displayFrame,
           occlusionFrame: before.occlusionFrame, statusWindows: snapshot.statusWindows,
-          restoringClipped: snapshot.completeness == .complete ? restoringClipped : [])
+          restoringClipped: restoringClipped)
       } catch {
         for item in items where !Self.canConceal([item], allowedKeys: allowedKeys,
           boundary: before.boundary, safeFrame: before.safeFrame, displayFrame: before.displayFrame,
@@ -888,13 +901,13 @@ final class NativeMenuBarController: NSObject {
         }
         throw error
       }
-      if pending != nil {
-        guard await readSourceStatusWindows() == snapshot.statusWindows else {
+      if !pending.isEmpty {
+        guard snapshot.completeness == .complete, await readSourceStatusWindows() == snapshot.statusWindows else {
           throw NativeMenuActionError.inventoryUnavailable
         }
         try checkOperation(token)
       }
-      try requireIdleInput(checkingKeys: pending != nil)
+      try requireIdleInput(checkingKeys: !pending.isEmpty)
       guard try checkedEnvironment() == before else {
         throw NativeMenuActionError.inventoryUnavailable
       }
@@ -938,17 +951,18 @@ final class NativeMenuBarController: NSObject {
         nativeLog.error("conceal geometry did not settle: boundary=\(String(describing: afterConcealment?.boundary), privacy: .public) launcher=\(String(describing: afterConcealment?.launcher), privacy: .public)")
         throw NativeMenuActionError.inventoryUnavailable
       }
-      // The expansion is provisional until the exact saved window returns.
-      // Rebind it offscreen rather than targeting a clipped item or its mirror.
-      if let pending {
+      // Rebind each window offscreen. Each insertion is leftmost, so work
+      // right to left to preserve the sources' original relative order.
+      for item in pending {
         nativeLog.notice("restoring a clipped Menu Bar item after expanding the separator")
-        _ = try await showWhileConcealed(pending, placement: .leftmost, returningMenuBarItem: true, token: token)
+        _ = try await showWhileConcealed(item, placement: .leftmost, returningMenuBarItem: true, token: token)
       }
       let current = await readSourceStatusWindows()
       try checkOperation(token)
       let baseline = Self.verifiedConcealmentBaseline(before: snapshot.statusWindows, after: current,
-        items: items, concealedSources: concealedSourcePIDs, restoredOwner: pending?.observation.processIdentifier)
-      if pending != nil && baseline == nil { throw NativeMenuActionError.inventoryUnavailable }
+        items: items, concealedSources: concealedSourcePIDs,
+        restoredOwners: Set(pending.map(\.observation.processIdentifier)))
+      if !pending.isEmpty && baseline == nil { throw NativeMenuActionError.inventoryUnavailable }
       return baseline
     } catch {
       if token == generation || !isConcealed { reveal() }
@@ -958,7 +972,7 @@ final class NativeMenuBarController: NSObject {
 
   static func verifiedConcealmentBaseline(before: [StatusWindowState]?, after: [StatusWindowState]?,
     items: [ClassifiedSourceItem], concealedSources: [String: Int32],
-    restoredOwner: Int32? = nil) -> [StatusWindowState]? {
+    restoredOwners: Set<Int32> = []) -> [StatusWindowState]? {
     guard let before, let after, !before.isEmpty, before.count == after.count else { return nil }
     let previousByID = Dictionary(before.map { ($0.windowIdentifier, $0) },
       uniquingKeysWith: { first, _ in first })
@@ -988,9 +1002,11 @@ final class NativeMenuBarController: NSObject {
       guard window.processIdentifier > 0, window.windowIdentifier > 0, window.frame.isUsable,
         let previous = previousByID[window.windowIdentifier],
         previous.processIdentifier == window.processIdentifier else { return false }
-      if window.processIdentifier == restoredOwner {
+      if restoredOwners.contains(window.processIdentifier) {
         guard !concealedOwners.contains(window.processIdentifier), window.isOnscreen,
-          let row = window.menuBarRow, row.contains(window.frame) else { return false }
+          let row = window.menuBarRow, row.contains(window.frame),
+          !after.contains(where: { $0.processIdentifier == window.processIdentifier
+            && $0.windowIdentifier != window.windowIdentifier && $0.menuBarRow == row }) else { return false }
         return previous.menuBarRow == nil || previous.menuBarRow == row
       }
       if let hidden = boundWindows[window.windowIdentifier] {
@@ -3131,57 +3147,69 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
-  /// A non-nil result must be restored before accepting the expanded layout.
+  /// The returned sources must all be restored before accepting the expanded layout.
   @discardableResult static func validateConcealment(_ items: [ClassifiedSourceItem],
     allowedKeys: Set<String>, boundary: ItemFrame, safeFrame: ItemFrame,
     displayFrame: ItemFrame? = nil, occlusionFrame: ItemFrame? = nil,
-    statusWindows: [StatusWindowState]? = nil, restoringClipped: Set<String> = []) throws -> ClassifiedSourceItem? {
-    var pending: ClassifiedSourceItem?
+    statusWindows: [StatusWindowState]? = nil, restoringClipped: Set<String> = []) throws -> [ClassifiedSourceItem] {
+    var pending: [ClassifiedSourceItem] = []
+    var availableWidth = boundary.maxX - safeFrame.minX - 2
     // AX describes one display. The separator grows on every display. An
     // onscreen window on another row can veto the clipped-item exception,
     // but cannot identify a sibling or authorize a drag.
-    if let displayFrame, let statusWindows {
+    if let displayFrame {
       for item in items where !mayHide(item, allowedKeys: allowedKeys) {
         let source = item.observation
-        guard let frame = source.frame, hiddenSide(frame, boundary: boundary) == true,
-          isClipped(source, boundary: boundary, displayFrame: displayFrame, occlusionFrame: occlusionFrame)
-            || outsideDisplay(frame, display: displayFrame),
-          statusWindows.contains(where: { window in
-            guard window.processIdentifier == source.processIdentifier, window.isOnscreen,
-              let row = window.menuBarRow else { return false }
-            return !displayFrame.contains(row)
-          }) else { continue }
-        // A single saved AX item can be brought back once the expanded
-        // divider puts it safely offscreen. Its mirror is never a drag target.
+        guard let frame = source.frame, hiddenSide(frame, boundary: boundary) == true else { continue }
+        let clipped = isClipped(source, boundary: boundary, displayFrame: displayFrame, occlusionFrame: occlusionFrame)
+        guard clipped || outsideDisplay(frame, display: displayFrame) else { continue }
+        let requested = clipped && canRestoreClipped(item, keys: restoringClipped)
+        guard let statusWindows else {
+          if requested { throw NativeMenuActionError.inventoryUnavailable }
+          continue
+        }
         let owned = statusWindows.filter { $0.processIdentifier == source.processIdentifier }
+        let visibleElsewhere = owned.contains { window in
+          window.isOnscreen && window.menuBarRow.map { !displayFrame.contains($0) } == true
+        }
+        guard requested || visibleElsewhere else { continue }
+        // A saved singleton needs the same positive AX and native binding
+        // on a single display as it does when additional mirrors are present.
         let mirrors = owned.filter { $0.windowIdentifier != source.statusWindowIdentifier }
-        guard pending == nil, let key = item.identity.persistentKey, key == source.bundleIdentifier,
-          restoringClipped.contains(key), !allowedKeys.contains(key), item.manageability.status != .protected,
-          source.role == "AXMenuBarItem", source.processIdentifier > 0,
-          items.filter({ $0.observation.processIdentifier == source.processIdentifier }).count == 1,
+        guard requested, source.processIdentifier > 0,
+          items.filter({ $0.observation.processIdentifier == source.processIdentifier
+            || $0.observation.bundleIdentifier == source.bundleIdentifier }).count == 1,
           let id = source.statusWindowIdentifier, id > 0,
           let primary = owned.first(where: { $0.windowIdentifier == id }),
-          Set(owned.map(\.windowIdentifier)).count == owned.count,
+          Set(statusWindows.map(\.windowIdentifier)).count == statusWindows.count,
           primary.isOnscreen == source.isOnscreen, displayFrame.contains(primary.frame),
           selectedReturnFrameMatches(frame, window: primary.frame),
           hiddenSide(primary.frame, boundary: boundary) == true,
-          boundary.maxX - primary.frame.width >= safeFrame.minX + 2,
-          !mirrors.isEmpty, mirrors.allSatisfy({ mirror in
+          mirrors.allSatisfy({ mirror in
             guard let row = mirror.menuBarRow else { return false }
             return mirror.isOnscreen && mirror.frame.width == primary.frame.width
               && !displayFrame.contains(row) && row.contains(mirror.frame)
               && mirrors.filter { $0.menuBarRow == row }.count == 1
           }) else {
+          if !visibleElsewhere {
+            throw MenuBarFailure(L("macOS has clipped this item. Free some menu-bar space, then retry moving it to Menu Bar."), reason: .unsafeConcealment)
+          }
           throw MenuBarFailure(L("A clipped item may still be visible on another display. Command-drag it to the right of TrayNook there, then choose Resume Layout."), reason: .unsafeConcealment)
         }
-        pending = item
+        availableWidth -= primary.frame.width
+        guard availableWidth >= 0 else {
+          throw MenuBarFailure(L("macOS has clipped this item. Free some menu-bar space, then retry moving it to Menu Bar."), reason: .unsafeConcealment)
+        }
+        pending.append(item)
       }
     }
     let blocked = items.filter {
       !canConceal([$0], allowedKeys: allowedKeys, boundary: boundary, safeFrame: safeFrame,
         displayFrame: displayFrame, occlusionFrame: occlusionFrame)
     }
-    guard !blocked.isEmpty else { return pending }
+    guard !blocked.isEmpty else {
+      return pending.sorted { $0.observation.frame!.minX > $1.observation.frame!.minX }
+    }
     // Unknown sides defer recovery; any confirmed unsafe source still stops it.
     if blocked.allSatisfy({ item in
       guard let frame = item.observation.frame else { return true }

@@ -88,6 +88,22 @@ struct MenuBarOrderTests {
     ])
   }
 
+  @Test("Clipped recovery covers saved and explicitly requested Menu Bar placements only")
+  func clippedRecoveryScope() {
+    var layout = SavedLayout(items: [
+      SavedItem(id: "example.saved"), SavedItem(id: "example.retry"), SavedItem(id: "example.discovered"),
+      SavedItem(id: "example.hidden", placement: .alwaysHidden),
+    ])
+    func plan(_ moves: MenuBarMoves) -> AppModel.LayoutMovePlan {
+      AppModel.LayoutMovePlan(layout, menuBarMoves: moves, savedMenuBarKeys: ["example.saved", "example.hidden"])
+    }
+    #expect(plan(.only([])).restoringClipped == ["example.saved"])
+    #expect(plan(.only(["example.retry"])).restoringClipped == ["example.saved", "example.retry"])
+    #expect(plan(.savedOrder).restoringClipped == ["example.saved", "example.retry", "example.discovered"])
+    layout.restoreAll()
+    #expect(plan(.savedOrder).restoringClipped.isEmpty)
+  }
+
   @Test("A placement retry cannot reorder unrelated visible sources")
   func onlyRequestedSourcesCanMove() {
     let layout = SavedLayout(items: ["example.first", "example.second", "example.target"].map { SavedItem(id: $0) })

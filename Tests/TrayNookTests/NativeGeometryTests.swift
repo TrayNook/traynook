@@ -768,18 +768,49 @@ struct NativeGeometryTests {
     let mirror = StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
       frame: ItemFrame(x: 2791, y: -356, width: 34, height: 24), isOnscreen: true,
       menuBarRow: ItemFrame(x: 1728, y: -356, width: 1920, height: 24))
-    func plan(_ windows: [StatusWindowState], keys: Set<String> = ["example.bar"]) throws -> ClassifiedSourceItem? {
+    func plan(_ windows: [StatusWindowState], keys: Set<String> = ["example.bar"]) throws -> [ClassifiedSourceItem] {
       try NativeMenuBarController.validateConcealment(items, allowedKeys: ["example.hidden"],
         boundary: divider, safeFrame: safe, displayFrame: display, occlusionFrame: cutout,
         statusWindows: windows, restoringClipped: keys)
     }
-    #expect(try plan([primary, mirror])?.observation.statusWindowIdentifier == 10)
+    #expect(try plan([primary, mirror]).map(\.observation.statusWindowIdentifier) == [10])
+    #expect(try plan([primary]).map(\.observation.statusWindowIdentifier) == [10])
+    #expect(try plan([primary], keys: []).isEmpty)
+    #expect(throws: (any Error).self) { try plan([]) }
     #expect(throws: (any Error).self) { try plan([primary, mirror], keys: []) }
     #expect(throws: (any Error).self) { try plan([mirror]) }
     #expect(throws: (any Error).self) { try plan([primary, mirror, mirror]) }
     let another = StatusWindowState(processIdentifier: 100, windowIdentifier: 12,
       frame: mirror.frame, isOnscreen: true, menuBarRow: mirror.menuBarRow)
     #expect(throws: (any Error).self) { try plan([primary, mirror, another]) }
+  }
+
+  @Test("Two clipped Menu Bar apps must fit together before the divider can expand")
+  func resumeWithTwoClippedMenuBarItems() throws {
+    let display = ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
+    let safe = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    let row = ItemFrame(x: 1728, y: -356, width: 1920, height: 24)
+    let items = IdentityAssessor().classify([
+      observation(bundle: "example.left", x: 837, y: 6.5, width: 34, isOnscreen: false, window: 10),
+      observation(bundle: "example.right", x: 873, y: 6.5, width: 34, isOnscreen: false, window: 20, pid: 200),
+    ])
+    let windows = items.flatMap { item -> [StatusWindowState] in
+      let source = item.observation
+      let x = source.frame!.x
+      return [
+        StatusWindowState(processIdentifier: source.processIdentifier, windowIdentifier: source.statusWindowIdentifier!,
+          frame: ItemFrame(x: x, y: 0, width: 34, height: 37), isOnscreen: false),
+        StatusWindowState(processIdentifier: source.processIdentifier, windowIdentifier: source.statusWindowIdentifier! + 1,
+          frame: ItemFrame(x: x + 1918, y: row.y, width: 34, height: 24), isOnscreen: true, menuBarRow: row),
+      ]
+    }
+    func plan(x: Double) throws -> [ClassifiedSourceItem] {
+      try NativeMenuBarController.validateConcealment(items, allowedKeys: ["example.hidden"],
+        boundary: ItemFrame(x: x, y: 7.5, width: 2, height: 22), safeFrame: safe, displayFrame: display,
+        statusWindows: windows, restoringClipped: ["example.left", "example.right"])
+    }
+    #expect(try plan(x: 1131).map(\.observation.statusWindowIdentifier) == [20, 10])
+    #expect(throws: (any Error).self) { try plan(x: 1000) }
   }
 
   @Test("The restored Menu Bar icon must be visible on every original row before accepting concealment")
@@ -795,13 +826,14 @@ struct NativeGeometryTests {
     let restored = [window(10, row: main), window(11, row: external)]
     func verified(_ current: [StatusWindowState]) -> Bool {
       NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: current,
-        items: [], concealedSources: [:], restoredOwner: 100) != nil
+        items: [], concealedSources: [:], restoredOwners: [100]) != nil
     }
     #expect(verified(restored))
     #expect(!verified(before))
     #expect(!verified([restored[0]]))
     #expect(!verified([restored[0], window(11, row: external, visible: false)]))
     #expect(!verified([restored[0], window(11, row: main)]))
+    #expect(!verified([window(10, row: external), restored[1]]))
     #expect(!verified([restored[0], window(12, row: external)]))
   }
 

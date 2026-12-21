@@ -130,7 +130,7 @@ final class AppModel: ObservableObject {
     }
   }
   private var hasAcceptedSnapshot = false
-  private var savedMenuBarAtLaunch: Set<String> = []
+  private var savedMenuBarKeys: Set<String> = []
   private var previousItems: [ClassifiedSourceItem] = []
   private var hiddenSourceRepairs: [String: HiddenSourceRepair] = [:]
 
@@ -152,9 +152,9 @@ final class AppModel: ObservableObject {
     loginEnabled = loginItemStatus.isEnabled
     do {
       layout = try store?.load() ?? SavedLayout()
-      // Discovery also appends new items to Menu Bar. Only a preexisting
-      // assignment can authorize restoring a clipped source during Resume.
-      savedMenuBarAtLaunch = Set(layout.items.filter { $0.placement == .menuBar }.map(\.id))
+      // Discovery also appends new items. Only saved or explicitly requested
+      // assignments can authorize restoring a clipped source.
+      savedMenuBarKeys = Set(layout.items.filter { $0.placement == .menuBar }.map(\.id))
     }
     catch {
       recoveryRequired = true
@@ -669,14 +669,15 @@ final class AppModel: ObservableObject {
     let verifiedVisible = changes.isEmpty && hiddenSourceRepairs.isEmpty
       ? [] : Self.verifiedVisibleSourceKeys(observed, inspection: inspection)
     let reviewChanges = changes.filter(\.requiresReview)
-    if waitingForDisplayInventory, !reviewChanges.isEmpty,
+    if waitingForDisplayInventory, inspection.expandedBoundary == nil || !reviewChanges.isEmpty,
       reviewChanges.allSatisfy({ $0.isRankedSibling && $0.windowReplaced
         && $0.change.kind != .removed && !$0.survivorsRekeyed }),
       !observed.contains(where: { item in
         inspection.items[item.observation.runtimeID]?.behindBoundary == true
           && (!isManageable(item) || !hidden.contains(item.identity.persistentKey ?? ""))
       }) {
-      // A new display's mirror cannot prove which ranked sibling owns the saved key.
+      // Keep the previous inventory until the divider can be located. A
+      // replacement mirror alone also cannot prove a ranked sibling's key.
       scanComplete = false
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return
@@ -686,10 +687,13 @@ final class AppModel: ObservableObject {
     if let order = inspection.menuBarOrder, menuBarPreviewOrder != order { menuBarPreviewOrder = order }
     // Polling diff: hidden sources rebind, other additions reconcile, and
     // ambiguous identities stop for review, including during recovery.
+    let returning = reviewChanges.isEmpty
+      ? stageMenuBarReturns(in: prepared, inspection: inspection, verifiedVisible: verifiedVisible) : []
     let triggers = changes.filter {
       $0.requiresReveal(known: known, hidden: hidden, verifiedVisible: verifiedVisible)
+        && $0.key.map(returning.contains) != true
     }
-    if !triggers.isEmpty && !stageMenuBarReturns(triggers, in: prepared, inspection: inspection) {
+    if !triggers.isEmpty {
       let needsReview = !reviewChanges.isEmpty
       let affected = triggers.compactMap { $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier }
       if needsReview {
@@ -719,25 +723,40 @@ final class AppModel: ObservableObject {
     repairReturnedHiddenSources(changes, inspection: inspection, hidden: hidden, verifiedVisible: verifiedVisible)
   }
 
-  // Keep the divider expanded while a pending menu returns. A relaunched Menu
-  // Bar item gets a window-bound move, never a trusted hidden assignment.
-  private func stageMenuBarReturns(_ triggers: [KeyedChange], in prepared: PreparedInventory,
-    inspection: NativeMenuBarController.Inspection) -> Bool {
-    guard concealed, scanComplete, !recoveryRequired, !waitingForDisplayInventory else { return false }
+  // A protected timeout for another app need not reveal the section. Dispatch
+  // still waits for a complete scan, verified display geometry and closed menus.
+  private func stageMenuBarReturns(in prepared: PreparedInventory,
+    inspection: NativeMenuBarController.Inspection, verifiedVisible: Set<String>) -> Set<String> {
+    guard concealed, layoutReadiness != .unavailable, !recoveryRequired,
+      inspection.expandedBoundary != nil else { return [] }
+    let candidates = prepared.changes.filter { change in
+      guard change.isSourceReturn, let key = change.key else { return false }
+      return prepared.known.contains(key) && !prepared.hidden.contains(key)
+        && !verifiedVisible.contains(key) && deferredPlacements.requests[key] == nil
+    }
+    guard !candidates.isEmpty else { return [] }
     let current = InventoryIndex(prepared.observed)
-    var returns: [String: HiddenSourceRepair] = [:]
-    for change in triggers {
-      guard change.change.kind == .created || change.change.kind == .processReplaced,
-        !change.requiresReview, let key = change.key, prepared.known.contains(key), !prepared.hidden.contains(key),
-        deferredPlacements.requests[key] == nil, let item = current[key],
+    var returns = Set<String>()
+    for change in candidates {
+      guard let key = change.key, let item = current[key],
         item.observation.runtimeID == change.change.currentRuntimeID,
         NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
-          windows: prepared.statusWindows) else { return false }
-      returns[key] = HiddenSourceRepair(source: item, toHidden: false)
+          windows: prepared.statusWindows) else { continue }
+      if change.change.kind == .runtimeMetadataChanged, let pending = hiddenSourceRepairs[key] {
+        // AX follows the active display's mirror. Keep the retry budget, and
+        // reject an unexplained window swap during an existing repair.
+        guard waitingForDisplayInventory, !pending.toHidden,
+          NativeMenuBarController.preservesSourceIdentity(original: pending.source, current: item) else { continue }
+        hiddenSourceRepairs[key]?.source = item
+      } else {
+        hiddenSourceRepairs[key] = HiddenSourceRepair(source: item, toHidden: false)
+      }
+      returns.insert(key)
     }
-    hiddenSourceRepairs.merge(returns) { _, replacement in replacement }
-    modelLog.notice("keeping the divider expanded for \(returns.count) returning Menu Bar items")
-    return true
+    if !returns.isEmpty {
+      modelLog.notice("keeping the divider expanded for \(returns.count) returning Menu Bar items")
+    }
+    return returns
   }
 
   func repairReturnedHiddenSources(_ changes: [KeyedChange], inspection: NativeMenuBarController.Inspection,
@@ -920,7 +939,7 @@ final class AppModel: ObservableObject {
   }
 
   @MainActor struct HiddenSourceRepair {
-    let source: ClassifiedSourceItem
+    var source: ClassifiedSourceItem
     var toHidden = true
     private(set) var attempts = 0
     private(set) var notBefore = Date.distantPast
@@ -1139,8 +1158,7 @@ final class AppModel: ObservableObject {
 
   private func resumeLayout(recovering: Bool = false, fromDropdown: Bool = false) {
     runLayoutOperation(recovering: recovering, fromDropdown: fromDropdown) { failure in
-      try await self.applyAndConceal(menuBarMoves: .only([]),
-        restoringClipped: self.savedMenuBarAtLaunch, markFailure: failure)
+      try await self.applyAndConceal(menuBarMoves: .only([]), markFailure: failure)
     }
   }
 
@@ -1471,26 +1489,28 @@ final class AppModel: ObservableObject {
     let placements: [SavedItem]
     let keepingVisible: Set<String>
     let fixedVisible: Set<String>
+    let restoringClipped: Set<String>
     let reorder: Bool
 
-    init(_ layout: SavedLayout, menuBarMoves: MenuBarMoves) {
+    init(_ layout: SavedLayout, menuBarMoves: MenuBarMoves, savedMenuBarKeys: Set<String> = []) {
       let visible = layout.items.filter { $0.placement == .menuBar }
       let movable = visible.filter { menuBarMoves.allows($0.id) }
       placements = layout.items.filter { $0.placement != .menuBar } + movable
       keepingVisible = Set(visible.map(\.id))
       fixedVisible = keepingVisible.subtracting(movable.map(\.id))
+      restoringClipped = layout.hiddenKeys.isEmpty ? []
+        : keepingVisible.intersection(savedMenuBarKeys).union(movable.map(\.id))
       reorder = !movable.isEmpty
     }
   }
 
   private func applyAndConceal(menuBarMoves: MenuBarMoves, layout requested: SavedLayout? = nil,
-    restoringClipped: Set<String> = [],
     markFailure: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
     applyingFullLayout = true
     defer { applyingFullLayout = false }
     let layout = requested ?? self.layout
     reapplyNotBefore = nil
-    let plan = LayoutMovePlan(layout, menuBarMoves: menuBarMoves)
+    let plan = LayoutMovePlan(layout, menuBarMoves: menuBarMoves, savedMenuBarKeys: savedMenuBarKeys)
     try await native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
       hiddenKeys: layout.hiddenKeys, inventoryRefused: markFailure)
     markFailure(.init(.operationInventory))
@@ -1498,7 +1518,8 @@ final class AppModel: ObservableObject {
     if case .only = menuBarMoves {
       for saved in plan.placements where saved.placement == .menuBar {
         let key = saved.id
-        guard let item = liveItem(key), native.isClipped(item.observation) else { continue }
+        guard let item = liveItem(key),
+          native.clippingPreventsPlacement(item, restoringClipped: plan.restoringClipped) else { continue }
         throw AppError.message("\(name(for: key)): \(L("macOS has clipped this item. Free some menu-bar space, then retry moving it to Menu Bar."))")
       }
     }
@@ -1512,9 +1533,8 @@ final class AppModel: ObservableObject {
         let behind = inspection.behindBoundary
         let clipped = inspection.isClipped
         modelLog.notice("apply \(saved.id, privacy: .public) toHidden=\(hidden) behind=\(String(describing: behind), privacy: .public) clipped=\(clipped)")
-        if hidden && clipped { return false }
-        // Already-clipped, unassigned items cannot be dragged. The native guard
-        // still rejects any visible protected/unassigned item in the hidden section.
+        // Only final concealment can safely rebind a clipped Menu Bar source.
+        if clipped { return false }
         if hidden ? behind == true : behind != true { return false }
         markFailure(.init(.sourcePlacement))
         do { try await self.native.move(item, toHidden: hidden) }
@@ -1561,7 +1581,7 @@ final class AppModel: ObservableObject {
         self.native.reveal()
       } else {
         self.lastCompleteStatusWindows = try await self.native.conceal(allowedKeys: hidden,
-          restoringClipped: restoringClipped.intersection(plan.keepingVisible),
+          restoringClipped: plan.restoringClipped,
           readSourceStatusWindows: self.inventoryService.readSources)
       }
       self.concealed = self.native.isConcealed
@@ -2056,6 +2076,7 @@ final class AppModel: ObservableObject {
       let reset = SavedLayout(rowCapacity: layout.rowCapacity)
       try store?.save(reset)
       layout = reset; recoveryRequired = false
+      savedMenuBarKeys.removeAll()
       undoManager.removeAllActions(); message = nil; refresh()
     } catch { message = L("Could not save layout. Check available disk space and folder permissions.") }
   }
@@ -2070,6 +2091,8 @@ final class AppModel: ObservableObject {
     }
     layout = next
     guard persist() else { return false }
+    savedMenuBarKeys.formUnion(previous.hiddenKeys)
+    savedMenuBarKeys.formIntersection(next.items.filter { $0.placement == .menuBar }.map(\.id))
     if undoable {
       // Keep the original scope through successive Undo/Redo registrations.
       let orderKeys = originalKeys ?? Set(items.filter { isManageable($0) }.compactMap(\.identity.persistentKey))

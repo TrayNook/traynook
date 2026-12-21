@@ -1124,7 +1124,8 @@ struct ConcealmentRecoveryTests {
   }
 
   @Test("Only a verified Menu Bar relaunch beyond the divider gets a selective move",
-    arguments: ["relaunch", "restart", "dropdown", "visibleAgain", "windowChanged", "visibleMirror", "unknown"])
+    arguments: ["relaunch", "restart", "recreated", "sameWindow", "slowPeer", "displayChanged", "displayPending",
+      "unsettledDisplay", "dropdown", "visibleAgain", "windowChanged", "visibleMirror", "unknown"])
   func menuBarRelaunchBehindDivider(_ scenario: String) async throws {
     let fixture = Fixture()
     defer { fixture.close() }
@@ -1133,7 +1134,7 @@ struct ConcealmentRecoveryTests {
     let saved = model.layout
     let peer = try #require(model.items.first)
     var previous = scenario == "restart" ? model.items : [peer]
-    func poll(visible: Bool = false, window: UInt32 = 200) {
+    func poll(visible: Bool = false, window: UInt32 = 200, settled: Bool = true) {
       let x = visible ? 1200.0 : -1031.0
       let returned = RawSourceItemObservation(runtimeID: "200:0", processIdentifier: 200,
         bundleIdentifier: "example.bar", applicationName: "Fixture", role: "AXMenuBarItem",
@@ -1152,12 +1153,43 @@ struct ConcealmentRecoveryTests {
         "fixture:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
         "200:0": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: visible),
       ], expandedBoundary: ItemFrame(x: -790, y: 7.5, width: 1922, height: 22))
-      model.applyInventory(prepared, inspection: inspection)
-      previous = observed
+      model.applyInventory(prepared, inspection: settled ? inspection : .init(setupMessage: nil, items: [:]))
+      if settled { previous = observed }
     }
-    let waiting = ["dropdown", "visibleAgain", "windowChanged"].contains(scenario)
+    func changeDisplay() {
+      model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+      #expect(model.acceptScanStatus(fixture.snapshot()))
+      #expect(!model.canEdit)
+    }
+    let waiting = ["dropdown", "visibleAgain", "windowChanged", "displayPending"].contains(scenario)
     if waiting { model.dropdownOpened() }
+    if scenario == "recreated" { poll(visible: true, window: 199) }
+    if scenario == "sameWindow" { poll(visible: true) }
+    if scenario == "displayChanged" { changeDisplay() }
+    if scenario == "unsettledDisplay" {
+      model.items = previous
+      changeDisplay()
+      poll(settled: false)
+      #expect(model.concealed && !model.canEdit)
+      #expect(model.items == previous && model.pendingPlacementKeys.isEmpty)
+      #expect(model.acceptScanStatus(fixture.snapshot()))
+    }
+    if scenario == "slowPeer" {
+      #expect(model.acceptScanStatus(TimeoutInventory.snapshot()))
+      #expect(model.usingProtectedTimeouts)
+    }
     poll()
+    if scenario == "slowPeer" {
+      #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+      #expect(model.diagnosticsReport().hiddenSourceRepairs.first?.attempts == 0)
+      #expect(model.acceptScanStatus(fixture.snapshot()))
+      poll()
+    }
+    if scenario == "sameWindow" {
+      #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+      #expect(model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
+      return
+    }
     if ["visibleMirror", "unknown"].contains(scenario) {
       #expect(!model.concealed && model.reapplyNotBefore != nil)
       #expect(model.pendingPlacementKeys.isEmpty)
@@ -1168,9 +1200,10 @@ struct ConcealmentRecoveryTests {
       #expect(model.pendingPlacementKeys.isEmpty)
       #expect(model.diagnosticsReport().hiddenSourceRepairs.first?.attempts == 0)
       model.dropdownClosed()
+      if scenario == "displayPending" { changeDisplay() }
       let visible = scenario == "visibleAgain"
-      poll(visible: visible, window: scenario == "windowChanged" ? 202 : 200)
-      if scenario != "dropdown" {
+      poll(visible: visible, window: ["windowChanged", "displayPending"].contains(scenario) ? 202 : 200)
+      if scenario == "windowChanged" || visible {
         #expect(model.concealed == visible)
         #expect(model.pendingPlacementKeys.isEmpty)
         #expect(model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
