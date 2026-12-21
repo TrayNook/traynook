@@ -10,6 +10,29 @@ struct SelectivePlacementTests {
   private let display = ItemFrame(x: 0, y: 0, width: 1440, height: 900)
   private let boundary = ItemFrame(x: -1560, y: 0, width: 2562, height: 24)
 
+  @Test("An automatic Menu Bar return needs one offscreen AX binding beyond the active divider")
+  func verifiesOffscreenReturn() {
+    let source = item("example.source", x: -1600, onscreen: false, window: 10)
+    func window(_ id: UInt32, pid: Int32 = 100, x: Double = -1600, visible: Bool = false) -> StatusWindowState {
+      StatusWindowState(processIdentifier: pid, windowIdentifier: id,
+        frame: ItemFrame(x: x, y: 0, width: 24, height: 24), isOnscreen: visible)
+    }
+    let bound = window(10)
+    #expect(NativeMenuBarController.isOffscreenReturn(source, boundary: boundary, windows: [bound]))
+    #expect(!NativeMenuBarController.isOffscreenReturn(source, boundary: nil, windows: [bound]))
+    for windows: [StatusWindowState]? in [nil, [], [bound, bound], [window(11)], [window(10, pid: 101)],
+      [window(10, x: -1700)], [window(10, visible: true)], [bound, window(11, x: 2000, visible: true)]] {
+      #expect(!NativeMenuBarController.isOffscreenReturn(source, boundary: boundary, windows: windows))
+    }
+    for other in [item("example.source", x: -1600, onscreen: false),
+      item("example.source", x: -1600, window: 10),
+      item("example.source", x: -1600, y: 24, onscreen: false, window: 10),
+      item("example.source", x: -1570, onscreen: false, window: 10),
+      item("com.apple.controlcenter", x: -1600, onscreen: false, window: 10)] {
+      #expect(!NativeMenuBarController.isOffscreenReturn(other, boundary: boundary, windows: [bound]))
+    }
+  }
+
   @Test("A returning source goes before the leftmost visible item, including protected system items")
   func choosesLeftmostVisibleSource() throws {
     let source = item("example.source", x: -1600)

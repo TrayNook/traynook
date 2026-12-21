@@ -1123,6 +1123,69 @@ struct ConcealmentRecoveryTests {
     }
   }
 
+  @Test("Only a verified Menu Bar relaunch beyond the divider gets a selective move",
+    arguments: ["relaunch", "restart", "dropdown", "visibleAgain", "windowChanged", "visibleMirror", "unknown"])
+  func menuBarRelaunchBehindDivider(_ scenario: String) async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    if scenario == "unknown" { model.layout.items.removeLast() }
+    let saved = model.layout
+    let peer = try #require(model.items.first)
+    var previous = scenario == "restart" ? model.items : [peer]
+    func poll(visible: Bool = false, window: UInt32 = 200) {
+      let x = visible ? 1200.0 : -1031.0
+      let returned = RawSourceItemObservation(runtimeID: "200:0", processIdentifier: 200,
+        bundleIdentifier: "example.bar", applicationName: "Fixture", role: "AXMenuBarItem",
+        frame: ItemFrame(x: x, y: 6.5, width: 34, height: 24), actions: ["AXPress"],
+        metadata: LiveAccessibilityMetadata(), observedOrder: 1, isOnscreen: visible, statusWindowIdentifier: window)
+      let observed = IdentityAssessor().classify([peer.observation, returned])
+      let windows = [fixture.windows[0],
+        StatusWindowState(processIdentifier: 200, windowIdentifier: window,
+          frame: ItemFrame(x: x, y: 0, width: 34, height: 37), isOnscreen: visible),
+        StatusWindowState(processIdentifier: 200, windowIdentifier: 201,
+          frame: ItemFrame(x: 887, y: -356, width: 34, height: 24), isOnscreen: scenario == "visibleMirror")]
+      let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: windows,
+        changes: AppModel.keyedChanges(from: previous, to: observed),
+        known: Set(saved.items.map(\.id)), hidden: saved.hiddenKeys)
+      let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
+        "fixture:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
+        "200:0": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: visible),
+      ], expandedBoundary: ItemFrame(x: -790, y: 7.5, width: 1922, height: 22))
+      model.applyInventory(prepared, inspection: inspection)
+      previous = observed
+    }
+    let waiting = ["dropdown", "visibleAgain", "windowChanged"].contains(scenario)
+    if waiting { model.dropdownOpened() }
+    poll()
+    if ["visibleMirror", "unknown"].contains(scenario) {
+      #expect(!model.concealed && model.reapplyNotBefore != nil)
+      #expect(model.pendingPlacementKeys.isEmpty)
+      return
+    }
+    #expect(model.concealed)
+    if waiting {
+      #expect(model.pendingPlacementKeys.isEmpty)
+      #expect(model.diagnosticsReport().hiddenSourceRepairs.first?.attempts == 0)
+      model.dropdownClosed()
+      let visible = scenario == "visibleAgain"
+      poll(visible: visible, window: scenario == "windowChanged" ? 202 : 200)
+      if scenario != "dropdown" {
+        #expect(model.concealed == visible)
+        #expect(model.pendingPlacementKeys.isEmpty)
+        #expect(model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
+        return
+      }
+    }
+    #expect(model.concealed)
+    #expect(model.reapplyNotBefore == nil)
+    #expect(model.pendingPlacementKeys == ["example.bar"])
+    #expect(model.diagnosticsReport().automaticPlacementBundles == ["example.bar"])
+    #expect(model.layout == saved)
+    model.reveal()
+    await Task.yield()
+  }
+
   @Test("A visible hidden-app restart queues only that source without revealing other icons")
   func returnedHiddenSourceQueuesIndividualRepair() async throws {
     let fixture = Fixture()

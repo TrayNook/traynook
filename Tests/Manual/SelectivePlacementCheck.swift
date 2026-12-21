@@ -206,7 +206,7 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
     do {
       _ = try launch("Anchor")
       _ = try launch("Sentinel")
-      _ = try launch("Source")
+      let originalSource = try launch("Source")
       for role in ["Anchor", "Sentinel", "Source"] {
         try await wait("\(role) launch") { FileManager.default.fileExists(atPath: self.signal("\(role)-ready").path) }
       }
@@ -226,10 +226,31 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
       try Data().write(to: signal("watch-hidden"))
       try await wait("independent sentinel witness") { (self.readWitness()?.samples ?? 0) >= 3 }
       for cycle in 1...2 {
+        let relaunch = cycle == 2
+        if relaunch {
+          stage = "relaunch behind the expanded divider"
+          originalSource.terminate()
+          try await wait("source exit") { !originalSource.isRunning }
+          try FileManager.default.removeItem(at: signal("Source-ready"))
+          let replacement = try launch("Source")
+          try await wait("source relaunch") { FileManager.default.fileExists(atPath: self.signal("Source-ready").path) }
+          guard replacement.processIdentifier != originalSource.processIdentifier else {
+            throw PlacementFailure("The replacement must have a new process identifier.")
+          }
+          try await Task.sleep(for: .milliseconds(500))
+        }
         stage = "show \(cycle)"
         let before = try await snapshot()
-        let shown = try await place("Show \(cycle)", original: source("Source", in: before)) {
-          try await native.showWhileConcealed($0)
+        let target = try source("Source", in: before)
+        if relaunch {
+          guard fixtureIsOffscreen(target, in: before), native.isBehindBoundary(target) != true,
+            NativeMenuBarController.isOffscreenReturn(target,
+              boundary: native.inspect(before.items).expandedBoundary, windows: before.statusWindows) else {
+            throw PlacementFailure("The relaunched source was not bound beyond the expanded divider.")
+          }
+        }
+        let shown = try await place("Show \(cycle)", original: target) {
+          try await native.showWhileConcealed($0, returningMenuBarItem: relaunch)
         }
         let after = try await snapshot()
         let current = try source("Source", in: after)

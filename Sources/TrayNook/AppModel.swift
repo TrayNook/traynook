@@ -683,7 +683,7 @@ final class AppModel: ObservableObject {
     let triggers = changes.filter {
       $0.requiresReveal(known: known, hidden: hidden, verifiedVisible: verifiedVisible)
     }
-    if !triggers.isEmpty {
+    if !triggers.isEmpty && !stageMenuBarReturns(triggers, in: prepared, inspection: inspection) {
       let needsReview = !reviewChanges.isEmpty
       let affected = triggers.compactMap { $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier }
       if needsReview {
@@ -713,20 +713,57 @@ final class AppModel: ObservableObject {
     repairReturnedHiddenSources(changes, inspection: inspection, hidden: hidden, verifiedVisible: verifiedVisible)
   }
 
+  // Keep the divider expanded while a pending menu returns. A relaunched Menu
+  // Bar item gets a window-bound move, never a trusted hidden assignment.
+  private func stageMenuBarReturns(_ triggers: [KeyedChange], in prepared: PreparedInventory,
+    inspection: NativeMenuBarController.Inspection) -> Bool {
+    guard concealed, scanComplete, !recoveryRequired, !waitingForDisplayInventory else { return false }
+    let current = InventoryIndex(prepared.observed)
+    var returns: [String: HiddenSourceRepair] = [:]
+    for change in triggers {
+      guard change.change.kind == .created || change.change.kind == .processReplaced,
+        !change.requiresReview, let key = change.key, prepared.known.contains(key), !prepared.hidden.contains(key),
+        deferredPlacements.requests[key] == nil, let item = current[key],
+        item.observation.runtimeID == change.change.currentRuntimeID,
+        NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
+          windows: prepared.statusWindows) else { return false }
+      returns[key] = HiddenSourceRepair(source: item, toHidden: false)
+    }
+    hiddenSourceRepairs.merge(returns) { _, replacement in replacement }
+    modelLog.notice("keeping the divider expanded for \(returns.count) returning Menu Bar items")
+    return true
+  }
+
   func repairReturnedHiddenSources(_ changes: [KeyedChange], inspection: NativeMenuBarController.Inspection,
     hidden: Set<String>, verifiedVisible: Set<String>) {
     guard concealed, !recoveryRequired, !changes.isEmpty || !hiddenSourceRepairs.isEmpty else { return }
-    hiddenSourceRepairs = hiddenSourceRepairs.filter { key, repair in
-      guard hidden.contains(key), let item = liveItem(key), isManageable(item), repair.matches(item) else { return false }
-      return inspection.items[item.observation.runtimeID]?.behindBoundary != true
+    for (key, repair) in hiddenSourceRepairs {
+      guard let item = liveItem(key), hidden.contains(key) == repair.toHidden else {
+        hiddenSourceRepairs.removeValue(forKey: key)
+        continue
+      }
+      if repair.toHidden {
+        if !isManageable(item) || !repair.matches(item)
+          || inspection.items[item.observation.runtimeID]?.behindBoundary == true {
+          hiddenSourceRepairs.removeValue(forKey: key)
+        }
+      } else if verifiedVisible.contains(key) {
+        hiddenSourceRepairs.removeValue(forKey: key)
+      } else if !repair.matches(item) || repair.exhausted
+        || !NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
+          windows: lastCompleteStatusWindows) {
+        revealForInventoryRecovery(.identityChanged, affectedBundles: [Self.bundle(ofKey: key)])
+        return
+      }
     }
     for key in Self.hiddenSourceRepairKeys(changes, hidden: hidden, verifiedVisible: verifiedVisible) {
       if let item = liveItem(key), isManageable(item) { hiddenSourceRepairs[key] = HiddenSourceRepair(source: item) }
     }
     guard canApplyLayout, !dropdownShown, !native.hasPendingActivation else { return }
     let now = Date()
-    for key in hiddenSourceRepairs.keys.sorted() where verifiedVisible.contains(key) {
-      guard let repair = hiddenSourceRepairs[key], repair.canAttempt(now: now) else { continue }
+    for key in hiddenSourceRepairs.keys.sorted() {
+      guard let repair = hiddenSourceRepairs[key], repair.canAttempt(now: now),
+        repair.toHidden ? verifiedVisible.contains(key) : scanComplete else { continue }
       enqueuePlacement(key, automatic: true)
     }
   }
@@ -878,6 +915,7 @@ final class AppModel: ObservableObject {
 
   @MainActor struct HiddenSourceRepair {
     let source: ClassifiedSourceItem
+    var toHidden = true
     private(set) var attempts = 0
     private(set) var notBefore = Date.distantPast
 
@@ -894,7 +932,8 @@ final class AppModel: ObservableObject {
       return true
     }
 
-    func canAttempt(now: Date) -> Bool { attempts < 3 && now >= notBefore }
+    var exhausted: Bool { attempts >= 3 }
+    func canAttempt(now: Date) -> Bool { !exhausted && now >= notBefore }
 
     mutating func deferTransientFailure() { attempts = max(0, attempts - 1) }
   }
@@ -1219,6 +1258,7 @@ final class AppModel: ObservableObject {
       while !self.pendingPlacementKeys.isEmpty {
         try Task.checkCancellation()
         let keys = self.pendingPlacementKeys
+        let automatic = self.automaticPlacementKeys
         let requested = self.layout
         let visiblePlacements = self.pendingVisiblePlacements
         do {
@@ -1238,19 +1278,20 @@ final class AppModel: ObservableObject {
               // Only order verification remains for an already visible item.
               if !toHidden, self.placementInterruptions[saved.id, default: 0] > 0,
                 self.native.placementState(of: item).isVerifiedVisible { return false }
-              guard Self.takePlacementAttempt(automatic: self.automaticPlacementKeys.contains(saved.id),
+              guard Self.takePlacementAttempt(automatic: automatic.contains(saved.id),
                 repair: &self.hiddenSourceRepairs[saved.id], source: item, now: Date()) else { return false }
               failedSource = item
               let moved: ClassifiedSourceItem
               do {
                 moved = try await (toHidden
                   ? self.native.hideWhileConcealed(item)
-                  : self.native.showWhileConcealed(item, placement: visiblePlacements[saved.id] ?? .leftmost))
+                  : self.native.showWhileConcealed(item, placement: visiblePlacements[saved.id] ?? .leftmost,
+                    returningMenuBarItem: automatic.contains(saved.id)))
               } catch is CancellationError { throw CancellationError() }
               catch let error as NativeMenuActionError {
                 self.recordOperationFailure(error, context: "placement",
                   affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
-                if self.automaticPlacementKeys.contains(saved.id),
+                if automatic.contains(saved.id),
                   Self.deferAutomaticPlacementFailure(error, repair: &self.hiddenSourceRepairs[saved.id]) {
                   deferredWarnings.append(error.localizedDescription)
                   failedSource = nil
@@ -1284,14 +1325,18 @@ final class AppModel: ObservableObject {
                 throw NativeMenuActionError.inventoryUnavailable
               }
             }, reorder: {
-              if requested.items.contains(where: { keys.contains($0.id) && $0.placement == .menuBar }) {
-                try await self.synchronizeMenuBarOrder(self.menuBarItems(in: requested), allowing: .only(keys))
+              let explicit = keys.subtracting(automatic)
+              if requested.items.contains(where: { explicit.contains($0.id) && $0.placement == .menuBar }) {
+                try await self.synchronizeMenuBarOrder(self.menuBarItems(in: requested), allowing: .only(explicit))
               }
             })
             warnings += batchWarnings + deferredWarnings
             self.concealed = self.native.isConcealed
             self.message = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
           } else {
+            // A lifecycle repair must never turn into a full Apply if the
+            // native state changed between enqueueing and dispatch.
+            guard automatic.isEmpty else { throw NativeMenuActionError.inventoryUnavailable }
             let restoring = Set(requested.items.filter { keys.contains($0.id) && $0.placement == .menuBar }.map(\.id))
             try await self.applyAndConceal(menuBarMoves: .only(restoring), layout: requested)
           }

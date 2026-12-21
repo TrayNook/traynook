@@ -124,6 +124,11 @@ display, first make a window on a wider display active and leave input idle.
 Keep the original icons in their current order and compare both rows
 after fixture cleanup.
 
+The second placement cycle restarts its source behind the expanded
+separator. It verifies that the new process can return to Menu Bar while
+the sentinel stays hidden. To replay the inventory decisions with synthetic
+windows, run `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'menuBarRelaunchBehindDivider|verifiesOffscreenReturn'`.
+
 To check the packaged dropdown and native-menu flow using a read-only copy of
 your saved layout:
 
