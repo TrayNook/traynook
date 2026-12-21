@@ -135,29 +135,56 @@ struct AppModelInventoryTests {
     #expect(AppModel.concealmentRefusal(lastVerified: [original], current: nil, unsafeScans: 1) == .unsafeGeometry)
   }
 
-  @Test("Only visible lifecycle returns of saved hidden identities request individual repair")
+  @Test("Only one bound offscreen Control Center window may shift one point during discovery failure")
+  func controlCenterShiftRequiresStablePeers() {
+    func source(_ bundle: String, _ id: UInt32 = 10) -> ClassifiedSourceItem {
+      IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "100:0", processIdentifier: 100,
+        bundleIdentifier: bundle, applicationName: nil, role: "AXMenuBarItem",
+        frame: ItemFrame(x: 1350, y: 0, width: 32, height: 24), actions: [],
+        metadata: LiveAccessibilityMetadata(), observedOrder: 0, isOnscreen: false,
+        statusWindowIdentifier: id)])[0]
+    }
+    func window(_ x: Double, id: UInt32 = 10, pid: Int32 = 100, y: Double = 0,
+      visible: Bool = false) -> StatusWindowState {
+      StatusWindowState(processIdentifier: pid, windowIdentifier: id,
+        frame: ItemFrame(x: x, y: y, width: 32, height: 24), isOnscreen: visible)
+    }
+    let control = source("com.apple.controlcenter")
+    let peer = window(-1000, id: 20, pid: 200)
+    func refusal(_ windows: [StatusWindowState], sources: [ClassifiedSourceItem]) -> DiagnosticHistory.ConcealmentRefusal? {
+      AppModel.concealmentRefusal(lastVerified: [window(1350), peer], current: windows,
+        unsafeScans: 0, sources: sources)
+    }
+    let shifted = [window(1351), peer]
+    #expect(refusal(shifted, sources: [control]) == nil)
+    #expect(refusal(shifted, sources: [source("example.timer")]) == .geometryChanged)
+    #expect(refusal(shifted, sources: [source("com.apple.controlcenter", 11)]) == .geometryChanged)
+    #expect(refusal(shifted, sources: [control, control]) == .geometryChanged)
+    #expect(refusal([window(1352), peer], sources: [control]) == .geometryChanged)
+    #expect(refusal([window(1350, y: 1), peer], sources: [control]) == .geometryChanged)
+    #expect(refusal([window(1351, visible: true), peer], sources: [control]) == .visibilityChanged)
+    #expect(refusal([window(1351), window(1100, id: 20, pid: 200, visible: true)],
+      sources: [control]) == .visibilityChanged)
+    #expect(refusal([window(1351), window(-1000, id: 20, pid: 201)], sources: [control]) == .ownerChanged)
+  }
+
+  @Test("Only lifecycle returns of saved hidden identities qualify for a placement check")
   func returnedHiddenSourcesNeedPlacementRepair() {
     let assessor = IdentityAssessor()
     let original = assessor.classify([item(identifier: "primary", window: 10)])
     let returned = assessor.classify([item(pid: 30, identifier: "primary", x: 1300, window: 20)])
     let restart = AppModel.keyedChanges(from: original, to: returned)
-    #expect(AppModel.hiddenSourceRepairKeys(restart, hidden: hidden,
-      verifiedVisible: ["example.timer"]) == ["example.timer"])
-    #expect(AppModel.hiddenSourceRepairKeys(restart, hidden: hidden, verifiedVisible: []) == [])
-    #expect(AppModel.hiddenSourceRepairKeys(restart, hidden: [],
-      verifiedVisible: ["example.timer"]) == [])
+    #expect(AppModel.returnedHiddenKeys(restart, hidden: hidden) == ["example.timer"])
+    #expect(AppModel.returnedHiddenKeys(restart, hidden: []) == [])
 
     let reappeared = AppModel.keyedChanges(from: [], to: assessor.classify([item(bundle: "example.known", pid: 31)]))
-    #expect(AppModel.hiddenSourceRepairKeys(reappeared, hidden: hidden,
-      verifiedVisible: ["example.known"]) == ["example.known"])
+    #expect(AppModel.returnedHiddenKeys(reappeared, hidden: hidden) == ["example.known"])
     let drag = AppModel.keyedChanges(from: returned,
       to: assessor.classify([item(pid: 30, identifier: "primary", x: 1400, window: 20)]))
-    #expect(AppModel.hiddenSourceRepairKeys(drag, hidden: hidden,
-      verifiedVisible: ["example.timer"]) == [])
+    #expect(AppModel.returnedHiddenKeys(drag, hidden: hidden) == [])
     let recreated = AppModel.keyedChanges(from: original,
       to: assessor.classify([item(identifier: "primary", x: 1300, window: 21)]))
-    #expect(AppModel.hiddenSourceRepairKeys(recreated, hidden: hidden,
-      verifiedVisible: ["example.timer"]) == ["example.timer"])
+    #expect(AppModel.returnedHiddenKeys(recreated, hidden: hidden) == ["example.timer"])
   }
 
   @Test("Individual lifecycle repair requires an onscreen bound native window")

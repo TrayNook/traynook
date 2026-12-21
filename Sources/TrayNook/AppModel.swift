@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
   private var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
   private var automaticPlacementKeys: Set<String> = []
   @Published var concealed = false
+  @Published private(set) var visibleMirrorKeys = Set<String>()
   @Published private(set) var nativeSetupMessage: String?
   @Published private var nativeItemStates: [String: NativeMenuBarController.ItemInspection] = [:]
   @Published private(set) var menuBarPreviewOrder: NativeMenuBarController.PreviewMenuBarOrder?
@@ -55,6 +56,8 @@ final class AppModel: ObservableObject {
   private var incompleteScans = 0
   private var lastCompleteStatusWindows: [StatusWindowState]?
   private var waitingForDisplayInventory = false
+  private var rankedDisplayCandidate: RankedDisplayBindings?
+  private var rankedDisplayScans = 0
   private var displayChangeRevision = 0
   private var operationDisplayRevision = 0
   private var canFollowActiveRow = false
@@ -167,9 +170,12 @@ final class AppModel: ObservableObject {
       self.inventoryService.cancelSourceRead()
       self.cancelPanelWatch()
       self.concealed = false
+      self.visibleMirrorKeys.removeAll()
       self.hiddenSourceRepairs.removeAll()
       self.lastCompleteStatusWindows = nil
       self.waitingForDisplayInventory = false
+      self.rankedDisplayCandidate = nil
+      self.rankedDisplayScans = 0
       if self.nativeSetupMessage != nil { self.nativeSetupMessage = nil }
       if !self.nativeItemStates.isEmpty { self.nativeItemStates = [:] }
     }
@@ -471,6 +477,7 @@ final class AppModel: ObservableObject {
     let granted = currentAccessibilityPermission()
     if permissionGranted != granted { permissionGranted = granted }
     if granted, waitingForDisplayInventory {
+      rankedDisplayCandidate = nil
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return
     }
@@ -483,10 +490,10 @@ final class AppModel: ObservableObject {
     case .scanIncomplete: "accessibility scan incomplete"
     }
     let refusal = granted ? Self.concealmentRefusal(lastVerified: baseline, current: current,
-      unsafeScans: unsafeScans) : nil
+      unsafeScans: unsafeScans, sources: items) : nil
     if granted, refusal == nil {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
-      modelLog.notice("\(description, privacy: .public) with unchanged native sources; keeping items concealed")
+      modelLog.notice("\(description, privacy: .public) with verified native visibility; keeping items concealed")
       return
     }
     revealForInventoryRecovery(.inventoryUnavailable(cause, inspectionRefusal: granted ? inspectionRefusal : nil,
@@ -502,14 +509,14 @@ final class AppModel: ObservableObject {
   }
 
   static func canRetainConcealment(lastVerified: [StatusWindowState]?, current: [StatusWindowState]?,
-    unsafeScans: Int) -> Bool {
-    concealmentRefusal(lastVerified: lastVerified, current: current, unsafeScans: unsafeScans) == nil
+    unsafeScans: Int, sources: [ClassifiedSourceItem] = []) -> Bool {
+    concealmentRefusal(lastVerified: lastVerified, current: current, unsafeScans: unsafeScans, sources: sources) == nil
   }
 
   /// Diagnose the same full-window comparison that authorizes retention. A targeted
   /// inspection and this fallback can disagree for entirely different reasons.
   static func concealmentRefusal(lastVerified: [StatusWindowState]?, current: [StatusWindowState]?,
-    unsafeScans: Int) -> DiagnosticHistory.ConcealmentRefusal? {
+    unsafeScans: Int, sources: [ClassifiedSourceItem] = []) -> DiagnosticHistory.ConcealmentRefusal? {
     guard unsafeScans == 0 else { return .unsafeGeometry }
     guard let lastVerified, !lastVerified.isEmpty else { return .baselineUnavailable }
     guard let current, !current.isEmpty else { return .sourcesUnavailable }
@@ -517,11 +524,23 @@ final class AppModel: ObservableObject {
       current.allSatisfy({ $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable })
     else { return .invalidSources }
     guard current.count == lastVerified.count else { return .windowSetChanged }
+    var toleratedShift = false
     for (old, new) in zip(lastVerified, current) where old != new {
       if old.windowIdentifier != new.windowIdentifier { return .windowSetChanged }
       if old.processIdentifier != new.processIdentifier { return .ownerChanged }
       if old.isOnscreen != new.isOnscreen { return .visibilityChanged }
-      return .geometryChanged
+      // Control Center may round a hidden status window's horizontal position
+      // while changing extras. Keep the original baseline and check every peer.
+      guard !toleratedShift, !old.isOnscreen, old.menuBarRow == nil, new.menuBarRow == nil,
+        old.frame.isUsable, abs(old.frame.x - new.frame.x) <= 1, old.frame.y == new.frame.y,
+        old.frame.width == new.frame.width, old.frame.height == new.frame.height else { return .geometryChanged }
+      let matches = sources.filter { $0.observation.statusWindowIdentifier == old.windowIdentifier }
+      guard matches.count == 1, let item = matches.first, item.manageability.status == .protected,
+        item.observation.bundleIdentifier == "com.apple.controlcenter",
+        item.observation.processIdentifier == old.processIdentifier, item.observation.role == "AXMenuBarItem",
+        item.observation.isOnscreen == false, let frame = item.observation.frame,
+        NativeMenuBarController.selectedReturnFrameMatches(frame, window: old.frame) else { return .geometryChanged }
+      toleratedShift = true
     }
     return nil
   }
@@ -573,7 +592,7 @@ final class AppModel: ObservableObject {
   struct PreparedInventory {
     let observed: [ClassifiedSourceItem]
     let statusWindows: [StatusWindowState]?
-    let changes: [KeyedChange]
+    var changes: [KeyedChange]
     let known: Set<String>
     let hidden: Set<String>
   }
@@ -661,14 +680,12 @@ final class AppModel: ObservableObject {
       changes: changes, known: known, hidden: hidden)
   }
 
-  func applyInventory(_ prepared: PreparedInventory, inspection: NativeMenuBarController.Inspection) {
+  func applyInventory(_ inventorySample: PreparedInventory, inspection: NativeMenuBarController.Inspection) {
+    var prepared = inventorySample
     let observed = prepared.observed
-    let changes = prepared.changes
     let known = prepared.known
     let hidden = prepared.hidden
-    let verifiedVisible = changes.isEmpty && hiddenSourceRepairs.isEmpty
-      ? [] : Self.verifiedVisibleSourceKeys(observed, inspection: inspection)
-    let reviewChanges = changes.filter(\.requiresReview)
+    var reviewChanges = prepared.changes.filter(\.requiresReview)
     if waitingForDisplayInventory, inspection.expandedBoundary == nil || !reviewChanges.isEmpty,
       reviewChanges.allSatisfy({ $0.isRankedSibling && $0.windowReplaced
         && $0.change.kind != .removed && !$0.survivorsRekeyed }),
@@ -676,12 +693,30 @@ final class AppModel: ObservableObject {
         inspection.items[item.observation.runtimeID]?.behindBoundary == true
           && (!isManageable(item) || !hidden.contains(item.identity.persistentKey ?? ""))
       }) {
-      // Keep the previous inventory until the divider can be located. A
-      // replacement mirror alone also cannot prove a ranked sibling's key.
-      scanComplete = false
-      message = NativeMenuActionError.inventoryUnavailable.localizedDescription
-      return
+      // Keep the old bindings until two complete scans agree on the new
+      // row. If they cannot agree, fall through to explicit identity review.
+      let ready = scanComplete && inspection.expandedBoundary != nil
+      let candidate = ready ? rankedDisplayBindings(prepared, review: reviewChanges, inspection: inspection) : nil
+      if let candidate, candidate == rankedDisplayCandidate {
+        prepared.changes.removeAll { change in
+          change.windowReplaced && change.key.map { candidate.windows[$0] != nil } == true
+        }
+        reviewChanges = prepared.changes.filter(\.requiresReview)
+      } else {
+        rankedDisplayCandidate = candidate
+        if ready { rankedDisplayScans += 1 }
+        if !ready || rankedDisplayScans < 3 {
+          scanComplete = false
+          message = NativeMenuActionError.inventoryUnavailable.localizedDescription
+          return
+        }
+      }
     }
+    rankedDisplayCandidate = nil
+    rankedDisplayScans = 0
+    let changes = prepared.changes
+    let verifiedVisible = changes.isEmpty && hiddenSourceRepairs.isEmpty
+      ? [] : Self.verifiedVisibleSourceKeys(observed, inspection: inspection)
     if nativeSetupMessage != inspection.setupMessage { nativeSetupMessage = inspection.setupMessage }
     if nativeItemStates != inspection.items { nativeItemStates = inspection.items }
     if let order = inspection.menuBarOrder, menuBarPreviewOrder != order { menuBarPreviewOrder = order }
@@ -720,7 +755,23 @@ final class AppModel: ObservableObject {
     }
     lastCompleteStatusWindows = prepared.statusWindows
     validateConcealment(hidden: hidden) { inspection.items[$0.observation.runtimeID]?.behindBoundary }
+    if concealed, let boundary = inspection.expandedBoundary, let windows = prepared.statusWindows {
+      var mirrors = NativeMenuBarController.visibleHiddenMirrors(items: observed, hidden: hidden,
+        windows: windows, boundary: boundary)
+      if let promoted = native.pendingActivationBundleIdentifier { mirrors.remove(promoted) }
+      updateVisibleMirrors(mirrors)
+    }
     repairReturnedHiddenSources(changes, inspection: inspection, hidden: hidden, verifiedVisible: verifiedVisible)
+    if !visibleMirrorKeys.isEmpty { lastCompleteStatusWindows = nil }
+  }
+
+  private func updateVisibleMirrors(_ keys: Set<String>) {
+    guard keys != visibleMirrorKeys else { return }
+    let newlyVisible = keys.subtracting(visibleMirrorKeys)
+    visibleMirrorKeys = keys
+    guard !newlyVisible.isEmpty else { return }
+    modelLog.notice("Visible copy of \(newlyVisible.count) hidden items on another display; refreshing the divider")
+    native.refreshConcealedMirrors()
   }
 
   // A protected timeout for another app need not reveal the section. Dispatch
@@ -760,7 +811,7 @@ final class AppModel: ObservableObject {
   }
 
   func repairReturnedHiddenSources(_ changes: [KeyedChange], inspection: NativeMenuBarController.Inspection,
-    hidden: Set<String>, verifiedVisible: Set<String>) {
+    hidden: Set<String>, verifiedVisible: Set<String>, now: Date = Date()) {
     guard concealed, !recoveryRequired, !changes.isEmpty || !hiddenSourceRepairs.isEmpty else { return }
     for (key, repair) in hiddenSourceRepairs {
       guard let item = liveItem(key), hidden.contains(key) == repair.toHidden else {
@@ -768,8 +819,12 @@ final class AppModel: ObservableObject {
         continue
       }
       if repair.toHidden {
-        if !isManageable(item) || !repair.matches(item)
-          || inspection.items[item.observation.runtimeID]?.behindBoundary == true {
+        if !isManageable(item) || !repair.matches(item) {
+          hiddenSourceRepairs.removeValue(forKey: key)
+        } else if let deadline = repair.awaitingVisibilityUntil {
+          if now >= deadline { hiddenSourceRepairs.removeValue(forKey: key) }
+          else if verifiedVisible.contains(key) { hiddenSourceRepairs[key]?.awaitingVisibilityUntil = nil }
+        } else if inspection.items[item.observation.runtimeID]?.behindBoundary == true {
           hiddenSourceRepairs.removeValue(forKey: key)
         }
       } else if verifiedVisible.contains(key) {
@@ -781,11 +836,15 @@ final class AppModel: ObservableObject {
         return
       }
     }
-    for key in Self.hiddenSourceRepairKeys(changes, hidden: hidden, verifiedVisible: verifiedVisible) {
-      if let item = liveItem(key), isManageable(item) { hiddenSourceRepairs[key] = HiddenSourceRepair(source: item) }
+    for key in Self.returnedHiddenKeys(changes, hidden: hidden) {
+      guard hiddenSourceRepairs[key] == nil, let item = liveItem(key), isManageable(item),
+        let id = item.observation.statusWindowIdentifier, id > 0 else { continue }
+      // WindowServer can publish an offscreen window before the application
+      // orders it in. Watch that window for two normal polling intervals.
+      hiddenSourceRepairs[key] = HiddenSourceRepair(source: item,
+        awaitingVisibilityUntil: verifiedVisible.contains(key) ? nil : now.addingTimeInterval(7))
     }
     guard canApplyLayout, !dropdownShown, !native.hasPendingActivation else { return }
-    let now = Date()
     for key in hiddenSourceRepairs.keys.sorted() {
       guard let repair = hiddenSourceRepairs[key], repair.canAttempt(now: now),
         repair.toHidden ? verifiedVisible.contains(key) : scanComplete else { continue }
@@ -855,6 +914,7 @@ final class AppModel: ObservableObject {
     let granted = snapshot.permission == .granted
     let readiness = snapshot.layoutReadiness
     let usable = readiness != .unavailable
+    if readiness != .complete { rankedDisplayCandidate = nil }
     if permissionGranted != granted { permissionGranted = granted }
     // Polling must finish native inspection before re-enabling edits after recovery.
     if publishCompletion || layoutReadiness != readiness {
@@ -875,7 +935,7 @@ final class AppModel: ObservableObject {
     if permissionGranted, concealed, !busy,
       Date().timeIntervalSince(snapshot.capturedAt) <= 3,
       (Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows,
-        current: snapshot.statusWindows, unsafeScans: unsafeScans)
+        current: snapshot.statusWindows, unsafeScans: unsafeScans, sources: items)
         || canRetainConcealmentDuringAXTimeout(snapshot)) {
       incompleteScans = 0
       if wasComplete { modelLog.notice("incomplete scan with verified native visibility; keeping items concealed") }
@@ -941,6 +1001,7 @@ final class AppModel: ObservableObject {
   @MainActor struct HiddenSourceRepair {
     var source: ClassifiedSourceItem
     var toHidden = true
+    var awaitingVisibilityUntil: Date?
     private(set) var attempts = 0
     private(set) var notBefore = Date.distantPast
 
@@ -958,7 +1019,7 @@ final class AppModel: ObservableObject {
     }
 
     var exhausted: Bool { attempts >= 3 }
-    func canAttempt(now: Date) -> Bool { !exhausted && now >= notBefore }
+    func canAttempt(now: Date) -> Bool { awaitingVisibilityUntil == nil && !exhausted && now >= notBefore }
 
     mutating func deferTransientFailure() { attempts = max(0, attempts - 1) }
   }
@@ -1029,6 +1090,8 @@ final class AppModel: ObservableObject {
     incompleteScans = 0
     concealed = concealed || native.isConcealed
     waitingForDisplayInventory = concealed
+    rankedDisplayCandidate = nil
+    rankedDisplayScans = 0
     scanComplete = false
     if concealed {
       attemptedLaunchRestore = true
@@ -1225,6 +1288,11 @@ final class AppModel: ObservableObject {
 
   func retryPlacement(_ key: String, priorInterruptions: Int = 0) {
     guard canEditPlacement(key), let item = liveItem(key), isManageable(item) else { return }
+    if visibleMirrorKeys.contains(key), layout.hiddenKeys.contains(key) {
+      native.refreshConcealedMirrors()
+      refresh(showProgress: false)
+      return
+    }
     let menuBar = layout.items.filter { $0.placement == .menuBar }
     var visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost
     if let index = menuBar.firstIndex(where: { $0.id == key }), index > 0 {
@@ -1580,9 +1648,11 @@ final class AppModel: ObservableObject {
       if hidden.isEmpty {
         self.native.reveal()
       } else {
-        self.lastCompleteStatusWindows = try await self.native.conceal(allowedKeys: hidden,
+        let result = try await self.native.conceal(allowedKeys: hidden,
           restoringClipped: plan.restoringClipped,
           readSourceStatusWindows: self.inventoryService.readSources)
+        self.lastCompleteStatusWindows = result.baseline
+        self.updateVisibleMirrors(result.visibleMirrors)
       }
       self.concealed = self.native.isConcealed
     }, reorder: {
@@ -2088,6 +2158,10 @@ final class AppModel: ObservableObject {
     for (key, request) in deferredPlacements.requests
       where next.items.first(where: { $0.id == key })?.placement != request.destination {
       deferredPlacements.remove(key)
+    }
+    for key in previous.hiddenKeys.symmetricDifference(next.hiddenKeys) {
+      hiddenSourceRepairs.removeValue(forKey: key)
+      if visibleMirrorKeys.contains(key) { visibleMirrorKeys.remove(key) }
     }
     layout = next
     guard persist() else { return false }

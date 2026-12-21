@@ -383,6 +383,16 @@ final class NativeMenuBarController: NSObject {
     max(current, (displayWidths.filter { $0.isFinite && $0 > 0 }.max() ?? 0) + 2)
   }
 
+  /// Force AppKit to lay out all copies again without collapsing the hidden
+  /// section or dragging an item on a display AX cannot currently address.
+  func refreshConcealedMirrors() {
+    guard isConcealed, !isBusy, !hasPendingActivation, let separator else { return }
+    let widths = Self.displayBounds.map(\.width)
+    guard !widths.isEmpty else { return }
+    let minimum = Self.concealmentLength(current: 0, displayWidths: widths)
+    separator.length = separator.length > minimum ? max(minimum, separator.length - 1) : minimum + 1
+  }
+
   /// Packaged smoke uses only our controls and synthetic bindings, never native input.
   func verifyDisplayChangeBehavior(afterScreenChange: () -> Bool = { true }) -> Bool {
     guard !isBusy, !isConcealed, pendingActivation == nil, let separator else { return false }
@@ -871,7 +881,8 @@ final class NativeMenuBarController: NSObject {
   }
 
   @discardableResult func conceal(allowedKeys: Set<String>, restoringClipped: Set<String> = [],
-    readSourceStatusWindows: () async -> [StatusWindowState]? = { nil }) async throws -> [StatusWindowState]? {
+    readSourceStatusWindows: () async -> [StatusWindowState]? = { nil }) async throws
+    -> (baseline: [StatusWindowState]?, visibleMirrors: Set<String>) {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
     reveal(keepBoundaryVisible: true)
@@ -963,11 +974,39 @@ final class NativeMenuBarController: NSObject {
         items: items, concealedSources: concealedSourcePIDs,
         restoredOwners: Set(pending.map(\.observation.processIdentifier)))
       if !pending.isEmpty && baseline == nil { throw NativeMenuActionError.inventoryUnavailable }
-      return baseline
+      let mirrors = Self.visibleHiddenMirrors(items: items, hidden: Set(concealedSourcePIDs.keys),
+        windows: current, boundary: afterConcealment?.boundary)
+      return (baseline, mirrors)
     } catch {
       if token == generation || !isConcealed { reveal() }
       throw error
     }
+  }
+
+  /// AX binds the active row only. A second measured row can disprove
+  /// concealment for a singleton, but cannot identify a sibling or a drag target.
+  static func visibleHiddenMirrors(items: [ClassifiedSourceItem], hidden: Set<String>,
+    windows: [StatusWindowState]?, boundary: ItemFrame?) -> Set<String> {
+    guard let windows, let boundary, boundary.isUsable,
+      Set(windows.map(\.windowIdentifier)).count == windows.count else { return [] }
+    return Set(items.compactMap { item in
+      let source = item.observation
+      guard mayHide(item, allowedKeys: hidden), let key = item.identity.persistentKey,
+        key == source.bundleIdentifier, source.role == "AXMenuBarItem", source.processIdentifier > 0,
+        let id = source.statusWindowIdentifier, id > 0,
+        let primary = windows.first(where: { $0.windowIdentifier == id }),
+        primary.processIdentifier == source.processIdentifier, primary.menuBarRow == nil,
+        hiddenSide(primary.frame, boundary: boundary) == true else { return nil }
+      let visible = windows.contains { copy in
+        guard copy.processIdentifier == source.processIdentifier, copy.windowIdentifier > 0, copy.frame.isUsable,
+          copy.isOnscreen, let row = copy.menuBarRow, row.isUsable, row.contains(copy.frame),
+          copy.frame.width == primary.frame.width, copy.frame.y == row.y, copy.frame.height == row.height
+        else { return false }
+        return boundary.maxX <= row.minX || boundary.maxX > row.maxX
+          || boundary.y >= row.maxY || boundary.maxY <= row.y
+      }
+      return visible ? key : nil
+    })
   }
 
   static func verifiedConcealmentBaseline(before: [StatusWindowState]?, after: [StatusWindowState]?,
@@ -1191,8 +1230,35 @@ final class NativeMenuBarController: NSObject {
       hiddenSide(window.frame, boundary: boundary) == true,
       !onscreen || (outsideAllDisplays(frame, displays: displays)
         && outsideAllDisplays(window.frame, displays: displays)) else { return false }
-    return !windows.contains {
-      $0.processIdentifier == source.processIdentifier && $0.windowIdentifier != id && $0.isOnscreen
+    // The inactive copy can retain that same stale bit. Only a unique
+    // status-sized copy left of its own row and clear of *every* display
+    // can be disregarded. An unknown row or a real visible copy vetoes input.
+    let owned = windows.filter { $0.processIdentifier == source.processIdentifier }
+    return owned.allSatisfy { copy in
+      if copy.windowIdentifier == id || !copy.isOnscreen { return true }
+      let bounds = copy.frame
+      return copy.windowIdentifier > 0 && copy.menuBarRow == nil
+        && windows.filter { $0.windowIdentifier == copy.windowIdentifier }.count == 1
+        && owned.filter { $0.frame.y == bounds.y }.count == 1
+        && bounds.width == window.frame.width && bounds.height <= 2 * frame.height
+        && bounds.height >= frame.height / 2 && outsideAllDisplays(bounds, displays: displays)
+        && displays.filter { $0.minY == bounds.y && bounds.maxX <= $0.minX }.count == 1
+    }
+  }
+
+  /// Input must still target the verified window. An inactive copy can go
+  /// offscreen, but any new or moved onscreen copy invalidates the proof.
+  static func offscreenReturnStillMatches(_ item: ClassifiedSourceItem, boundary: ItemFrame,
+    verified: [StatusWindowState]?, live: [StatusWindow], displays: [CGRect]) -> Bool {
+    let source = item.observation
+    guard let verified, isOffscreenReturn(item, boundary: boundary, windows: verified, displays: displays),
+      let bound = matchingStatusWindow(for: source, in: live),
+      bound.binding.id == source.statusWindowIdentifier else { return false }
+    return live.allSatisfy { window in
+      guard window.binding.pid == source.processIdentifier, window.binding == bound.binding || window.isOnscreen
+      else { return true }
+      return verified.contains { $0.windowIdentifier == window.binding.id && $0.processIdentifier == source.processIdentifier
+        && $0.frame == window.frame && $0.isOnscreen == window.isOnscreen }
     }
   }
 
@@ -1267,7 +1333,7 @@ final class NativeMenuBarController: NSObject {
         throw MenuBarFailure(L("The menu bar changed before the action. Try again."))
       }
       try await moveTargeted(source: sourceWindow, anchor: anchor, fallback: fallback, token: token,
-        offscreenOrigin: returningMenuBarItem ? sourceFrame : nil)
+        offscreenReturn: returningMenuBarItem ? (prepared, sourceFrame) : nil)
       let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
       while ContinuousClock.now < deadline {
         try checkOperation(token)
@@ -2004,18 +2070,16 @@ final class NativeMenuBarController: NSObject {
 
   private func moveTargeted(source: StatusWindowBinding, anchor: StatusWindowBinding,
     fallback: StatusWindowBinding, token: Int, rightEdgeInHiddenSection: Bool? = nil,
-    offscreenOrigin: ItemFrame? = nil) async throws {
+    offscreenReturn: (StableTarget, ItemFrame)? = nil) async throws {
     try checkOperation(token)
     try requireIdleInput()
     // Never carry a snapshot across a suspension or an event delivery.
     let windows = statusWindows()
     let original = try statusWindowFrame(source, in: windows)
     let displays = Self.displayBounds
-    if let offscreenOrigin {
-      guard original == offscreenOrigin, !windows.contains(where: {
-        $0.binding.pid == source.pid && $0.isOnscreen
-          && ($0.binding != source || !Self.outsideAllDisplays($0.frame, displays: displays))
-      })
+    if let (target, origin) = offscreenReturn {
+      guard original == origin, Self.offscreenReturnStillMatches(target.item, boundary: target.environment.boundary,
+        verified: target.snapshot.statusWindows, live: windows, displays: displays)
       else { throw NativeMenuActionError.inventoryUnavailable }
     }
     let destination = try statusWindowFrame(anchor, in: windows)

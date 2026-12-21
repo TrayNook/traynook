@@ -42,7 +42,17 @@ Ranks are assumed stable across a relaunch
 (an application creates its items in code order), so a relaunched multi-item
 application rebinds its hidden siblings without revealing; an application that
 creates items in a different order on each launch would swap keys, and that
-case is accepted as unlikely until seen. An application growing from one item
+case is accepted as unlikely until seen.
+
+During display revalidation, two consecutive complete scans can confirm a
+replacement set of mirrors. All the owner's window IDs must change together.
+The process, AX traversal identities, sibling keys and saved visibility must
+agree across rows. The new bindings and divider must match on both scans.
+This restores editing without moving any siblings. If three complete scans
+with a located divider cannot confirm the set, TrayNook reveals for review.
+A proxy bound to an old window still fails the original window check.
+
+An application growing from one item
 to two re-keys its first item; the old entry stays as Not Running until the
 user forgets it. This replaces "indistinguishable
 siblings stay Ambiguous" for the rank case; truly indistinguishable siblings

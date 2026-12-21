@@ -204,10 +204,30 @@ func unrepresentedStatusWindows(
     return row
   }
   let activeRow = boundRows.first.flatMap { first in boundRows.allSatisfy { $0 == first } ? first : nil }
+  // A clipped primary has no measured row of its own. At this point raw AX
+  // observations don't yet carry window IDs, so establish the binding here.
+  func mirrorsClippedPrimary(_ mirror: StatusWindowObservation, on activeRow: ItemFrame) -> Bool {
+    let owner = mirror.processIdentifier
+    let sources = items.filter { $0.processIdentifier == owner }
+    let owned = windows.filter { $0.processIdentifier == owner }
+    guard sources.count == 1, let source = sources.first, source.role == "AXMenuBarItem",
+      let id = statusWindowIdentifier(of: source, in: owned),
+      source.statusWindowIdentifier.map({ $0 == id }) ?? true,
+      let primary = owned.first(where: { $0.windowIdentifier == id }),
+      !primary.isOnscreen, activeRow.contains(primary.frame),
+      primary.frame.y == activeRow.y, primary.frame.height == activeRow.height,
+      Set(owned.map(\.windowIdentifier)).count == owned.count else { return false }
+    return owned.allSatisfy { window in
+      if window.windowIdentifier == id { return true }
+      guard let row = window.menuBarRow, row != activeRow else { return false }
+      return window.isOnscreen && row.contains(window.frame) && window.frame.width == primary.frame.width
+        && owned.filter { $0.menuBarRow == row }.count == 1
+    }
+  }
   return windows.filter { window in
     if let activeRow, let row = window.menuBarRow, row != activeRow,
       windows.contains(where: { $0.menuBarRow == activeRow && $0.processIdentifier == window.processIdentifier
-        && $0.frame.width == window.frame.width }) { return false }
+        && $0.frame.width == window.frame.width }) || mirrorsClippedPrimary(window, on: activeRow) { return false }
     return window.isOnscreen && !items.contains { statusWindow(window, overlaps: $0) }
       // Every status item owns one window per display. Windows on another
       // display's menu bar share no row with any AX item and are duplicates;

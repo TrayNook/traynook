@@ -710,6 +710,51 @@ struct ConcealmentRecoveryTests {
     #expect(AppModel.verifyRankedDisplayRecovery(native: fixture.model.native))
   }
 
+  @Test("Ranked siblings need two matching complete sets of replacement windows before editing resumes",
+    arguments: ["stable", "incomplete", "changed", "partial", "swapped", "missingBinding"])
+  func screenChangesConfirmRankedMirrors(_ scenario: String) {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    func pair(_ id: UInt32, initial: Bool = false) -> [RawSourceItemObservation] {
+      let first = !initial && scenario == "partial" ? 200 : id
+      let swap = !initial && scenario == "swapped"
+      let y = initial ? 6.5 : -356.0
+      return [
+        boundSource("example.pair", 200, first, -1020, visible: false, y: y, index: swap ? 1 : 0),
+        boundSource("example.pair", 200, id + 1, 1200, visible: true, y: y, index: swap ? 0 : 1),
+      ]
+    }
+    let original = IdentityAssessor().classify(pair(200, initial: true))
+    model.items = original
+    model.layout.items = [SavedItem(id: "example.pair#w0", placement: .dropdown),
+      SavedItem(id: "example.pair#w1")]
+    let saved = model.layout
+    model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+    func poll(_ id: UInt32) {
+      fixture.poll(pair(id), missingBinding: scenario == "missingBinding",
+        boundary: ItemFrame(x: -790, y: -356, width: 1922, height: 24))
+    }
+    poll(300)
+    #expect(model.concealed && !model.canEdit && model.items == original)
+    if scenario == "incomplete" { #expect(!model.acceptScanStatus(fixture.snapshot(complete: false))) }
+    let next: UInt32 = scenario == "changed" ? 400 : 300
+    poll(next)
+    if scenario != "stable" {
+      #expect(model.concealed && !model.canEdit && model.items == original)
+      poll(next)
+    }
+    if ["partial", "swapped", "missingBinding"].contains(scenario) {
+      #expect(!model.concealed && model.lastReveal?.reason == .identityReview)
+    } else {
+      #expect(model.canEdit && model.canApplyLayout && model.concealed)
+      #expect(model.items.first?.observation.statusWindowIdentifier == next)
+      #expect(model.lastReveal == nil)
+      #expect(!NativeMenuBarController.preservesSourceIdentity(original: original[0], current: model.items[0]))
+    }
+    #expect(model.layout == saved && model.pendingPlacementKeys.isEmpty)
+  }
+
   @Test("Display recovery keeps a newly expanded native boundary before the model catches up")
   func screenChangesDuringNativeConcealment() {
     let fixture = Fixture()
@@ -1219,6 +1264,67 @@ struct ConcealmentRecoveryTests {
     await Task.yield()
   }
 
+  private func boundSource(_ name: String, _ pid: Int32, _ id: UInt32, _ x: Double, visible: Bool,
+    y: Double = 6.5, index: Int = 0) -> RawSourceItemObservation {
+    RawSourceItemObservation(runtimeID: "\(pid):\(index)", processIdentifier: pid, bundleIdentifier: name,
+      applicationName: "Fixture", role: "AXMenuBarItem", frame: ItemFrame(x: x, y: y, width: 32, height: 24),
+      actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
+      isOnscreen: visible, statusWindowIdentifier: id)
+  }
+
+  @Test("A hidden app may finish launching after the poll that identified its new window",
+    arguments: ["flagOnly", "geometry", "alwaysHidden", "expired", "reveal", "established"])
+  func delayedHiddenReturn(_ scenario: String) {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    defer { model.reveal(); fixture.close() }
+    if scenario == "alwaysHidden" { model.layout.place(Fixture.hidden, in: .alwaysHidden) }
+    let saved = model.layout
+    let peer = boundSource("example.bar", 101, 101, 1300, visible: true)
+    let first = boundSource(Fixture.hidden, 200, 201, scenario == "geometry" ? -1040 : 1210, visible: false)
+    let visible = boundSource(Fixture.hidden, 200, 201, 1210, visible: true)
+    if scenario == "established" { model.items = IdentityAssessor().classify([first, peer]) }
+    fixture.poll([first, peer])
+    #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+    if scenario == "expired" {
+      model.repairReturnedHiddenSources([], inspection: .init(setupMessage: nil, items: [:]),
+        hidden: saved.hiddenKeys, verifiedVisible: [], now: .distantFuture)
+    }
+    if scenario == "reveal" { model.reveal(); model.concealed = true }
+    fixture.poll([visible, peer])
+    let shouldMove = !["expired", "reveal", "established"].contains(scenario)
+    #expect(model.pendingPlacementKeys == (shouldMove ? [Fixture.hidden] : []))
+    #expect(model.concealed && model.layout == saved)
+  }
+
+  @Test("A visible copy on another measured row invalidates Hidden until the copy disappears")
+  func visibleMirrorInvalidatesConcealment() throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    let hidden = boundSource(Fixture.hidden, 100, 100, -1020, visible: false)
+    let saved = try #require(model.layout.items.first)
+    let other = ItemFrame(x: 1728, y: -356, width: 1920, height: 24)
+    func poll(_ row: ItemFrame?, width: Double = 32, visible: Bool = true) {
+      let window = StatusWindowState(processIdentifier: 100, windowIdentifier: 102,
+        frame: ItemFrame(x: 1830, y: -356, width: width, height: 24), isOnscreen: visible, menuBarRow: row)
+      fixture.poll([hidden], extra: [window])
+    }
+    poll(nil)
+    #expect(!model.placementMismatch(saved))
+    poll(other, width: 36)
+    #expect(!model.placementMismatch(saved))
+    for _ in 0..<4 {
+      poll(other)
+      #expect(model.placementMismatch(saved))
+      #expect(model.status(for: saved) == L("Currently in Menu Bar — retry placement"))
+      #expect(model.concealed && model.pendingPlacementKeys.isEmpty && model.lastReveal == nil)
+    }
+    poll(nil, visible: false)
+    #expect(!model.placementMismatch(saved))
+    #expect(model.status(for: saved) == L("Hidden — available in dropdown"))
+  }
+
   @Test("A visible hidden-app restart queues only that source without revealing other icons")
   func returnedHiddenSourceQueuesIndividualRepair() async throws {
     let fixture = Fixture()
@@ -1596,6 +1702,27 @@ private final class Fixture {
   private let launcher: NSStatusItem
   private let preferenceKeys: [String]
   private let previousPreferences: [String: Any]
+
+  func poll(_ sources: [RawSourceItemObservation], extra: [StatusWindowState] = [], missingBinding: Bool = false,
+    boundary: ItemFrame = ItemFrame(x: -790, y: 7.5, width: 1922, height: 22)) {
+    let observed = IdentityAssessor().classify(sources)
+    var windows = sources.map {
+      StatusWindowState(processIdentifier: $0.processIdentifier, windowIdentifier: $0.statusWindowIdentifier!,
+        frame: $0.frame!, isOnscreen: $0.isOnscreen == true)
+    }
+    if missingBinding { windows.removeLast() }
+    let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: windows + extra,
+      changes: AppModel.keyedChanges(from: model.items, to: observed),
+      known: Set(model.layout.items.map(\.id)), hidden: model.layout.hiddenKeys)
+    var states = [String: NativeMenuBarController.ItemInspection]()
+    for source in sources {
+      let visible = source.isOnscreen == true
+      states[source.runtimeID] = .init(behindBoundary: !visible, isClipped: !visible && source.frame!.x >= 0,
+        isVerifiedVisible: visible)
+    }
+    model.scanComplete = true
+    model.applyInventory(prepared, inspection: .init(setupMessage: nil, items: states, expandedBoundary: boundary))
+  }
 
   // AppKit still creates and removes mirrored launcher windows after the fixture
   // hides its controls. Settle them before testing an unrelated inventory change.

@@ -84,12 +84,10 @@ extension AppModel {
     }
   }
 
-  static func hiddenSourceRepairKeys(_ changes: [KeyedChange], hidden: Set<String>,
-    verifiedVisible: Set<String>) -> Set<String> {
+  static func returnedHiddenKeys(_ changes: [KeyedChange], hidden: Set<String>) -> Set<String> {
     guard !inventoryRequiresReview(changes) else { return [] }
     return Set(changes.compactMap { change in
-      guard change.isSourceReturn, let key = change.key, hidden.contains(key),
-        verifiedVisible.contains(key) else { return nil }
+      guard change.isSourceReturn, let key = change.key, hidden.contains(key) else { return nil }
       return key
     })
   }
@@ -105,5 +103,46 @@ extension AppModel {
 
   static func inventoryRequiresReview(_ changes: [KeyedChange]) -> Bool {
     changes.contains(where: \.requiresReview)
+  }
+
+  /// A display switch replaces the whole set of windows for an owner. A
+  /// partial replacement could instead have reassigned a sibling's rank.
+  struct RankedDisplayBindings: Equatable {
+    let boundary: ItemFrame
+    let windows: [String: StatusWindowState]
+  }
+
+  func rankedDisplayBindings(_ prepared: PreparedInventory, review: [KeyedChange],
+    inspection: NativeMenuBarController.Inspection) -> RankedDisplayBindings? {
+    guard let boundary = inspection.expandedBoundary, let windows = prepared.statusWindows,
+      Set(windows.map(\.windowIdentifier)).count == windows.count,
+      prepared.observed.allSatisfy({ inspection.items[$0.observation.runtimeID]?.behindBoundary != nil })
+    else { return nil }
+    let owners = Set(review.compactMap { $0.change.identity?.bundleIdentifier })
+    let previous = items.filter { owners.contains($0.observation.bundleIdentifier ?? "") }
+    let current = prepared.observed.filter { owners.contains($0.observation.bundleIdentifier ?? "") }
+    let oldIDs = Set(previous.compactMap(\.observation.statusWindowIdentifier))
+    guard !owners.isEmpty, previous.count == current.count, oldIDs.count == previous.count else { return nil }
+    var bindings: [String: StatusWindowState] = [:]
+    for item in current {
+      let source = item.observation
+      guard let key = item.identity.persistentKey, prepared.known.contains(key),
+        let old = liveItem(key)?.observation, source.processIdentifier == old.processIdentifier,
+        source.processIdentifier > 0, source.role == "AXMenuBarItem", old.role == source.role,
+        source.runtimeID == old.runtimeID, old.metadata.identifierCandidate == source.metadata.identifierCandidate,
+        let id = source.statusWindowIdentifier, id > 0, !oldIDs.contains(id),
+        let window = windows.first(where: { $0.windowIdentifier == id }),
+        window.processIdentifier == source.processIdentifier, let frame = source.frame,
+        NativeMenuBarController.selectedReturnFrameMatches(frame, window: window.frame),
+        let state = inspection.items[source.runtimeID] else { return nil }
+      let hidden = prepared.hidden.contains(key)
+      guard old.isOnscreen == !hidden, source.isOnscreen == !hidden, window.isOnscreen == !hidden,
+        state.behindBoundary == hidden, state.isVerifiedVisible == !hidden,
+        NativeMenuBarController.hiddenSide(frame, boundary: boundary) == hidden,
+        NativeMenuBarController.hiddenSide(window.frame, boundary: boundary) == hidden,
+        bindings.updateValue(window, forKey: key) == nil else { return nil }
+    }
+    guard !bindings.isEmpty, Set(bindings.values.map(\.windowIdentifier)).count == bindings.count else { return nil }
+    return RankedDisplayBindings(boundary: boundary, windows: bindings)
   }
 }

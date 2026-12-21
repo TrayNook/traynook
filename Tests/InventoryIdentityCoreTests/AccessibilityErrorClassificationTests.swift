@@ -293,6 +293,34 @@ struct AccessibilityErrorClassificationTests {
     }
   }
 
+  @Test("Aligned rows distinguish a clipped AX singleton's mirror from unverified siblings")
+  func alignedClippedMirror() {
+    let main = ItemFrame(x: 0, y: 0, width: 1728, height: 37)
+    let other = ItemFrame(x: 1728, y: 0, width: 1920, height: 24)
+    func window(_ id: UInt32, _ x: Double, row: ItemFrame?, width: Double = 32) -> StatusWindowObservation {
+      StatusWindowObservation(processIdentifier: id == 1 ? 100 : 200, windowIdentifier: id,
+        frame: ItemFrame(x: x, y: 0, width: width, height: row?.height ?? 37),
+        isOnscreen: row != nil, menuBarRow: row)
+    }
+    func raw(_ window: StatusWindowObservation) -> RawSourceItemObservation {
+      RawSourceItemObservation(runtimeID: String(window.windowIdentifier), processIdentifier: window.processIdentifier,
+        bundleIdentifier: "example.\(window.processIdentifier)", applicationName: nil, role: "AXMenuBarItem",
+        frame: window.frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 0)
+    }
+    let anchor = window(1, 1200, row: main)
+    let clipped = window(10, 873, row: nil)
+    let mirror = window(11, 2791, row: other)
+    let items = [raw(anchor), raw(clipped)]
+    let windows = [anchor, clipped, mirror]
+    #expect(unrepresentedStatusWindows(windows, comparedTo: items).isEmpty)
+    #expect(unrepresentedStatusWindows([clipped, mirror], comparedTo: [raw(clipped)])
+      .map(\.windowIdentifier) == [11])
+    #expect(unrepresentedStatusWindows(windows + [window(12, 2900, row: other)], comparedTo: items).count == 2)
+    #expect(unrepresentedStatusWindows(windows + [window(12, 873, row: nil)], comparedTo: items).count == 1)
+    let different = window(11, 2791, row: other, width: 35)
+    #expect(unrepresentedStatusWindows([anchor, clipped, different], comparedTo: items).count == 1)
+  }
+
   @Test("Status windows on another display's menu bar are not unexposed sources")
   func ignoresOtherDisplayStatusWindows() throws {
     var secondDisplay = windowMetadata(owner: 200, identifier: 2, x: 1300)

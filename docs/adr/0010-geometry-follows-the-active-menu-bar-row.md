@@ -43,7 +43,10 @@ be shorter than its native status windows. Regression tests replay both cases.
 Status windows are matched to items only on the same menu-bar row, which drops
 the other display's duplicates and status-level panels taller than twice the
 item (DockDoor's preview). The concealing separator grows to the widest display
-so hidden items leave every menu bar.
+so hidden items leave every menu bar. If a hidden singleton still has a
+visible copy on another measured row, TrayNook refreshes the expanded
+separator once and marks the item for Retry until the mismatch clears.
+The visible copy cannot serve as a concealment baseline.
 
 ## Consequences
 
@@ -60,8 +63,10 @@ The compact separator can have a Menu Bar item on its left that macOS has
 already clipped on the active display. Expanding it can still remove the
 item from a wider display. Before expanding, TrayNook checks the native
 windows from the same inventory for a visible window from that owner on
-another menu-bar row. This check also covers displays with the same vertical
-origin.
+another menu-bar row. When display tops line up, another AX binding can
+establish the active row. A single clipped window inside it can then account
+for one matching copy on each other measured row. Extra windows and
+ambiguous bindings remain protected.
 
 On launch or Resume, TrayNook can restore clipped Menu Bar items saved
 before launch or assigned by the user during this session. Apply and Retry
@@ -86,7 +91,15 @@ drags a clipped Menu Bar item.
 
 A running app can replace its status window without restarting. TrayNook
 checks the new window just as it checks a relaunched app. Moving an existing
-window alone does not trigger a repair. During a display change, discovery
+window alone does not trigger a repair. A returning hidden item can take
+two ordinary polls to appear. For seven seconds TrayNook watches its exact
+process and window and requires verified visibility before moving it.
+
+WindowServer can leave a stale onscreen flag on an inactive mirror of a
+returning Menu Bar item. TrayNook checks that the copy is left of a unique
+matching row and clear of every display, then checks again before input.
+
+During a display change, discovery
 keeps the previous inventory until the expanded divider can be located.
 A pending repair can follow a verified mirror of the same source while
 retaining its retry count. A protected timeout for a different app can

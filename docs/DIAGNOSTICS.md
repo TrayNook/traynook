@@ -27,7 +27,10 @@ reveal and history readback with TrayNook quit, run
 
 When a poll misses its deadline, goes stale or fails native inspection,
 TrayNook can still keep items concealed if the full set of source windows
-matches the last verified snapshot. On a reveal, `concealmentRefusal`
+matches the last verified snapshot. One uniquely bound offscreen Control
+Center window may shift horizontally by up to one point. Every other
+window must still match, and the original snapshot remains the baseline.
+On a reveal, `concealmentRefusal`
 records why that fallback was unavailable. Check it separately from
 `nativeInspectionRefusal`. The two checks can involve different windows.
 

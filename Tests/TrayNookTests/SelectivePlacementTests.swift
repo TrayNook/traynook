@@ -51,6 +51,43 @@ struct SelectivePlacementTests {
     }
   }
 
+  @Test("A stale flag on an inactive mirror requires a unique copy left of a known row")
+  func offscreenInactiveMirror() {
+    let displays = [CGRect(x: 0, y: 0, width: 1728, height: 1117),
+      CGRect(x: 1728, y: -356, width: 1920, height: 1080)]
+    let source = item("example.source", x: 870, y: -356, onscreen: false, window: 10)
+    let divider = ItemFrame(x: 1167, y: -355, width: 1922, height: 22)
+    let active = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: ItemFrame(x: 871, y: -356, width: 34, height: 24), isOnscreen: false)
+    func copy(_ x: Double, id: UInt32 = 11, y: Double = 0, width: Double = 34) -> StatusWindowState {
+      StatusWindowState(processIdentifier: 100, windowIdentifier: id,
+        frame: ItemFrame(x: x, y: y, width: width, height: 37), isOnscreen: true)
+    }
+    func eligible(_ copies: [StatusWindowState]) -> Bool {
+      NativeMenuBarController.isOffscreenReturn(source, boundary: divider, windows: [active] + copies,
+        displays: displays)
+    }
+    #expect(eligible([copy(-1047)]))
+    #expect(!eligible([copy(-33)]))
+    #expect(!eligible([copy(1200)]))
+    #expect(!eligible([copy(4000)]))
+    #expect(!eligible([copy(-1047, y: -900)]))
+    #expect(!eligible([copy(-1047, width: 32)]))
+    #expect(!eligible([copy(-1047), copy(-1100, id: 12)]))
+    #expect(!eligible([copy(-1047, id: 10)]))
+    func stillMatches(_ copies: [StatusWindowState]) -> Bool {
+      let live: [NativeMenuBarController.StatusWindow] = copies.map {
+        (.init(id: $0.windowIdentifier, pid: $0.processIdentifier, bundle: "example.source"), $0.frame, $0.isOnscreen)
+      }
+      return NativeMenuBarController.offscreenReturnStillMatches(source, boundary: divider,
+        verified: [active, copy(-1047)], live: live, displays: displays)
+    }
+    #expect(stillMatches([active, copy(-1047)]))
+    #expect(!stillMatches([copy(-1047)]))
+    #expect(!stillMatches([active, copy(1200)]))
+    #expect(!stillMatches([active, copy(-1047), copy(-1180, id: 12)]))
+  }
+
   @Test("A returning source goes before the leftmost visible item, including protected system items")
   func choosesLeftmostVisibleSource() throws {
     let source = item("example.source", x: -1600)
