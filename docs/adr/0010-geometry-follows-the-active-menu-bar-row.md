@@ -47,6 +47,9 @@ so hidden items leave every menu bar. If a hidden singleton still has a
 visible copy on another measured row, TrayNook refreshes the expanded
 separator once and marks the item for Retry until the mismatch clears.
 The visible copy cannot serve as a concealment baseline.
+Losing the row measurement or observing a resize does not clear a known
+onscreen copy with the same window and process. An unknown row alone
+cannot establish a new mirror.
 
 ## Consequences
 
@@ -98,6 +101,16 @@ process and window and requires verified visibility before moving it.
 WindowServer can leave a stale onscreen flag on an inactive mirror of a
 returning Menu Bar item. TrayNook checks that the copy is left of a unique
 matching row and clear of every display, then checks again before input.
+When choosing the active display, a stale flag on the active copy can
+also conflict with visible AX peers. Only a separate bound peer on a
+measured row can establish the display in this case. Both AX and native
+bounds of the stale copy must be left of that row and outside every
+display. Aligned or ambiguous rows cannot use this exception.
+
+If a recreated Menu Bar window is behind the divider while another copy
+is still visible, TrayNook watches the exact window for up to seven seconds.
+A complete scan must verify the return before dispatch. A remaining mismatch
+offers Retry with the same native identity, visibility and input checks.
 
 During a display change, discovery
 keeps the previous inventory until the expanded divider can be located.

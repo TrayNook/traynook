@@ -880,6 +880,40 @@ struct ConcealmentRecoveryTests {
     checkRowChange(fixture, to: CGDisplayBounds(CGMainDisplayID()))
   }
 
+  @Test("A bound stale visibility bit left of the desktop cannot pin discovery to the previous row",
+    arguments: ["stale", "partial", "wrongOwner", "duplicate", "missingPeer", "otherRow", "aligned"])
+  func staleFlagDuringRowSwitch(_ scenario: String) {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let screens: [(id: UInt32, bounds: CGRect)] = [
+      (1, CGRect(x: 0, y: 0, width: 1728, height: 1117)),
+      (2, CGRect(x: 1728, y: scenario == "aligned" ? 0 : -356, width: 1920, height: 1080)),
+    ]
+    let previous = (id: UInt32(2), bounds: screens[0].bounds)
+    #expect(!model.native.noteInventory(fixture.snapshot(), screens: [previous]))
+    let x = scenario == "partial" ? -25.0 : -1047.0
+    let y = scenario == "otherRow" ? -356.0 : 0
+    let row = ItemFrame(x: 0, y: 0, width: 1728, height: 37)
+    let stale = boundSource("example.bar", 200, 201, x, visible: true, y: y + 6.5)
+    let peer = boundSource("example.peer", 101, 101, 1200, visible: true)
+    let copy = StatusWindowState(processIdentifier: scenario == "wrongOwner" ? 202 : 200,
+      windowIdentifier: 201, frame: ItemFrame(x: x, y: y, width: 32, height: 37), isOnscreen: true)
+    var windows = [copy]
+    if scenario == "duplicate" { windows.append(copy) }
+    if scenario != "missingPeer" {
+      windows.append(StatusWindowState(processIdentifier: 101, windowIdentifier: 101,
+        frame: ItemFrame(x: 1200, y: 0, width: 32, height: 37), isOnscreen: true, menuBarRow: row))
+    }
+    let snapshot = InventorySnapshot(capturedAt: Date(), permission: .granted,
+      items: IdentityAssessor().classify([stale, peer]), statusWindows: windows, warnings: [],
+      metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2, sourceItemCount: 2))
+    let changed = model.native.noteInventory(snapshot, screens: screens)
+    #expect(changed == (scenario == "stale"))
+    #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+    #expect(model.canEdit == !changed)
+  }
+
   @Test("A complete row-switch scan cannot verify its older WindowServer snapshot",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_MULTIDISPLAY_TESTS"] == "1"))
   func completeRowChangeRequiresNewScan() throws {
@@ -1169,7 +1203,8 @@ struct ConcealmentRecoveryTests {
   }
 
   @Test("Only a verified Menu Bar relaunch beyond the divider gets a selective move",
-    arguments: ["relaunch", "restart", "recreated", "sameWindow", "slowPeer", "displayChanged", "displayPending",
+    arguments: ["relaunch", "restart", "recreated", "recreatedMirror", "expiredMirror", "sameWindow",
+      "slowPeer", "displayChanged", "displayPending",
       "unsettledDisplay", "dropdown", "visibleAgain", "windowChanged", "visibleMirror", "unknown"])
   func menuBarRelaunchBehindDivider(_ scenario: String) async throws {
     let fixture = Fixture()
@@ -1179,7 +1214,7 @@ struct ConcealmentRecoveryTests {
     let saved = model.layout
     let peer = try #require(model.items.first)
     var previous = scenario == "restart" ? model.items : [peer]
-    func poll(visible: Bool = false, window: UInt32 = 200, settled: Bool = true) {
+    func poll(visible: Bool = false, window: UInt32 = 200, settled: Bool = true, mirror: Bool = false) {
       let x = visible ? 1200.0 : -1031.0
       let returned = RawSourceItemObservation(runtimeID: "200:0", processIdentifier: 200,
         bundleIdentifier: "example.bar", applicationName: "Fixture", role: "AXMenuBarItem",
@@ -1190,7 +1225,8 @@ struct ConcealmentRecoveryTests {
         StatusWindowState(processIdentifier: 200, windowIdentifier: window,
           frame: ItemFrame(x: x, y: 0, width: 34, height: 37), isOnscreen: visible),
         StatusWindowState(processIdentifier: 200, windowIdentifier: 201,
-          frame: ItemFrame(x: 887, y: -356, width: 34, height: 24), isOnscreen: scenario == "visibleMirror")]
+          frame: ItemFrame(x: 2000, y: -356, width: 34, height: 24), isOnscreen: scenario == "visibleMirror" || mirror,
+          menuBarRow: mirror ? ItemFrame(x: 1728, y: -356, width: 1920, height: 24) : nil)]
       let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: windows,
         changes: AppModel.keyedChanges(from: previous, to: observed),
         known: Set(saved.items.map(\.id)), hidden: saved.hiddenKeys)
@@ -1209,6 +1245,22 @@ struct ConcealmentRecoveryTests {
     let waiting = ["dropdown", "visibleAgain", "windowChanged", "displayPending"].contains(scenario)
     if waiting { model.dropdownOpened() }
     if scenario == "recreated" { poll(visible: true, window: 199) }
+    if ["recreatedMirror", "expiredMirror"].contains(scenario) {
+      poll(visible: true, window: 199)
+      poll(mirror: true)
+      #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+      let bar = try #require(saved.items.last)
+      #expect(model.placementMismatch(bar))
+      if scenario == "expiredMirror" {
+        model.repairReturnedHiddenSources([], inspection: .init(setupMessage: nil, items: [:]),
+          hidden: saved.hiddenKeys, verifiedVisible: [], now: .distantFuture)
+        poll()
+        #expect(model.placementMismatch(bar))
+        #expect(model.pendingPlacementKeys.isEmpty && model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
+        #expect(model.layout == saved && model.concealed)
+        return
+      }
+    }
     if scenario == "sameWindow" { poll(visible: true) }
     if scenario == "displayChanged" { changeDisplay() }
     if scenario == "unsettledDisplay" {
@@ -1305,8 +1357,8 @@ struct ConcealmentRecoveryTests {
     let hidden = boundSource(Fixture.hidden, 100, 100, -1020, visible: false)
     let saved = try #require(model.layout.items.first)
     let other = ItemFrame(x: 1728, y: -356, width: 1920, height: 24)
-    func poll(_ row: ItemFrame?, width: Double = 32, visible: Bool = true) {
-      let window = StatusWindowState(processIdentifier: 100, windowIdentifier: 102,
+    func poll(_ row: ItemFrame?, width: Double = 32, visible: Bool = true, id: UInt32 = 102, pid: Int32 = 100) {
+      let window = StatusWindowState(processIdentifier: pid, windowIdentifier: id,
         frame: ItemFrame(x: 1830, y: -356, width: width, height: 24), isOnscreen: visible, menuBarRow: row)
       fixture.poll([hidden], extra: [window])
     }
@@ -1320,6 +1372,17 @@ struct ConcealmentRecoveryTests {
       #expect(model.status(for: saved) == L("Currently in Menu Bar — retry placement"))
       #expect(model.concealed && model.pendingPlacementKeys.isEmpty && model.lastReveal == nil)
     }
+    poll(nil)
+    #expect(model.placementMismatch(saved))
+    #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+    poll(other, width: 36)
+    #expect(model.placementMismatch(saved))
+    poll(nil, id: 103)
+    #expect(!model.placementMismatch(saved))
+    poll(other)
+    poll(nil, pid: 101)
+    #expect(!model.placementMismatch(saved))
+    poll(other)
     poll(nil, visible: false)
     #expect(!model.placementMismatch(saved))
     #expect(model.status(for: saved) == L("Hidden — available in dropdown"))

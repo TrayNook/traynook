@@ -45,7 +45,9 @@ final class AppModel: ObservableObject {
   private var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
   private var automaticPlacementKeys: Set<String> = []
   @Published var concealed = false
-  @Published private(set) var visibleMirrorKeys = Set<String>()
+  @Published private var visibleMirrors = Set<NativeMenuBarController.StatusWindowBinding>()
+  var visibleMirrorKeys: Set<String> { Set(visibleMirrors.compactMap(\.bundle)) }
+  @Published private(set) var offscreenMenuBarKeys = Set<String>()
   @Published private(set) var nativeSetupMessage: String?
   @Published private var nativeItemStates: [String: NativeMenuBarController.ItemInspection] = [:]
   @Published private(set) var menuBarPreviewOrder: NativeMenuBarController.PreviewMenuBarOrder?
@@ -170,7 +172,8 @@ final class AppModel: ObservableObject {
       self.inventoryService.cancelSourceRead()
       self.cancelPanelWatch()
       self.concealed = false
-      self.visibleMirrorKeys.removeAll()
+      self.visibleMirrors.removeAll()
+      self.offscreenMenuBarKeys.removeAll()
       self.hiddenSourceRepairs.removeAll()
       self.lastCompleteStatusWindows = nil
       self.waitingForDisplayInventory = false
@@ -803,19 +806,31 @@ final class AppModel: ObservableObject {
     lastCompleteStatusWindows = prepared.statusWindows
     validateConcealment(hidden: hidden) { inspection.items[$0.observation.runtimeID]?.behindBoundary }
     if concealed, let boundary = inspection.expandedBoundary, let windows = prepared.statusWindows {
+      // Outside the desktop, the native side alone reports only owners we
+      // concealed ourselves. A bound offscreen Menu Bar source still needs Retry.
+      let offscreen = Set(observed.compactMap { item -> String? in
+        guard let key = item.identity.persistentKey, known.contains(key), !hidden.contains(key),
+          item.observation.isOnscreen == false,
+          NativeMenuBarController.primaryBehindDivider(item, boundary: boundary, windows: windows) != nil
+        else { return nil }
+        return key
+      })
+      if offscreen != offscreenMenuBarKeys { offscreenMenuBarKeys = offscreen }
       var mirrors = NativeMenuBarController.visibleHiddenMirrors(items: observed, hidden: hidden,
-        windows: windows, boundary: boundary)
-      if let promoted = native.pendingActivationBundleIdentifier { mirrors.remove(promoted) }
+        windows: windows, boundary: boundary, previous: visibleMirrors)
+      if let promoted = native.pendingActivationBundleIdentifier {
+        mirrors = mirrors.filter { $0.bundle != promoted }
+      }
       updateVisibleMirrors(mirrors)
     }
     repairReturnedHiddenSources(changes, inspection: inspection, hidden: hidden, verifiedVisible: verifiedVisible)
-    if !visibleMirrorKeys.isEmpty { lastCompleteStatusWindows = nil }
+    if !visibleMirrors.isEmpty { lastCompleteStatusWindows = nil }
   }
 
-  private func updateVisibleMirrors(_ keys: Set<String>) {
-    guard keys != visibleMirrorKeys else { return }
-    let newlyVisible = keys.subtracting(visibleMirrorKeys)
-    visibleMirrorKeys = keys
+  private func updateVisibleMirrors(_ mirrors: Set<NativeMenuBarController.StatusWindowBinding>) {
+    guard mirrors != visibleMirrors else { return }
+    let newlyVisible = Set(mirrors.compactMap(\.bundle)).subtracting(visibleMirrorKeys)
+    visibleMirrors = mirrors
     guard !newlyVisible.isEmpty else { return }
     modelLog.notice("Visible copy of \(newlyVisible.count) hidden items on another display; refreshing the divider")
     native.refreshConcealedMirrors()
@@ -837,9 +852,22 @@ final class AppModel: ObservableObject {
     var returns = Set<String>()
     for change in candidates {
       guard let key = change.key, let item = current[key],
-        item.observation.runtimeID == change.change.currentRuntimeID,
-        NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
-          windows: prepared.statusWindows) else { continue }
+        item.observation.runtimeID == change.change.currentRuntimeID else { continue }
+      guard NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
+        windows: prepared.statusWindows) else {
+        // A recreated primary may settle before its mirror. Remember the
+        // exact window briefly, without authorizing a move across a visible copy.
+        if change.windowReplaced, !waitingForDisplayInventory, hiddenSourceRepairs[key] == nil,
+          item.observation.isOnscreen == false,
+          NativeMenuBarController.primaryBehindDivider(item, boundary: inspection.expandedBoundary,
+            windows: prepared.statusWindows) != nil,
+          !NativeMenuBarController.visibleHiddenMirrors(items: [item], hidden: [key],
+            windows: prepared.statusWindows, boundary: inspection.expandedBoundary).isEmpty {
+          hiddenSourceRepairs[key] = HiddenSourceRepair(source: item, toHidden: false,
+            awaitingVisibilityUntil: Date().addingTimeInterval(7))
+        }
+        continue
+      }
       if change.change.kind == .runtimeMetadataChanged, let pending = hiddenSourceRepairs[key] {
         // AX follows the active display's mirror. Keep the retry budget, and
         // reject an unexplained window swap during an existing repair.
@@ -876,6 +904,13 @@ final class AppModel: ObservableObject {
         }
       } else if verifiedVisible.contains(key) {
         hiddenSourceRepairs.removeValue(forKey: key)
+      } else if let deadline = repair.awaitingVisibilityUntil {
+        if now >= deadline || !repair.matches(item) {
+          hiddenSourceRepairs.removeValue(forKey: key)
+        } else if scanComplete, NativeMenuBarController.isOffscreenReturn(item,
+          boundary: inspection.expandedBoundary, windows: lastCompleteStatusWindows) {
+          hiddenSourceRepairs[key]?.awaitingVisibilityUntil = nil
+        }
       } else if !repair.matches(item) || repair.exhausted
         || !NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
           windows: lastCompleteStatusWindows) {
@@ -1428,7 +1463,7 @@ final class AppModel: ObservableObject {
                 moved = try await (toHidden
                   ? self.native.hideWhileConcealed(item)
                   : self.native.showWhileConcealed(item, placement: visiblePlacements[saved.id] ?? .leftmost,
-                    returningMenuBarItem: automatic.contains(saved.id)))
+                    returningMenuBarItem: automatic.contains(saved.id) || self.offscreenMenuBarKeys.contains(saved.id)))
               } catch is CancellationError { throw CancellationError() }
               catch let error as NativeMenuActionError {
                 self.recordOperationFailure(error, context: "placement",
@@ -1478,7 +1513,9 @@ final class AppModel: ObservableObject {
           } else {
             // A lifecycle repair must never turn into a full Apply if the
             // native state changed between enqueueing and dispatch.
-            guard automatic.isEmpty else { throw NativeMenuActionError.inventoryUnavailable }
+            guard automatic.isEmpty, self.offscreenMenuBarKeys.isDisjoint(with: keys) else {
+              throw NativeMenuActionError.inventoryUnavailable
+            }
             let restoring = Set(requested.items.filter { keys.contains($0.id) && $0.placement == .menuBar }.map(\.id))
             try await self.applyAndConceal(menuBarMoves: .only(restoring), layout: requested)
           }
@@ -2210,7 +2247,8 @@ final class AppModel: ObservableObject {
     }
     for key in previous.hiddenKeys.symmetricDifference(next.hiddenKeys) {
       hiddenSourceRepairs.removeValue(forKey: key)
-      if visibleMirrorKeys.contains(key) { visibleMirrorKeys.remove(key) }
+      offscreenMenuBarKeys.remove(key)
+      if visibleMirrorKeys.contains(key) { visibleMirrors = visibleMirrors.filter { $0.bundle != key } }
     }
     layout = next
     guard persist() else { return false }

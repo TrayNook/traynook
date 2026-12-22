@@ -40,6 +40,7 @@ extension AppModel {
 
   func placementMismatch(_ item: SavedItem) -> Bool {
     if concealed, item.placement != .menuBar, visibleMirrorKeys.contains(item.id) { return true }
+    if concealed, item.placement == .menuBar, offscreenMenuBarKeys.contains(item.id) { return true }
     guard !busy, concealed, canEdit, let live = liveItem(item.id), isManageable(live),
       let behind = observedBoundarySide(of: live) else { return false }
     return behind != (item.placement != .menuBar)
