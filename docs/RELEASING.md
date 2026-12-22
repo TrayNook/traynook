@@ -37,10 +37,10 @@ on its original GitHub release so historical casks remain installable.
 ## Distribution modes
 
 Public prereleases and stable releases default to **free ad-hoc distribution**
-through GitHub Releases and the owner-maintained `TrayNook/homebrew-tap`. No paid
-Apple Developer Program membership, Developer ID certificate, or notarization
-credential is required for that mode. The app and its nested code retain ad-hoc
-signatures; update archives retain their independent Ed25519 signatures.
+through GitHub Releases and the owner-maintained `TrayNook/homebrew-tap`. This
+mode requires no Apple account. The app and its nested code use ad-hoc
+signatures. Sparkle uses independent Ed25519 signatures for the update archive
+and feed.
 
 | `TRAYNOOK_DISTRIBUTION` | App verification | Apple credentials |
 | --- | --- | --- |
@@ -181,11 +181,14 @@ Use the exported base64 text file contents as-is: neither decode them to binary
 nor add another base64 layer. `sign_update --ed-key-file` expects that text. Never echo,
 log, paste into a command argument, or commit the private key. Keep its backup
 outside the repository. The release job writes a temporary restricted key file,
-signs the exact final ZIP, and removes the temporary file during cleanup.
+signs the exact final ZIP and appcast, and removes the key file during cleanup.
 
 The release script captures both output streams from `sign_update` because
-malformed-key diagnostics can contain secret material. It independently
-verifies the resulting signature against `TRAYNOOK_UPDATE_PUBLIC_KEY`.
+malformed-key diagnostics can contain secret material. It independently verifies
+the ZIP signature against `TRAYNOOK_UPDATE_PUBLIC_KEY` and uses Sparkle to sign
+and verify the XML before publication. Editing either file breaks verification.
+Back up the key before shipping. Losing it prevents future in-app updates for
+ad-hoc builds.
 
 The workflow publishes `appcast.xml` alongside the stable ZIP and checksum. The
 app uses the pinned HTTPS feed at
@@ -195,9 +198,9 @@ appcast references that release's immutable versioned ZIP URL, numeric build,
 minimum OS `13.0`, Ed25519 signature, and exact length. Its description comes from
 the entire [changelog](../CHANGELOG.md) as plain text. Keep only the notes for
 the version being packaged there. Save past notes on GitHub Releases.
-The app checks the archive signature after downloading over HTTPS. Never replace a published
-ZIP or reuse a build number; issue a new version. The SHA-256 checksum serves manual and
-Homebrew verification; it does not replace the updater's Ed25519 signature.
+Sparkle verifies the feed and checks the archive signature before extraction.
+Never replace a published ZIP or reuse a build number. Issue a new version.
+The SHA-256 checksum serves manual and Homebrew verification.
 
 ## Native acceptance checks
 
@@ -232,10 +235,10 @@ macOS session. Quit any other TrayNook instance before the native checks.
 3. Open GitHub Actions → **Release**, check tag validation, and approve the
    `release` environment deployment. The signing job tests, cross-compiles
    `arm64` and `x86_64`, combines them into a Universal 2 app, ad-hoc signs and
-   verifies it by default, smoke tests, signs the final stable ZIP with the
-   update key, and creates the draft release, including an appcast for stable
-   versions. Explicit `notarized` mode instead uses Developer ID with Hardened
-   Runtime, notarizes, staples, and checks Gatekeeper before ZIP signing.
+   verifies it by default, smoke tests, signs the final stable ZIP and appcast
+   with the update key, and creates the draft release. Explicit `notarized`
+   mode uses Developer ID with Hardened Runtime, notarizes, staples, and checks
+   Gatekeeper before ZIP signing.
 4. Open the draft linked in the run summary. Review the stable appcast when
    present. Download the ZIP and checksum; run
    `shasum -a 256 -c TrayNook-1.1.0-alpha.1.zip.sha256` in their directory. Test
@@ -244,11 +247,12 @@ macOS session. Quit any other TrayNook instance before the native checks.
    limitations in the release notes. State the actual `TrayNookDistribution`
    mode and that compatibility is best effort. For ad-hoc releases, explain
    manual Open Anyway approval and possible Accessibility reapproval after updates.
-   Verify manual check, changelog, background-check opt-out, signature failure,
-   cached download, and explicit Install & Relaunch consent. Before that approval,
-   quitting or crashing must not install a downloaded update. After approval, the
-   selected installation and relaunch proceed without a second Sparkle confirmation;
-   macOS authorization may still be required.
+   Test a manual check and review Sparkle’s release notes. Verify automatic
+   checks can be disabled independently of a manual check. With two builds,
+   test installation on quit and relaunch, then repeat with automatic installation
+   disabled and verify Sparkle offers a choice. Check Accessibility and Screen
+   Recording after the upgrade. Run `Scripts/test-update-feed.sh` to check that
+   changes to either the archive or feed are rejected.
 5. Save reviewed notes as a draft. For a **Publish** run, approve
    `release-publish` in Actions. The job rechecks the verified commit, draft
    status, prerelease flag, exact asset names and GitHub SHA-256 digests before
@@ -357,15 +361,15 @@ brew install --cask traynook/tap/traynook@1.1.0-rc.1
 ```
 
 Substitute a version listed in the tap. To stay on that version, turn off
-**Check for updates automatically** and **Automatically download updates**
-in **Settings → General → Updates**.
+**Automatically download and install updates** and **Check for updates
+automatically** in **Settings → General → Updates**. To disable background
+checks before launching a pinned version for the first time, run
+`defaults write io.github.mahenzon.TrayNook SUEnableAutomaticChecks -bool false`.
 
 Before uninstalling, turn off Launch at Login in TrayNook Settings and quit the
 app. Then run `brew uninstall traynook`. Adding `--zap`
-erases the production layout and preferences; it currently leaves downloaded
-update caches in `~/Library/Caches/io.github.mahenzon.TrayNook/Updates`. Reset
-Layout also preserves updater preferences and caches; the app has no full-data
-erase command. macOS privacy approvals are managed in System Settings.
+erases the production layout and preferences. Reset Layout preserves Sparkle
+preferences. macOS privacy approvals are managed in System Settings.
 
 ### Generate a cask locally
 

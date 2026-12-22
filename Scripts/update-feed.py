@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sign the final stable release archive and write its Sparkle appcast."""
+"""Sign the final stable release archive and its Sparkle appcast."""
 
 import argparse
 import base64
@@ -94,7 +94,16 @@ def main():
         f"{{{SPARKLE}}}edSignature": signature,
     })
     ET.indent(rss)
-    ET.ElementTree(rss).write(args.output, encoding="utf-8", xml_declaration=True)
+    # Sparkle signs XML in place. Publish only the exact bytes that passed verification.
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+        feed = Path(directory) / "appcast.xml"
+        ET.ElementTree(rss).write(feed, encoding="utf-8", xml_declaration=True)
+        for action in ("-p", "--verify"):
+            result = subprocess.run([str(args.signer), "--ed-key-file", private_key_file, action, str(feed)],
+                                    capture_output=True)
+            if result.returncode != 0:
+                sys.exit("Sparkle appcast signing or verification failed.")
+        feed.replace(args.output)
 
 
 if __name__ == "__main__":

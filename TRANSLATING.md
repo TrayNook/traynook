@@ -14,9 +14,9 @@ The [website](website/README.md) has its own translations.
    Use positional placeholders if your language needs a different order.
 3. Keep TrayNook, bundle identifiers, filenames and keyboard symbols unchanged.
    Use native macOS terminology for controls, settings and permissions.
-4. Preserve the distinction between checking for updates, downloading a signed
-   archive and approving installation with **Install & Relaunch**. Explain
-   which information stays local and when the app contacts GitHub.
+4. Distinguish automatic checks from automatic download and installation on
+   quit. Sparkle provides its own translated update dialogs. Explain which
+   information stays local and when the app contacts GitHub.
 
 ## Verify the translation
 

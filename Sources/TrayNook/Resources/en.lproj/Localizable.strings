@@ -130,33 +130,19 @@
 "Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly." = "Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.";
 "Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes." = "Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.";
 
-/* Update preferences and status. */
+/* Update preferences and menu items. */
 "Updates" = "Updates";
 "Check for updates automatically" = "Check for updates automatically";
-"Checks at launch and once a day." = "Checks at launch and once a day.";
-"Automatically download updates" = "Automatically download updates";
-"Updates install only after you choose Install & Relaunch." = "Updates install only after you choose Install & Relaunch.";
+"Automatically download and install updates" = "Automatically download and install updates";
+"Automatic updates can install when you quit TrayNook. macOS may ask you to allow Accessibility again." = "Automatic updates can install when you quit TrayNook. macOS may ask you to allow Accessibility again.";
 "Check Now" = "Check Now";
-"Version %@ (%@) is available." = "Version %@ (%@) is available.";
-"Download Update" = "Download Update";
-"Install & Relaunch" = "Install & Relaunch";
-"Release notes" = "Release notes";
 "Updates are unavailable in this build." = "Updates are unavailable in this build.";
 "Download the Latest Release…" = "Download the Latest Release…";
-"Checking for updates…" = "Checking for updates…";
-"An update is available." = "An update is available.";
-"Update downloaded. Ready to install." = "Update downloaded. Ready to install.";
-"TrayNook is up to date." = "TrayNook is up to date.";
-"Downloading update…" = "Downloading update…";
-"Updates are available in a production build with an update key." = "Updates are available in a production build with an update key.";
-"The update contains invalid release information." = "The update contains invalid release information.";
-"The update feed could not be read safely." = "The update feed could not be read safely.";
-"The update server returned an unexpected response." = "The update server returned an unexpected response.";
-"The update signature could not be verified." = "The update signature could not be verified.";
-"The downloaded update is missing or has changed. Download it again." = "The downloaded update is missing or has changed. Download it again.";
 "Check for Updates…" = "Check for Updates…";
 "Update Available…" = "Update Available…";
-"The update could not be installed." = "The update could not be installed.";
+"Open TrayNook — update available" = "Open TrayNook — update available";
+"TrayNook — right-click to review the update" = "TrayNook — right-click to review the update";
+
 "Add icons to Dropdown in Layout." = "Add icons to Dropdown in Layout.";
 "Allow Accessibility in Settings to use your dropdown." = "Allow Accessibility in Settings to use your dropdown.";
 "Allow Accessibility to edit your saved layout." = "Allow Accessibility to edit your saved layout.";
@@ -217,4 +203,3 @@
 "Changes saved. Checking menu-bar items…" = "Changes saved. Checking menu-bar items…";
 "Changes saved. Moves resume when input stops." = "Changes saved. Moves resume when input stops.";
 "Close the dropdown to resume pending moves." = "Close the dropdown to resume pending moves.";
-"Verifying update…" = "Verifying update…";

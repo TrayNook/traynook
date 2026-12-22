@@ -4,7 +4,6 @@ import InventoryIdentityCore
 
 struct SettingsView: View {
   @ObservedObject var model: AppModel
-  // Only UpdateSettingsView needs to redraw for download progress.
   let updates: UpdateController
   private let windowSize: SettingsWindowSize?
   @State private var confirmReset = false

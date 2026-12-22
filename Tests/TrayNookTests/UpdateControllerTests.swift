@@ -1,397 +1,146 @@
-import CryptoKit
 import Foundation
+import Sparkle
 import Testing
 
 @testable import TrayNook
 
-@Suite("Verified update staging", .serialized)
+@Suite("Standard Sparkle updates")
 @MainActor
 struct UpdateControllerTests {
-  @Test("Stable versions need a newer numeric build, no marketing downgrade, and a compatible OS")
-  func versionOrdering() throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let update = try fixture.release(version: "1.10.0", build: "11", minimum: "13.1")
-    #expect(update.isNewer(thanVersion: "1.9.9", build: "10", systemVersion: "13.1.0"))
-    #expect(!update.isNewer(thanVersion: "1.9.9", build: "12", systemVersion: "14.0"))
-    #expect(!update.isNewer(thanVersion: "2.0.0", build: "10", systemVersion: "14.0"))
-    #expect(!update.isNewer(thanVersion: "1.9.9", build: "10", systemVersion: "13.0.9"))
-    #expect(update.isNewer(thanVersion: "1.10.0", build: "10", systemVersion: "14.0"))
-    #expect(throws: (any Error).self) { try fixture.release(version: "1.10.0-beta.1").validate() }
-    #expect(throws: (any Error).self) { try fixture.release(build: "0").validate() }
+  private func releaseInfo() throws -> [String: Any] {
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let data = try Data(contentsOf: source.appendingPathComponent("Support/Info.plist"))
+    return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
   }
 
-  @Test("The archive is pinned to the exact HTTPS release path")
-  func untrustedURLs() throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    for address in [
-      "http://github.com/TrayNook/traynook/releases/download/v1.1.0/TrayNook-1.1.0.zip",
-      "https://evil.example/TrayNook/traynook/releases/download/v1.1.0/TrayNook-1.1.0.zip",
-      "https://github.com.evil.example/TrayNook/traynook/releases/download/v1.1.0/TrayNook-1.1.0.zip",
-      "https://user:password@github.com/TrayNook/traynook/releases/download/v1.1.0/TrayNook-1.1.0.zip",
-      "https://github.com/TrayNook/traynook/releases/download/v1.1.0/TrayNook-1.1.0.zip?download=1",
-      "https://github.com/TrayNook/traynook/releases/download/v1.1.0/TrayNook-1.1.0.zip#fragment",
-      "https://github.com/TrayNook/traynook/releases/download/v1.1.0/other.zip",
-      "https://github.com/TrayNook/traynook/releases/download/v1.1.0/%54rayNook-1.1.0.zip",
-    ] {
-      #expect(throws: (any Error).self) { try fixture.release(address: address).validate() }
+  @Test("The shipped settings enable daily, signed automatic updates without profiling or local HTTP")
+  func releaseConfiguration() throws {
+    let info = try releaseInfo()
+    #expect(info["SUEnableAutomaticChecks"] as? Bool == true)
+    #expect(info["SUScheduledCheckInterval"] as? Int == 86_400)
+    #expect(info["SUAutomaticallyUpdate"] as? Bool == true)
+    #expect(info["SUAllowsAutomaticUpdates"] == nil)
+    #expect(info["SURequireSignedFeed"] as? Bool == true)
+    #expect(info["SUSignedFeedFailureExpirationInterval"] as? Int == 0)
+    #expect(info["SUVerifyUpdateBeforeExtraction"] as? Bool == true)
+    #expect(info["SUEnableSystemProfiling"] as? Bool == false)
+    #expect(info["NSAppTransportSecurity"] == nil)
+  }
+
+  // First-time AppKit initialization can block the main actor during pointer timeout tests.
+  @Test("Sparkle reads the packaged preferences before any network session starts",
+    .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
+  func sparkleSettings() throws {
+    let identifier = "org.example.TrayNookTests.\(UUID())"
+    let app = FileManager.default.temporaryDirectory.appendingPathComponent("\(identifier).app")
+    let contents = app.appendingPathComponent("Contents")
+    try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+    defer {
+      UserDefaults.standard.removePersistentDomain(forName: identifier)
+      try? FileManager.default.removeItem(at: app)
     }
-    try fixture.release().validate()
+    var info = try releaseInfo()
+    info["CFBundleIdentifier"] = identifier
+    info["SUPublicEDKey"] = Data(repeating: 1, count: 32).base64EncodedString()
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+      .write(to: contents.appendingPathComponent("Info.plist"))
+    let bundle = try #require(Bundle(url: app))
+    let driver = SPUStandardUserDriver(hostBundle: bundle, delegate: nil)
+    let updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: nil)
+    #expect(updater.feedURL?.absoluteString == info["SUFeedURL"] as? String)
+    #expect(updater.automaticallyChecksForUpdates)
+    #expect(updater.automaticallyDownloadsUpdates)
+    #expect(updater.allowsAutomaticUpdates)
+    #expect(!updater.sendsSystemProfile)
+    #expect(updater.updateCheckInterval == 86_400)
+    updater.automaticallyDownloadsUpdates = false
+    #expect(!updater.automaticallyDownloadsUpdates)
+    #expect(updater.automaticallyChecksForUpdates)
+    updater.automaticallyChecksForUpdates = false
+    #expect(!updater.allowsAutomaticUpdates)
+    #expect(!updater.sessionInProgress)
   }
 
-  @Test("Appcast parsing preserves plain text and rejects XML entities, oversized feeds, and invalid stable items")
-  func feedBoundaries() throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let release = try fixture.release()
-    let feed = fixture.feed(release)
-    #expect(try UpdateController.parseFeed(feed) == [release])
-    #expect(throws: (any Error).self) {
-      try UpdateController.parseFeed(Data("<!DOCTYPE rss [<!ENTITY file SYSTEM 'file:///etc/passwd'>]>".utf8) + feed)
+  @Test("Only normal production launches with our feed and a packaged update key can start Sparkle")
+  func launchPolicy() throws {
+    var info = try releaseInfo()
+    #expect(!UpdateController.isSupported(info: info, arguments: []))
+    for key in ["invalid", Data(repeating: 1, count: 31).base64EncodedString()] {
+      info["SUPublicEDKey"] = key
+      #expect(!UpdateController.isSupported(info: info, arguments: []))
     }
-    #expect(throws: (any Error).self) {
-      try UpdateController.parseFeed(Data(repeating: 32, count: UpdateController.maximumFeedSize + 1))
+    info["SUPublicEDKey"] = Data(repeating: 1, count: 32).base64EncodedString()
+    #expect(UpdateController.isSupported(info: info, arguments: []))
+    for argument in ["--smoke-test", "--diagnose"] {
+      #expect(!UpdateController.isSupported(info: info, arguments: ["TrayNook", argument]))
     }
-    let malicious = String(decoding: feed, as: UTF8.self).replacingOccurrences(of: "https://github.com/", with: "https://evil.example/")
-    #expect(throws: (any Error).self) { try UpdateController.parseFeed(Data(malicious.utf8)) }
+    var dev = info
+    dev["CFBundleIdentifier"] = "io.github.mahenzon.TrayNook.dev"
+    #expect(!UpdateController.isSupported(info: dev, arguments: []))
+    info["SUFeedURL"] = "https://example.org/appcast.xml"
+    #expect(!UpdateController.isSupported(info: info, arguments: []))
   }
 
-  @Test("Signed staging survives launch; tampering never reaches the explicit installer")
-  func cacheAndInstall() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    let release = try fixture.release()
-    var installations = 0
-    controller.installRelease = { _, _ in installations += 1 }
-    try await controller.stageArchive(at: fixture.archive, release: release)
-    #expect(installations == 0)
-    let staged = try #require(controller.downloadedArchive)
-    let restored = fixture.controller()
-    await restored.waitForRestoration()
-    #expect(restored.release == release)
-    #expect(restored.downloadedArchive == staged)
-    restored.installRelease = { actualRelease, archive in
-      #expect(actualRelease == release)
-      #expect(archive == fixture.payload)
-      installations += 1
-    }
-    #expect(installations == 0)
-    restored.install()
-    #expect(await waitUntil { !restored.isVerifying })
-    #expect(installations == 1)
-
-    try Data(repeating: 0, count: fixture.payload.count).write(to: staged)
-    restored.install()
-    #expect(await waitUntil { !restored.isVerifying })
-    #expect(installations == 1)
-    #expect(restored.downloadedArchive == nil)
-    #expect(await fixture.restoredArchive() == nil)
+  @Test("The test host cannot start a real update session")
+  func disabledController() {
+    let updates = UpdateController()
+    updates.start()
+    updates.checkNow()
+    #expect(!updates.isAvailable)
+    #expect(!updates.canCheckForUpdates)
+    #expect(!updates.allowsAutomaticUpdates)
   }
 
-  @Test("Failed signature verification preserves the previous verified staged archive")
-  func invalidSignature() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    let first = try fixture.release()
-    try await controller.stageArchive(at: fixture.archive, release: first)
-    let staged = try #require(controller.downloadedArchive)
-    let impostor = Curve25519.Signing.PrivateKey()
-    let invalid = try fixture.release(version: "1.2.0", build: "3", signingKey: impostor)
-    await #expect(throws: (any Error).self) {
-      try await controller.stageArchive(at: fixture.archive, release: invalid)
-    }
-    #expect(controller.downloadedArchive == staged)
-    #expect(controller.release == first)
-    #expect(FileManager.default.fileExists(atPath: staged.path))
+  @Test("Fresh installs use the bundle defaults and existing Sparkle preferences persist")
+  func nativePreferences() throws {
+    let name = "TrayNookTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    UpdateController.migratePreferences(defaults)
+    #expect(defaults.object(forKey: "SUEnableAutomaticChecks") == nil)
+    #expect(defaults.object(forKey: "SUAutomaticallyUpdate") == nil)
+    defaults.set(false, forKey: "SUEnableAutomaticChecks")
+    defaults.set(false, forKey: "SUAutomaticallyUpdate")
+    UpdateController.migratePreferences(defaults)
+    #expect(!defaults.bool(forKey: "SUEnableAutomaticChecks"))
+    #expect(!defaults.bool(forKey: "SUAutomaticallyUpdate"))
   }
 
-  @Test("Checking again after a failed install verification must offer a fresh download")
-  func invalidArchiveStaysUnavailable() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    defer { controller.stop() }
-    let release = try fixture.release()
-    try await controller.stageArchive(at: fixture.archive, release: release)
-    let staged = try #require(controller.downloadedArchive)
-    try Data(repeating: 0, count: fixture.payload.count).write(to: staged)
-    controller.installRelease = { _, _ in Issue.record("An invalid archive cannot reach the installer") }
-    controller.install()
-    #expect(await waitUntil { !controller.isVerifying })
-    #expect(controller.downloadedArchive == nil)
-
-    await UpdateNetwork.shared.reset(feed: fixture.feed(release))
-    controller.checkNow()
-    #expect(await waitUntil { controller.message == "An update is available." && !controller.isChecking })
-    #expect(controller.downloadedArchive == nil)
-    #expect(await UpdateNetwork.shared.requestCount == 1)
-
-    try await controller.stageArchive(at: fixture.archive, release: release)
-    #expect(controller.downloadedArchive != nil)
-    #expect(!FileManager.default.fileExists(atPath: staged.path))
-  }
-
-  @Test("Cancelling staging keeps the previously verified archive and metadata")
-  func cancelledStaging() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
-    let first = try #require(controller.downloadedArchive)
-    let next = try fixture.release(version: "1.2.0", build: "3")
-    let task = Task { try await controller.stageArchive(at: fixture.archive, release: next) }
-    task.cancel()
-    await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(controller.downloadedArchive == first)
-    #expect(await fixture.restoredArchive() == first)
-  }
-
-  @Test("Launching an installed or newer build removes its obsolete cached update", arguments: ["2", "3"])
-  func removesInstalledArchive(currentBuild: String) async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
-    let staged = try #require(controller.downloadedArchive)
-    let metadata = staged.deletingLastPathComponent().appendingPathComponent("release.json")
-    let unrelated = staged.deletingLastPathComponent().appendingPathComponent("keep.zip")
-    try fixture.payload.write(to: unrelated)
-
-    let relaunched = fixture.controller(currentVersion: "1.1.0", currentBuild: currentBuild)
-    await relaunched.waitForRestoration()
-    #expect(relaunched.release == nil)
-    #expect(relaunched.downloadedArchive == nil)
-    #expect(!FileManager.default.fileExists(atPath: staged.path))
-    #expect(!FileManager.default.fileExists(atPath: metadata.path))
-    #expect(FileManager.default.fileExists(atPath: unrelated.path))
-  }
-
-  @Test("A future cached update remains available after returning to a compatible OS")
-  func preservesIncompatibleArchive() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller(systemVersion: "14.0")
-    let release = try fixture.release(minimum: "14.0")
-    try await controller.stageArchive(at: fixture.archive, release: release)
-    let staged = try #require(controller.downloadedArchive)
-    let metadata = staged.deletingLastPathComponent().appendingPathComponent("release.json")
-
-    #expect(await fixture.restoredArchive(systemVersion: "13.0") == nil)
-    #expect(FileManager.default.fileExists(atPath: staged.path))
-    #expect(FileManager.default.fileExists(atPath: metadata.path))
-    #expect(await fixture.restoredArchive(systemVersion: "14.0") == staged)
-  }
-
-  @Test("Disabled automatic checks and smoke launches make no request; manual checks remain explicit")
-  func noAutomaticNetworking() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let release = try fixture.release()
-    await UpdateNetwork.shared.reset(feed: fixture.feed(release))
-    fixture.defaults.set(false, forKey: "updates.checkAutomatically")
-    let disabled = fixture.controller()
-    disabled.start()
-    try await Task.sleep(for: .milliseconds(50))
-    #expect(await UpdateNetwork.shared.requestCount == 0)
-    #expect(!disabled.automaticallyDownload)
-    disabled.checkNow()
-    #expect(await waitUntil { disabled.release == release && !disabled.isChecking })
-    #expect(await UpdateNetwork.shared.requestCount == 1)
-    #expect(disabled.downloadedArchive == nil)
-    disabled.stop()
-
-    fixture.defaults.set(true, forKey: "updates.checkAutomatically")
-    let smoke = fixture.controller(automaticChecksAllowed: false)
-    smoke.start()
-    try await Task.sleep(for: .milliseconds(50))
-    #expect(await UpdateNetwork.shared.requestCount == 1)
-    smoke.stop()
-    let development = fixture.controller(isProduction: false)
-    development.start()
-    development.checkNow()
-    try await Task.sleep(for: .milliseconds(50))
-    #expect(await UpdateNetwork.shared.requestCount == 1)
-    #expect(!development.isAvailable)
-    development.stop()
-  }
-
-  @Test("A successful current feed clears a stale offer and only a matching feed revives the cache",
+  @Test("Preserve the old check preference once and never turn download consent into automatic installation",
     arguments: [false, true])
-  func currentFeedClearsOffer(staged: Bool) async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    defer { controller.stop() }
-    let available = try fixture.release()
-    let current = try fixture.release(version: "1.0.0", build: "1")
-    await UpdateNetwork.shared.reset(feed: fixture.feed(available))
-    controller.checkNow()
-    #expect(await waitUntil { controller.release == available && !controller.isChecking })
-    if staged { try await controller.stageArchive(at: fixture.archive, release: available) }
-    let previous = controller.downloadedArchive
-    await UpdateNetwork.shared.reset(feed: Data("invalid".utf8))
-    controller.checkNow()
-    #expect(await waitUntil { controller.message == "The update feed could not be read safely." })
-    #expect(controller.release == available)
-    await UpdateNetwork.shared.reset(feed: fixture.feed(current))
-    controller.checkNow()
-    #expect(await waitUntil { controller.message == "TrayNook is up to date." })
-    #expect(controller.release == nil && controller.downloadedArchive == nil)
-    #expect(await UpdateNetwork.shared.requestCount == 1)
-    await UpdateNetwork.shared.reset(feed: fixture.feed(available))
-    controller.checkNow()
-    #expect(await waitUntil { controller.release == available && !controller.isChecking })
-    #expect(controller.downloadedArchive == previous)
+  func legacyPreferences(checks: Bool) throws {
+    let name = "TrayNookTests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(checks, forKey: "updates.checkAutomatically")
+    defaults.set(true, forKey: "updates.automaticallyDownload")
+    UpdateController.migratePreferences(defaults)
+    #expect(defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool == checks)
+    #expect(defaults.object(forKey: "SUAutomaticallyUpdate") as? Bool == false)
+    defaults.set(true, forKey: "SUAutomaticallyUpdate")
+    defaults.set(!checks, forKey: "SUEnableAutomaticChecks")
+    UpdateController.migratePreferences(defaults)
+    #expect(defaults.bool(forKey: "SUAutomaticallyUpdate"))
+    #expect(defaults.bool(forKey: "SUEnableAutomaticChecks") == !checks)
   }
 
-  @Test("Stopping cancels explicit install verification before handoff")
-  func cancelledInstall() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
-    controller.installRelease = { _, _ in Issue.record("Cancelled installation reached Sparkle") }
-    controller.install()
-    #expect(controller.isVerifying)
-    controller.stop()
-    #expect(await waitUntil { !controller.isVerifying })
-    #expect(controller.message == nil)
-    #expect(controller.downloadedArchive != nil)
-  }
-
-  @Test("An enabled automatic download verifies and stages without invoking the installer")
-  func automaticDownload() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let release = try fixture.release()
-    await UpdateNetwork.shared.reset(feed: fixture.feed(release), archive: fixture.payload)
-    fixture.defaults.set(true, forKey: "updates.automaticallyDownload")
-    let controller = fixture.controller()
-    var installations = 0
-    controller.installRelease = { _, _ in installations += 1 }
-    controller.start()
-    #expect(await waitUntil { controller.downloadedArchive != nil && !controller.isDownloading })
-    #expect(await UpdateNetwork.shared.requestCount == 2)
-    #expect(controller.progress == 1)
-    #expect(installations == 0)
-    controller.stop()
-    #expect(installations == 0)
-    #expect(await fixture.restoredArchive() != nil)
-  }
-
-  @Test("Automatic download persists separately and disabling it retains the staged archive")
-  func independentPreferences() async throws {
-    let fixture = try UpdateFixture()
-    defer { fixture.clean() }
-    let controller = fixture.controller()
-    #expect(controller.checkAutomatically && !controller.automaticallyDownload)
-    controller.checkAutomatically = false
-    controller.automaticallyDownload = true
-    #expect(!fixture.controller().checkAutomatically && fixture.controller().automaticallyDownload)
-    try await controller.stageArchive(at: fixture.archive, release: fixture.release())
-    let staged = controller.downloadedArchive
-    controller.automaticallyDownload = false
-    #expect(controller.downloadedArchive == staged)
-    #expect(await fixture.restoredArchive() == staged)
-  }
-
-  private func waitUntil(_ condition: () -> Bool) async -> Bool {
-    for _ in 0..<200 {
-      if condition() { return true }
-      try? await Task.sleep(for: .milliseconds(10))
+  @Test("Sparkle handles numeric builds, but a later workflow must never downgrade the displayed version")
+  func stableReleasePolicy() throws {
+    let controller = UpdateController()
+    #expect(controller.responds(to: #selector(SPUUpdaterDelegate.bestValidUpdate(in:for:))))
+    let url = "https://github.com/TrayNook/traynook/releases/download/v1.10.0/TrayNook-1.10.0.zip"
+    let archive = try #require(URL(string: url))
+    #expect(UpdateController.isAllowed(version: "1.10.0", archive: archive, currentVersion: "1.9.9"))
+    #expect(UpdateController.isAllowed(version: "1.10.0", archive: archive, currentVersion: "1.10.0"))
+    #expect(!UpdateController.isAllowed(version: "1.10.0", archive: archive, currentVersion: "2.0.0"))
+    for address in [url + "?other", url.replacingOccurrences(of: "github.com", with: "example.com"),
+      url.replacingOccurrences(of: "https:", with: "http:"), url.replacingOccurrences(of: "v1.10", with: "v1.9")] {
+      #expect(!UpdateController.isAllowed(version: "1.10.0", archive: URL(string: address), currentVersion: "1.0.0"))
     }
-    return condition()
-  }
-}
-
-@MainActor
-final class UpdateFixture {
-  let key = Curve25519.Signing.PrivateKey()
-  let payload = Data("PK\u{03}\u{04}signed archive fixture".utf8)
-  let root = FileManager.default.temporaryDirectory.appendingPathComponent("TrayNook-Updates-\(UUID().uuidString)")
-  let suite = "TrayNook-Updates-\(UUID().uuidString)"
-  let defaults: UserDefaults
-  var archive: URL { root.appendingPathComponent("input.zip") }
-
-  init() throws {
-    defaults = UserDefaults(suiteName: suite)!
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    try payload.write(to: archive)
-  }
-
-  func clean() {
-    defaults.removePersistentDomain(forName: suite)
-    try? FileManager.default.removeItem(at: root)
-  }
-
-  func release(version: String = "1.1.0", build: String = "2", minimum: String = "13.0",
-    address: String? = nil, signingKey: Curve25519.Signing.PrivateKey? = nil) throws -> UpdateRelease {
-    UpdateRelease(version: version, build: build, minimumSystemVersion: minimum, notes: "A small & safe update.",
-      archiveURL: URL(string: address ?? "https://github.com/TrayNook/traynook/releases/download/v\(version)/TrayNook-\(version).zip")!,
-      signature: try (signingKey ?? key).signature(for: payload).base64EncodedString(), size: payload.count)
-  }
-
-  func controller(isProduction: Bool = true, automaticChecksAllowed: Bool = true,
-    currentVersion: String = "1.0.0", currentBuild: String = "1", systemVersion: String = "13.0") -> UpdateController {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.protocolClasses = [UpdateURLProtocol.self]
-    return UpdateController(publicKey: key.publicKey.rawRepresentation.base64EncodedString(),
-      currentVersion: currentVersion, currentBuild: currentBuild, systemVersion: systemVersion, isProduction: isProduction,
-      automaticChecksAllowed: automaticChecksAllowed, cacheDirectory: root.appendingPathComponent("cache"),
-      defaults: defaults, session: URLSession(configuration: configuration))
-  }
-
-  func restoredArchive(systemVersion: String = "13.0") async -> URL? {
-    let restored = controller(systemVersion: systemVersion)
-    await restored.waitForRestoration()
-    return restored.downloadedArchive
-  }
-
-  func feed(_ release: UpdateRelease) -> Data {
-    Data("""
-    <?xml version="1.0" encoding="UTF-8"?>
-    <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
-    <description><![CDATA[\(release.notes)]]></description>
-    <sparkle:minimumSystemVersion>\(release.minimumSystemVersion)</sparkle:minimumSystemVersion>
-    <enclosure url="\(release.archiveURL.absoluteString)" length="\(release.size)" type="application/octet-stream"
-      sparkle:version="\(release.build)" sparkle:shortVersionString="\(release.version)" sparkle:edSignature="\(release.signature)"/>
-    </item></channel></rss>
-    """.utf8)
-  }
-}
-
-private actor UpdateNetwork {
-  static let shared = UpdateNetwork()
-  private(set) var requestCount = 0
-  private var feed = Data()
-  private var archive = Data()
-  func reset(feed: Data, archive: Data = Data()) {
-    requestCount = 0
-    self.feed = feed
-    self.archive = archive
-  }
-  func response(for url: URL) -> Data {
-    requestCount += 1
-    return url.pathExtension == "zip" ? archive : feed
-  }
-}
-
-// URLProtocol owns its thread safety; this stateless subclass keeps all shared fixture state in an actor.
-private final class UpdateURLProtocol: URLProtocol, @unchecked Sendable {
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func startLoading() {
-    Task {
-      let data = await UpdateNetwork.shared.response(for: request.url!)
-      let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
-        headerFields: ["Content-Type": "application/xml", "Content-Length": "\(data.count)"])!
-      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: data)
-      client?.urlProtocolDidFinishLoading(self)
+    for version in ["1.10.0-beta.1", "1.10.01", "1.10", "1.10.0/other"] {
+      let other = URL(string: url.replacingOccurrences(of: "1.10.0", with: version))
+      #expect(!UpdateController.isAllowed(version: version, archive: other, currentVersion: "1.0.0"))
     }
   }
-  override func stopLoading() {}
 }

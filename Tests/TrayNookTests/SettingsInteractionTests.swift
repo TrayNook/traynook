@@ -12,13 +12,6 @@ struct SettingsInteractionTests {
   func disclosures() async throws {
     let fixture = PreviewFixture()
     defer { fixture.close() }
-    let update = try UpdateFixture()
-    defer { update.clean() }
-    let updates = update.controller(automaticChecksAllowed: false)
-    defer { updates.stop() }
-    let release = try update.release()
-    await updates.waitForRestoration()
-    try await updates.stageArchive(at: update.archive, release: release)
 
     NSApp.finishLaunching()
     let model = fixture.model
@@ -29,15 +22,14 @@ struct SettingsInteractionTests {
     window.isReleasedWhenClosed = false
     defer { window.close() }
     let size = SettingsWindowSize(window: window)
-    window.contentViewController = NSHostingController(rootView: SettingsView(model: model,
-      updates: updates, windowSize: size))
+    window.contentViewController = NSHostingController(rootView: SettingsView(model: model, windowSize: size))
     window.makeKeyAndOrderFront(nil)
     try await Task.sleep(for: .milliseconds(300))
 
     let diagnostics = (L("Diagnostics"), L("Copy Diagnostics"))
     let about = (L("About TrayNook"), "© 2026 Suren Khorenyan · MIT License")
-    let notes = (L("Release notes"), release.notes)
-    for (title, content) in [diagnostics, about, notes] {
+    #expect(element(L("Updates are unavailable in this build.")) != nil)
+    for (title, content) in [diagnostics, about] {
       #expect(element(content) == nil)
       try await click(title, offset: 40, in: window)
       #expect(element(content) != nil, "Clicking the label did not expand \(title)")

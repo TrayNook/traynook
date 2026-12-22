@@ -45,13 +45,12 @@ enum TrayNookApp {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
   private var launcher: NSStatusItem!
   private var model: AppModel!
   private var settingsWindow: NSWindow?
   private var settingsSize: SettingsWindowSize?
   private let updates = UpdateController()
-  private lazy var updateInstaller = UpdateInstaller()
   private let popover = NSPopover()
   private var dropdownRequest = 0
   private var dropdownPreviousApplication: NSRunningApplication?
@@ -62,10 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   func applicationDidFinishLaunching(_ notification: Notification) {
     launcher = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     launcher.behavior = []
-    launcher.button?.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: L("TrayNook"))
-    launcher.button?.image?.isTemplate = true
-    launcher.button?.setAccessibilityLabel(L("Open TrayNook"))
-    launcher.button?.toolTip = L("TrayNook — click for dropdown, right-click for controls")
+    setUpdateReminder(false)
     launcher.button?.target = self
     launcher.button?.action = #selector(launcherClicked)
     launcher.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -81,18 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     model = AppModel(native: native, store: smokeTest ? nil : store)
     model.closeDropdown = { [weak self] in self?.popover.performClose(nil) }
     model.showSettings = { [weak self] in self?.openSettings() }
-    updates.installRelease = { [weak self] release, archive in
-      guard let self else { return }
-      Task { @MainActor in
-        do { try await self.updateInstaller.install(release, archive: archive) }
-        catch {
-          let alert = NSAlert()
-          alert.messageText = L("The update could not be installed.")
-          alert.informativeText = error.localizedDescription
-          alert.runModal()
-        }
-      }
-    }
+    updates.onReminderChange = { [weak self] in self?.setUpdateReminder($0) }
+    updates.start()
     installMainMenu()
     popover.behavior = .transient
     popover.delegate = self
@@ -148,13 +134,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       // Settings opens only when something needs the user: a missing
       // permission, nothing hidden yet, or a failed launch restore (AppModel).
       model.start()
-      updates.start()
     }
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     stopDropdownEscapeMonitoring()
-    updates.stop()
     model?.stop()
     if let launcher { NativeMenuBarController.removePreservingPosition(launcher) }
     return .terminateNow
@@ -195,8 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       let menu = NSMenu()
       menu.autoenablesItems = false
       addMenuItem(menu, L("Open Settings"), #selector(openSettings), key: ",")
-      addMenuItem(menu, updates.release == nil ? L("Check for Updates…") : L("Update Available…"), #selector(checkForUpdates))
-      menu.items.last?.isEnabled = updates.isAvailable
+      addMenuItem(menu, updates.hasReminder ? L("Update Available…") : L("Check for Updates…"), #selector(checkForUpdates))
+      menu.items.last?.isEnabled = updates.canCheckForUpdates
       if let action = model.visibilityAction {
         addMenuItem(menu, action.title, action == .resume ? #selector(resumeLayout) : #selector(revealItems))
         menu.items.last?.isEnabled = action != .resume || model.canApplyLayout
@@ -313,10 +297,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   @objc private func resumeLayout() { model.performVisibilityAction(.resume) }
   @objc private func revealItems() { model.reveal() }
   @objc private func quit() { NSApp.terminate(nil) }
-  @objc private func checkForUpdates() {
-    openSettings()
-    model.selectedTab = 2
-    updates.checkNow()
+  @objc private func checkForUpdates() { updates.checkNow() }
+
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    menuItem.action != #selector(checkForUpdates) || updates.canCheckForUpdates
+  }
+
+  private func setUpdateReminder(_ available: Bool) {
+    let symbol = available ? "tray.and.arrow.down.fill" : "tray.full"
+    launcher.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: L("TrayNook"))
+    launcher.button?.image?.isTemplate = true
+    launcher.button?.setAccessibilityLabel(available ? L("Open TrayNook — update available") : L("Open TrayNook"))
+    launcher.button?.toolTip = available ? L("TrayNook — right-click to review the update")
+      : L("TrayNook — click for dropdown, right-click for controls")
   }
 
   private func installMainMenu() {
@@ -324,7 +317,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let application = NSMenu()
     addMenuItem(application, L("Open Settings"), #selector(openSettings), key: ",")
     addMenuItem(application, L("Check for Updates…"), #selector(checkForUpdates))
-    application.items.last?.isEnabled = updates.isAvailable
     application.addItem(.separator())
     addMenuItem(application, L("Quit TrayNook"), #selector(quit), key: "q")
     let appItem = NSMenuItem(); appItem.submenu = application; menu.addItem(appItem)

@@ -58,18 +58,23 @@ environments tested; untested versions and hardware are not certified.
 
 ## Updates
 
-In a public build, choose **Settings → General → Updates → Check Now** or
-right-click the tray icon and choose **Check for Updates…**. When an update
-is available, expand **Release notes** in General to see what's changed.
+Public builds use [Sparkle](https://sparkle-project.org/) to check for stable
+releases daily. On a fresh install, Sparkle downloads signed updates in the
+background and can install them when you quit TrayNook. macOS may ask for
+authorization or require you to grant Accessibility again.
 
-**Check for updates automatically** is on by default and checks at launch and
-daily. **Automatically download updates** is off by default. Downloads stay in
-a local cache until you choose **Install & Relaunch**. Quitting or crashing
-before approval leaves the app unchanged. macOS may ask for authorization.
+To review updates before installation, turn off **Automatically download and
+install updates** in **Settings → General → Updates**. When the tray shows a
+down arrow, right-click it and choose **Update Available…** to see release notes
+and installation options.
 
-Update checks and downloads contact GitHub over HTTPS, exposing the usual request
-metadata and IP address. Turn off **Check for updates automatically** to stop
-background checks. You can still check manually.
+If you previously set a check or download preference in TrayNook, automatic
+installation starts off. Your choice about background checks carries over.
+
+To stop background checks, turn off **Check for updates automatically**.
+You can still use **Check Now** or right-click the tray and choose **Check for
+Updates…**. Checks and downloads contact GitHub over HTTPS. GitHub sees your
+IP address and standard request information, including app and Sparkle versions.
 
 ## Report a problem
 

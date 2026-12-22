@@ -1,8 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+signer="$root/.build/artifacts/sparkle/Sparkle/bin/sign_update"
+if [[ ! -x "$signer" ]]; then
+    swift package --package-path "$root" resolve
+fi
 
-python3 - "$root/Scripts/update-feed.py" <<'PY'
+python3 - "$root/Scripts/update-feed.py" "$signer" <<'PY'
 import base64
 import hashlib
 import os
@@ -13,42 +17,33 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 script = Path(sys.argv[1])
+sparkle = sys.argv[2]
 namespace = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 with tempfile.TemporaryDirectory(prefix="traynook-update-feed-") as directory:
     root = Path(directory)
     helper = root / "crypto.swift"
     helper.write_text('''import CryptoKit
 import Foundation
-let args = CommandLine.arguments
-if args[1] == "generate" {
-    let key = Curve25519.Signing.PrivateKey()
-    let root = URL(fileURLWithPath: args[2])
-    try key.rawRepresentation.base64EncodedString().write(to: root.appendingPathComponent("private"), atomically: true, encoding: .utf8)
-    try key.publicKey.rawRepresentation.base64EncodedString().write(to: root.appendingPathComponent("public"), atomically: true, encoding: .utf8)
-} else {
-    precondition(args[1] == "--ed-key-file" && args[3] == "-p")
-    let encoded = try String(contentsOfFile: args[2], encoding: .utf8)
-    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64Encoded: encoded)!)
-    let archive = ProcessInfo.processInfo.environment["TRAYNOOK_TEST_SIGN_OLD"] ?? args[4]
-    print(try key.signature(for: Data(contentsOf: URL(fileURLWithPath: archive))).base64EncodedString())
-}
+let key = Curve25519.Signing.PrivateKey()
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
+try key.rawRepresentation.base64EncodedString().write(to: root.appendingPathComponent("private"), atomically: true, encoding: .utf8)
+try key.publicKey.rawRepresentation.base64EncodedString().write(to: root.appendingPathComponent("public"), atomically: true, encoding: .utf8)
 ''')
     signer = root / "signer"
     signer.write_text('''#!/bin/bash
-if [[ "${TRAYNOOK_TEST_SIGNER_FAIL:-}" == 1 ]]; then
+if [[ "${TRAYNOOK_TEST_SIGNER_FAIL:-}" == "${4##*.}" ]]; then
     echo 'fixture-private-key-must-never-be-shown'
     echo 'fixture-private-key-must-never-be-shown' >&2
     exit 1
 fi
-exec swift -module-cache-path "$TRAYNOOK_TEST_MODULE_CACHE" "$TRAYNOOK_TEST_CRYPTO_HELPER" "$@"
+exec "$TRAYNOOK_TEST_SIGNER" "$1" "$2" "$3" "${TRAYNOOK_TEST_SIGN_OLD:-$4}"
 ''')
     signer.chmod(0o755)
     environment = os.environ.copy()
-    environment.update(TRAYNOOK_TEST_MODULE_CACHE=str(root / "ModuleCache"),
-                       TRAYNOOK_TEST_CRYPTO_HELPER=str(helper))
+    environment["TRAYNOOK_TEST_SIGNER"] = sparkle
     for name in ("TRAYNOOK_TEST_SIGN_OLD", "TRAYNOOK_TEST_SIGNER_FAIL"):
         environment.pop(name, None)
-    subprocess.run(["swift", "-module-cache-path", str(root / "ModuleCache"), str(helper), "generate", str(root)],
+    subprocess.run(["swift", "-module-cache-path", str(root / "ModuleCache"), str(helper), str(root)],
                    env=environment, capture_output=True, text=True, check=True)
     (root / "private").chmod(0o600)
     environment.update(TRAYNOOK_UPDATE_PRIVATE_KEY_FILE=str(root / "private"),
@@ -83,12 +78,17 @@ exec swift -module-cache-path "$TRAYNOOK_TEST_MODULE_CACHE" "$TRAYNOOK_TEST_CRYP
     assert enclosure["length"] == str(archive.stat().st_size)
     assert enclosure[f"{{{namespace}}}version"] == "42"
     assert len(base64.b64decode(enclosure[f"{{{namespace}}}edSignature"], validate=True)) == 64
+    verify = [sparkle, "--ed-key-file", str(root / "private"), "--verify", str(output)]
+    assert subprocess.run(verify, capture_output=True).returncode == 0
+    output.write_bytes(output.read_bytes().replace(b"Fixed", b"Faked"))
+    assert subprocess.run(verify, capture_output=True).returncode != 0
     old = root / "original.zip"
     old.write_bytes(archive.read_bytes())
     archive.write_bytes(b"tampered archive")
     run(extra={"TRAYNOOK_TEST_SIGN_OLD": str(old)}, success=False)
     run(extra={"TRAYNOOK_UPDATE_PUBLIC_KEY": base64.b64encode(bytes(32)).decode()}, success=False)
-    run(extra={"TRAYNOOK_TEST_SIGNER_FAIL": "1"}, success=False)
+    for extension in ("zip", "xml"):
+        run(extra={"TRAYNOOK_TEST_SIGNER_FAIL": extension}, success=False)
     run(extra={"TRAYNOOK_UPDATE_PRIVATE_KEY_FILE": ""}, success=False)
     run(extra={"TRAYNOOK_UPDATE_PUBLIC_KEY": "invalid"}, success=False)
     for version in ("1.2.3-beta.1", "01.2.3", "1.2.3/escape"):
@@ -98,5 +98,5 @@ exec swift -module-cache-path "$TRAYNOOK_TEST_MODULE_CACHE" "$TRAYNOOK_TEST_CRYP
     archive.write_bytes(b"")
     run(success=False)
 
-print("Update feed passed: Ed25519 verification, XML metadata/escaping, stable-only URLs, tampering, key mismatch, and private diagnostic suppression.")
+print("Update feed passed: Sparkle ZIP and feed signing, XML metadata/escaping, stable-only URLs, tampering, key mismatch, and private diagnostic suppression.")
 PY

@@ -78,7 +78,7 @@
         "question": "What leaves my Mac?",
         "paragraphs": [
           "TrayNook keeps your layout and settings on your Mac. It sends no analytics, list of apps, or screenshots.",
-          "By default, TrayNook checks GitHub for updates. GitHub sees your IP address and request details. You can turn checks off in Settings. Automatic downloads are off by default, and you approve each installation."
+          "By default, TrayNook checks GitHub for updates and can install them when you quit. GitHub sees your IP address and request details. You can turn off automatic checks and installation in Settings."
         ]
       }
     ]

@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="traynook-cask-") as temporary:
     historical_content = historical.read_bytes()
     assert historical_content.startswith(b'cask "traynook@1.0.0" do\n')
     assert b'conflicts_with cask: "traynook"' in historical_content
-    assert b'turn off update checks and downloads' in historical_content
+    assert b'turn off automatic installation and update checks' in historical_content
     run(versioned=True, current=historical, succeeds=True)
     assert historical.read_bytes() == historical_content, "Retry changed the historical cask"
     if shutil.which("ruby"):

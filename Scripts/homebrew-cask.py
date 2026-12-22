@@ -15,7 +15,7 @@ RELEASE_VERSION = STABLE_VERSION + r"(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?"
 def render_cask(version: str, checksum: str, *, versioned: bool = False) -> str:
     token = f"traynook@{version}" if versioned else "traynook"
     conflict = "traynook" if versioned else f"traynook@{version}"
-    pinned_caveat = "\n    To keep this release, turn off update checks and downloads in TrayNook settings." if versioned else ""
+    pinned_caveat = "\n    To keep this release, turn off automatic installation and update checks in TrayNook settings." if versioned else ""
     return f'''cask "{token}" do
   version "{version}"
   sha256 "{checksum}"

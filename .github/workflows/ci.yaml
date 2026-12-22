@@ -23,10 +23,11 @@ jobs:
           persist-credentials: false
       - run: Scripts/test-development-signing.sh
       - run: Scripts/test-release-metadata.sh
-      - run: Scripts/test-update-feed.sh
       - run: Scripts/test-homebrew-cask.sh
       - run: Scripts/test-release-workflow.sh
       - run: Scripts/test.sh
+      - run: TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --skip-build --filter UpdateControllerTests.sparkleSettings
+      - run: Scripts/test-update-feed.sh
       - run: Scripts/build-app.sh
       - run: Scripts/smoke-test.sh
 
