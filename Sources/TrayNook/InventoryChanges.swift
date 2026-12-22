@@ -22,8 +22,17 @@ extension AppModel {
       }
     }
 
-    var requiresReview: Bool {
-      if change.kind == .ambiguousInventoryChanged { return true }
+    func requiresReview(hidden: Set<String>) -> Bool {
+      if change.kind == .ambiguousInventoryChanged {
+        // A group diff has no reliable item key. Check every saved sibling,
+        // including offline ones. Visible-only groups still go through
+        // validateConcealment, but cannot inherit a hidden placement.
+        guard let owner = change.runtimeGroup?.bundleIdentifier else { return true }
+        return hidden.contains { AppModel.bundle(ofKey: $0) == owner }
+      }
+      // Protected system extras can gain or lose ranks as indicators come
+      // and go. They are never candidates for an automatic move.
+      if change.identity?.bundleIdentifier.hasPrefix("com.apple.") == true { return false }
       // Re-keyed siblings can inherit another source's saved placement.
       if isRankedSibling && (change.kind == .removed || windowReplaced) { return true }
       return isSibling && change.kind == .removed && survivorsRekeyed
@@ -31,7 +40,7 @@ extension AppModel {
 
     /// Ranks are assumed stable across a relaunch (ADR 0009).
     func requiresReveal(known: Set<String>, hidden: Set<String>, verifiedVisible: Set<String>) -> Bool {
-      if requiresReview { return true }
+      if requiresReview(hidden: hidden) { return true }
       guard let key else { return false } // Runtime-only window rows.
       switch change.kind {
       case .created:
@@ -85,7 +94,7 @@ extension AppModel {
   }
 
   static func returnedHiddenKeys(_ changes: [KeyedChange], hidden: Set<String>) -> Set<String> {
-    guard !inventoryRequiresReview(changes) else { return [] }
+    guard !inventoryRequiresReview(changes, hidden: hidden) else { return [] }
     return Set(changes.compactMap { change in
       guard change.isSourceReturn, let key = change.key, hidden.contains(key) else { return nil }
       return key
@@ -101,8 +110,8 @@ extension AppModel {
     })
   }
 
-  static func inventoryRequiresReview(_ changes: [KeyedChange]) -> Bool {
-    changes.contains(where: \.requiresReview)
+  static func inventoryRequiresReview(_ changes: [KeyedChange], hidden: Set<String>) -> Bool {
+    changes.contains { $0.requiresReview(hidden: hidden) }
   }
 
   /// A display switch replaces the whole set of windows for an owner. A

@@ -605,6 +605,68 @@ struct ConcealmentRecoveryTests {
     #expect(events.allSatisfy { $0.inventoryFailure == nil && $0.bundleIdentifier == nil })
   }
 
+  @Test("An ambiguous group stops concealment only for a hidden assignment or confirmed unsafe placement",
+    arguments: ["visible", "recovering", "hiddenSibling", "behind", "unknownSide"])
+  func ambiguousGroupRecovery(_ scenario: String) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traynook-group-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let history = DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl"))
+    let fixture = Fixture(diagnosticHistory: history)
+    defer { fixture.close() }
+    let model = fixture.model
+    let owner = "example.bar"
+    if scenario == "hiddenSibling" {
+      model.layout.items.append(SavedItem(id: "\(owner)#w1", placement: .alwaysHidden))
+    }
+    if scenario == "recovering" {
+      model.environmentChanged("fixture")
+      try #require(!model.concealed && model.reapplyNotBefore != nil)
+    }
+    let saved = model.layout
+    let original = model.items
+    let extra = RawSourceItemObservation(runtimeID: "fixture:2", processIdentifier: 101,
+      bundleIdentifier: owner, applicationName: "Fixture", role: "AXMenuBarItem",
+      frame: ItemFrame(x: 1230, y: 6, width: 24, height: 24), actions: ["AXPress"],
+      metadata: LiveAccessibilityMetadata(), observedOrder: 2, isOnscreen: true)
+    let ambiguous = IdentityAssessor().classify(original.map(\.observation) + [extra])
+    func poll(_ observed: [ClassifiedSourceItem]) {
+      let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: fixture.windows,
+        changes: AppModel.keyedChanges(from: model.items, to: observed),
+        known: Set(saved.items.map(\.id)), hidden: saved.hiddenKeys)
+      let behind: Bool? = scenario == "unknownSide" ? nil : scenario == "behind"
+      model.applyInventory(prepared, inspection: .init(setupMessage: nil, items: [
+        "fixture:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
+        "fixture:1": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: true),
+        "fixture:2": .init(behindBoundary: behind, isClipped: false, isVerifiedVisible: behind == false),
+      ]))
+    }
+    poll(ambiguous)
+    #expect(model.liveItem(owner) == nil)
+    #expect(model.pendingPlacementKeys.isEmpty && !model.busy)
+    if scenario == "visible" || scenario == "recovering" {
+      poll(original)
+      if scenario == "recovering" {
+        #expect(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+      } else {
+        #expect(model.concealed && model.lastReveal == nil)
+        #expect(try await history.read().isEmpty)
+      }
+    } else {
+      if scenario != "hiddenSibling" { poll(ambiguous) }
+      #expect(!model.concealed)
+      let events = try await history.read()
+      if scenario == "unknownSide" {
+        #expect(events.map(\.reason) == [.geometryUnavailable])
+        #expect(model.reapplyNotBefore != nil)
+      } else {
+        #expect(events.map(\.reason) == [.identityReview])
+        #expect(events.map(\.bundleIdentifier) == [owner])
+        #expect(model.reapplyNotBefore == nil)
+      }
+    }
+    #expect(model.layout == saved)
+  }
+
   @Test("Local history records actual reveals, not debounce polls or repeated cleanup",
     arguments: ["geometryUnavailable", "identityReview", "userReveal"])
   func revealHistoryTransitions(_ reason: String) async throws {
@@ -630,7 +692,8 @@ struct ConcealmentRecoveryTests {
     #expect(event.category.rawValue == "concealment")
     #expect(event.outcome == .changed)
     #expect(event.reason?.rawValue == reason)
-    #expect(event.bundleIdentifier == nil && event.metrics == nil && event.operationID == nil)
+    #expect(event.bundleIdentifier == (reason == "identityReview" ? "example.bar" : nil))
+    #expect(event.metrics == nil && event.operationID == nil)
     #expect(try await DiagnosticHistory(url: directory.appendingPathComponent("history.jsonl")).read() == events)
   }
 

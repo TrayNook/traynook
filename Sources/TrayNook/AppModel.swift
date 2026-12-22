@@ -235,7 +235,7 @@ final class AppModel: ObservableObject {
   }
 
   /// Saved identities are `bundle` or `bundle#discriminator`; see IdentityAssessor.
-  static func bundle(ofKey key: String) -> String {
+  nonisolated static func bundle(ofKey key: String) -> String {
     String(key.prefix { $0 != "#" })
   }
 
@@ -735,7 +735,7 @@ final class AppModel: ObservableObject {
     let observed = prepared.observed
     let known = prepared.known
     let hidden = prepared.hidden
-    var reviewChanges = prepared.changes.filter(\.requiresReview)
+    var reviewChanges = prepared.changes.filter { $0.requiresReview(hidden: hidden) }
     if waitingForDisplayInventory, inspection.expandedBoundary == nil || !reviewChanges.isEmpty,
       reviewChanges.allSatisfy({ $0.isRankedSibling && $0.windowReplaced
         && $0.change.kind != .removed && !$0.survivorsRekeyed }),
@@ -751,7 +751,7 @@ final class AppModel: ObservableObject {
         prepared.changes.removeAll { change in
           change.windowReplaced && change.key.map { candidate.windows[$0] != nil } == true
         }
-        reviewChanges = prepared.changes.filter(\.requiresReview)
+        reviewChanges = prepared.changes.filter { $0.requiresReview(hidden: hidden) }
       } else {
         rankedDisplayCandidate = candidate
         if ready { rankedDisplayScans += 1 }
@@ -771,7 +771,7 @@ final class AppModel: ObservableObject {
     if nativeItemStates != inspection.items { nativeItemStates = inspection.items }
     if let order = inspection.menuBarOrder, menuBarPreviewOrder != order { menuBarPreviewOrder = order }
     // Polling diff: hidden sources rebind, other additions reconcile, and
-    // ambiguous identities stop for review, including during recovery.
+    // ambiguity affecting hidden placements stops even an ongoing recovery.
     let returning = reviewChanges.isEmpty
       ? stageMenuBarReturns(in: prepared, inspection: inspection, verifiedVisible: verifiedVisible) : []
     let triggers = changes.filter {
@@ -780,7 +780,9 @@ final class AppModel: ObservableObject {
     }
     if !triggers.isEmpty {
       let needsReview = !reviewChanges.isEmpty
-      let affected = triggers.compactMap { $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier }
+      let affected = (needsReview ? reviewChanges : triggers).compactMap {
+        $0.change.identity?.bundleIdentifier ?? $0.change.runtimeGroup?.bundleIdentifier
+      }
       if needsReview {
         reveal(cause: .identityReview, affectedBundles: affected)
         message = L("Menu-bar items changed. Review the layout before hiding again.")
@@ -1232,12 +1234,12 @@ final class AppModel: ObservableObject {
   func reveal() { reveal(cause: .userReveal) }
 
   private func reveal(cause: RevealCause, affectedBundles: [String] = [], cancelLaunchRestore: Bool = true) {
-    let reason = recordConcealmentReveal(cause)
+    let reason = recordConcealmentReveal(cause, affectedBundles: affectedBundles)
     recordReveal(reason, affectedBundles: affectedBundles)
     finishReveal(cancelLaunchRestore: cancelLaunchRestore)
   }
 
-  private func recordConcealmentReveal(_ cause: RevealCause) -> DiagnosticsReport.Reason {
+  private func recordConcealmentReveal(_ cause: RevealCause, affectedBundles: [String] = []) -> DiagnosticsReport.Reason {
     let reason: DiagnosticsReport.Reason
     let code: DiagnosticHistory.Reason
     switch cause {
@@ -1255,7 +1257,10 @@ final class AppModel: ObservableObject {
     case .identityReview: (reason, code) = (.identityReview, .identityReview)
     case .operationFailure: (reason, code) = (.operationFailure, .operationFailure)
     }
-    if concealed { diagnosticHistory.record(.concealment, outcome: .changed, reason: code) }
+    if concealed {
+      let owner = code == .identityReview && Set(affectedBundles).count == 1 ? affectedBundles.first : nil
+      diagnosticHistory.record(.concealment, outcome: .changed, reason: code, bundleIdentifier: owner)
+    }
     return reason
   }
 

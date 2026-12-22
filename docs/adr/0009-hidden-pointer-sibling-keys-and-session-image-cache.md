@@ -32,10 +32,15 @@ it is assigned in code, not from user data; longer or free-form values are not
 persisted and fall back to the rank. Status-level windows without a verified
 item are runtime-only and never rank siblings or get a key.
 
-Rank can shift when an application creates or destroys items dynamically. The
-section is revealed whenever any sibling is removed or a ranked sibling's
-status window changes within one process while concealed, so such a shift
-cannot silently swap placements. A ranked proxy action also checks its original
+Rank can shift when an application creates or destroys items dynamically. For
+manageable apps, removing a ranked sibling, replacing its window in the same
+process or re-keying a surviving sibling requires review. Protected system
+indicators can change rank without inheriting a hidden placement.
+When the scanner can identify only the group, TrayNook checks all saved
+placements for that bundle, including offline siblings. An unknown owner
+or any hidden assignment requires review. Otherwise the normal separator
+checks still reveal an unassigned item confirmed behind the divider.
+A ranked proxy action also checks its original
 window identifier against a fresh inventory before acting; a replacement between
 polling and clicking cannot redirect the action to another sibling.
 Ranks are assumed stable across a relaunch

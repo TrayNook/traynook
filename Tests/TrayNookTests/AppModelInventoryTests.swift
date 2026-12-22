@@ -59,29 +59,29 @@ struct AppModelInventoryTests {
     let restarted = AppModel.keyedChanges(from: before, to: assessor.classify([item(bundle: "example.bar", pid: 51)]))
     #expect(!restarted.contains { AppModel.rebindsProcess($0, hidden: hidden) })
     #expect(reveals(restarted))
-    #expect(!AppModel.inventoryRequiresReview(restarted))
+    #expect(!AppModel.inventoryRequiresReview(restarted, hidden: hidden))
     #expect(!reveals(restarted, visible: ["example.bar"]))
 
     let relaunched = AppModel.keyedChanges(from: [], to: assessor.classify([item(bundle: "example.bar", pid: 52)]))
     #expect(!relaunched.contains { AppModel.rebindsProcess($0, hidden: hidden) })
     #expect(reveals(relaunched))
-    #expect(!AppModel.inventoryRequiresReview(relaunched))
+    #expect(!AppModel.inventoryRequiresReview(relaunched, hidden: hidden))
     #expect(!reveals(relaunched, visible: ["example.bar"]))
   }
 
-  @Test("An unknown bundle or an ambiguous group change requests a reveal")
+  @Test("An unverified new source or ambiguity affecting a hidden item requests a reveal")
   func realInventoryChangesReveal() {
     let assessor = IdentityAssessor()
     let original = assessor.classify([item(identifier: "primary")])
     let newSource = AppModel.keyedChanges(from: original,
       to: assessor.classify([item(identifier: "primary"), item(bundle: "example.new", pid: 30)]))
     #expect(reveals(newSource))
-    #expect(!AppModel.inventoryRequiresReview(newSource))
+    #expect(!AppModel.inventoryRequiresReview(newSource, hidden: hidden))
     let ambiguous = AppModel.keyedChanges(
       from: assessor.classify([item(index: 0), item(index: 1)]),
       to: assessor.classify([item(index: 0), item(index: 1), item(index: 2)]))
     #expect(reveals(ambiguous))
-    #expect(AppModel.inventoryRequiresReview(ambiguous))
+    #expect(AppModel.inventoryRequiresReview(ambiguous, hidden: hidden))
   }
 
   @Test("A new stable source already verified visible does not reopen hidden items")
@@ -91,6 +91,49 @@ struct AppModelInventoryTests {
       to: assessor.classify([item(), item(bundle: "example.new", pid: 30)]))
     #expect(!reveals(changes, visible: ["example.new"]))
     #expect(reveals(changes))
+  }
+
+  @Test("Ambiguity in a Menu Bar-only app cannot transfer a hidden placement",
+    arguments: ["com.apple.controlcenter", "example.bar"])
+  func ambiguousVisibleGroup(_ owner: String) throws {
+    let assessor = IdentityAssessor()
+    let first = item(bundle: owner, pid: 40, index: 0, identifier: "primary", window: 10)
+    let second = item(bundle: owner, pid: 40, index: 1, identifier: "other", window: 11)
+    let stable = assessor.classify([first, second])
+    let transient = assessor.classify([first, second, item(bundle: owner, pid: 40, index: 2)])
+    for (before, after) in [(stable, transient), (transient, stable)] {
+      let changes = AppModel.keyedChanges(from: before, to: after)
+      try #require(changes.map(\.change.kind) == [.ambiguousInventoryChanged])
+      #expect(changes.first?.key == nil)
+      #expect(!reveals(changes))
+      let returned = AppModel.keyedChanges(from: [], to: assessor.classify([item(window: 42)]))
+      #expect(AppModel.returnedHiddenKeys(changes + returned, hidden: hidden) == ["example.timer"])
+      #expect(!reveals(changes, hidden: ["\(owner).other#w0"]))
+      for key in [owner, "\(owner)#w0", "\(owner)#ax:primary"] {
+        #expect(reveals(changes, hidden: [key]))
+      }
+    }
+  }
+
+  @Test("A transient ranked system indicator can disappear without changing a hidden assignment")
+  func protectedIndicatorRemoval() {
+    let owner = "com.apple.controlcenter"
+    let assessor = IdentityAssessor()
+    let clock = item(bundle: owner, pid: 40, index: 0, identifier: "clock", window: 10)
+    let indicator = item(bundle: owner, pid: 40, index: 1, window: 11)
+    let changes = AppModel.keyedChanges(from: assessor.classify([clock, indicator]), to: assessor.classify([clock]))
+    #expect(changes.contains { $0.isRankedSibling && $0.change.kind == .removed })
+    #expect(!reveals(changes))
+  }
+
+  @Test("An unattributed owner cannot be assumed unrelated to hidden items")
+  func unattributedGroupStillRequiresReview() {
+    let item = RawSourceItemObservation(runtimeID: "40:0", processIdentifier: 40, bundleIdentifier: nil,
+      applicationName: nil, role: "AXMenuBarItem", frame: nil, actions: [],
+      metadata: LiveAccessibilityMetadata(), observedOrder: 0)
+    let changes = AppModel.keyedChanges(from: [], to: IdentityAssessor().classify([item]))
+    #expect(reveals(changes))
+    #expect(AppModel.inventoryRequiresReview(changes, hidden: hidden))
   }
 
   @Test("Slow discovery needs a nonempty unchanged native baseline with no unsafe geometry")
@@ -303,7 +346,7 @@ struct AppModelInventoryTests {
 
     for changes in [returning + ambiguous, ambiguous + returning] {
       #expect(reveals(changes))
-      #expect(AppModel.inventoryRequiresReview(changes))
+      #expect(AppModel.inventoryRequiresReview(changes, hidden: hidden))
     }
   }
 
@@ -325,7 +368,7 @@ struct AppModelInventoryTests {
     let survivor = assessor.classify([item(bundle: "example.pair", pid: 40, index: 1, window: 11)])
     let removal = AppModel.keyedChanges(from: pair, to: survivor)
     #expect(reveals(removal, known: pairKeys.union(["example.pair"]), hidden: pairKeys, visible: []))
-    #expect(AppModel.inventoryRequiresReview(removal))
+    #expect(AppModel.inventoryRequiresReview(removal, hidden: pairKeys))
 
     // A sibling is recreated with a newer window: ranks swap with no created/removed change.
     let recreated = assessor.classify([
@@ -335,7 +378,7 @@ struct AppModelInventoryTests {
     let swap = AppModel.keyedChanges(from: pair, to: recreated)
     #expect(swap.contains { $0.windowReplaced })
     #expect(reveals(swap, known: pairKeys, hidden: pairKeys, visible: []))
-    #expect(AppModel.inventoryRequiresReview(swap))
+    #expect(AppModel.inventoryRequiresReview(swap, hidden: pairKeys))
     #expect(!swap.contains { AppModel.rebindsProcess($0, hidden: pairKeys) })
 
     // From one item to two: the plain key disappears and two unknown keys appear.
@@ -356,7 +399,7 @@ struct AppModelInventoryTests {
     #expect(survivor[0].identity.persistentKey == "example.pair")
     let removal = AppModel.keyedChanges(from: pair, to: survivor)
     #expect(reveals(removal, known: keys, hidden: keys, visible: []))
-    #expect(AppModel.inventoryRequiresReview(removal))
+    #expect(AppModel.inventoryRequiresReview(removal, hidden: keys))
 
     // A transient system sibling (Control Centre's camera indicator) leaving a
     // larger group changes no other key and must not reopen the section.
@@ -393,7 +436,7 @@ struct AppModelInventoryTests {
     #expect(changes.count == 1)
     #expect(changes.first?.key == "example.pair#w1")
     #expect(changes.first?.windowReplaced == true)
-    #expect(AppModel.inventoryRequiresReview(changes))
+    #expect(AppModel.inventoryRequiresReview(changes, hidden: keys))
     #expect(reveals(changes, known: keys, hidden: keys, visible: []))
     #expect(!changes.contains { AppModel.rebindsProcess($0, hidden: keys) })
   }

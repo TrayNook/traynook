@@ -6,6 +6,17 @@ affected bundle/process identifiers, and aggregate timing/count metrics. It is
 also updated when the model changes from concealed to revealed, with a fixed
 reason code. Debounce polls and repeated revealed-state cleanup add no such event.
 
+For an `identityReview` reveal, `bundleIdentifier` records the affected owner
+when the review identifies a single valid bundle. Older events may omit it.
+An ambiguous group with a saved Dropdown or Always Hidden item stops
+automatic recovery because a different sibling could inherit its placement.
+An unknown owner also stops recovery. A group belonging to a known app
+with no hidden assignments still goes through the separator safety checks.
+Run `Scripts/test.sh --filter 'ambiguousVisibleGroup|protectedIndicatorRemoval|unattributedGroup'`
+to check the decision. With TrayNook quit, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ambiguousGroupRecovery`
+to replay the inventory changes, recovery and local history.
+
 ## Native window inspection
 
 For a `nativeInspectionUnavailable` reveal, the optional `nativeInspectionRefusal`
