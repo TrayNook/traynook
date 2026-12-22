@@ -468,12 +468,37 @@ final class AppModel: ObservableObject {
     let revision = observationRevision
     let baseline = lastCompleteStatusWindows
     scanComplete = false
+    func isCurrent() -> Bool {
+      !Task.isCancelled && (!requiringScan || scanTask != nil) && concealed && !busy
+        && generation == scanGeneration && revision == observationRevision
+    }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(1))
     var current: [StatusWindowState]?
     if permissionGranted, unsafeScans == 0, let baseline, !baseline.isEmpty {
-      current = await inventoryService.readSources()
+      current = await inventoryService.readSources(until: deadline)
     }
-    guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy,
-      generation == scanGeneration, revision == observationRevision else { return }
+    guard isCurrent() else { return }
+    var refusal = Self.concealmentRefusal(lastVerified: baseline, current: current,
+      unsafeScans: unsafeScans, sources: items)
+    var geometry = refusal == .geometryChanged
+      ? Self.concealmentGeometry(baseline, current, sources: items) : nil
+    // Both targeted reads can straddle a relayout. Only a horizontal
+    // shift with every owner and visibility bit intact merits one more
+    // full read. Keep the original deadline, baseline and refusal rules.
+    if inspectionRefusal?.refusal == .visibilityChanged, geometry?.change == .horizontal,
+      !waitingForDisplayInventory, currentAccessibilityPermission(),
+      ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline {
+      do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+      guard isCurrent() else { return }
+      if currentAccessibilityPermission() {
+        current = await inventoryService.readSources(until: deadline)
+        guard isCurrent() else { return }
+        refusal = Self.concealmentRefusal(lastVerified: baseline, current: current,
+          unsafeScans: unsafeScans, sources: items)
+        geometry = refusal == .geometryChanged
+          ? Self.concealmentGeometry(baseline, current, sources: items) : nil
+      }
+    }
     let granted = currentAccessibilityPermission()
     if permissionGranted != granted { permissionGranted = granted }
     if granted, waitingForDisplayInventory {
@@ -489,15 +514,13 @@ final class AppModel: ObservableObject {
     case .permissionDenied: "accessibility permission denied"
     case .scanIncomplete: "accessibility scan incomplete"
     }
-    let refusal = granted ? Self.concealmentRefusal(lastVerified: baseline, current: current,
-      unsafeScans: unsafeScans, sources: items) : nil
     if granted, refusal == nil {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       modelLog.notice("\(description, privacy: .public) with verified native visibility; keeping items concealed")
       return
     }
     revealForInventoryRecovery(.inventoryUnavailable(cause, inspectionRefusal: granted ? inspectionRefusal : nil,
-      concealmentRefusal: refusal))
+      concealmentRefusal: granted ? refusal : nil, geometry: granted ? geometry : nil))
     if !granted {
       message = L("Grant Accessibility to discover and organize menu-bar items.")
     } else if failure == .discoveryDeadline {
@@ -511,6 +534,30 @@ final class AppModel: ObservableObject {
   static func canRetainConcealment(lastVerified: [StatusWindowState]?, current: [StatusWindowState]?,
     unsafeScans: Int, sources: [ClassifiedSourceItem] = []) -> Bool {
     concealmentRefusal(lastVerified: lastVerified, current: current, unsafeScans: unsafeScans, sources: sources) == nil
+  }
+
+  /// The first geometry refusal can mask a later visibility or ownership change.
+  /// Summarize the entire comparison without persisting frames or identifiers.
+  private static func concealmentGeometry(_ baseline: [StatusWindowState]?, _ current: [StatusWindowState]?,
+    sources: [ClassifiedSourceItem]) -> DiagnosticHistory.ConcealmentGeometry? {
+    guard let baseline, let current, baseline.count == current.count else { return nil }
+    let changes = zip(baseline, current).filter { $0 != $1 }
+    let controls = Set(sources.filter { $0.observation.bundleIdentifier == "com.apple.controlcenter" }
+      .map(\.observation.processIdentifier))
+    let change: DiagnosticHistory.ConcealmentGeometry.Change
+    if changes.contains(where: { $0.windowIdentifier != $1.windowIdentifier
+      || $0.processIdentifier != $1.processIdentifier || $0.isOnscreen != $1.isOnscreen }) {
+      change = .identityOrVisibility
+    } else if changes.contains(where: { $0.menuBarRow != $1.menuBarRow || $0.frame.y != $1.frame.y
+      || $0.frame.height != $1.frame.height || $0.frame.width != $1.frame.width }) {
+      change = .otherGeometry
+    } else {
+      change = .horizontal
+    }
+    return .init(change: change, changedWindows: changes.count,
+      includesOnscreen: changes.contains { $0.isOnscreen || $1.isOnscreen },
+      controlCenterOnly: changes.allSatisfy { controls.contains($0.processIdentifier) && controls.contains($1.processIdentifier) },
+      exceedsOnePoint: changes.contains { abs($0.frame.x - $1.frame.x) > 1 })
   }
 
   /// Diagnose the same full-window comparison that authorizes retention. A targeted
@@ -1131,7 +1178,8 @@ final class AppModel: ObservableObject {
     case userReveal, environmentChange, identityChanged, geometryUnavailable, identityReview, operationFailure
     case inventoryUnavailable(DiagnosticHistory.InventoryFailure,
       inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil,
-      concealmentRefusal: DiagnosticHistory.ConcealmentRefusal? = nil)
+      concealmentRefusal: DiagnosticHistory.ConcealmentRefusal? = nil,
+      geometry: DiagnosticHistory.ConcealmentGeometry? = nil)
   }
 
   private func revealForInventoryRecovery(_ cause: RevealCause, affectedBundles: [String] = []) {
@@ -1160,10 +1208,11 @@ final class AppModel: ObservableObject {
     switch cause {
     case .userReveal: (reason, code) = (.userReveal, .userReveal)
     case .environmentChange: (reason, code) = (.environmentChange, .environmentChange)
-    case .inventoryUnavailable(let failure, let inspection, let refusal):
+    case .inventoryUnavailable(let failure, let inspection, let refusal, let geometry):
       if concealed {
         diagnosticHistory.record(.concealment, outcome: .changed, reason: .inventoryUnavailable,
-          inventoryFailure: failure, concealmentRefusal: refusal, nativeInspectionFailure: inspection)
+          inventoryFailure: failure, concealmentRefusal: refusal, concealmentGeometry: geometry,
+          nativeInspectionFailure: inspection)
       }
       return .inventoryUnavailable
     case .identityChanged: (reason, code) = (.identityChanged, .identityChanged)

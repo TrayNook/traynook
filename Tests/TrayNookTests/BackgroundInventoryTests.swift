@@ -12,6 +12,68 @@ struct BackgroundInventoryTests {
   private let unverifiedInventoryRevealMessage =
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
 
+  @Test("A transient horizontal relayout after a visibility mismatch needs fresh full-window proof",
+    arguments: ["settled", "persistent", "visiblePeer", "changedOwner", "lostPermission"])
+  func visibilityRelayout(_ scenario: String) async throws {
+    let control = "com.apple.controlcenter"
+    let frame = ItemFrame(x: 1240, y: 0, width: 32, height: 24)
+    let off = StatusWindowState(processIdentifier: 102, windowIdentifier: 102, frame: frame, isOnscreen: false)
+    let shifted = StatusWindowState(processIdentifier: 102, windowIdentifier: 102,
+      frame: ItemFrame(x: 1244, y: 0, width: 32, height: 24), isOnscreen: false)
+    let peer = StatusWindowState(processIdentifier: 100, windowIdentifier: 103,
+      frame: ItemFrame(x: -1000, y: 0, width: 24, height: 24), isOnscreen: false)
+    func snapshot(onscreen: Bool) -> InventorySnapshot {
+      let windows = [StatusWindowState(processIdentifier: 102, windowIdentifier: 102, frame: frame,
+        isOnscreen: onscreen), peer]
+      let items = IdentityAssessor().classify(windows.enumerated().map { index, window in
+        RawSourceItemObservation(runtimeID: "\(window.processIdentifier):0", processIdentifier: window.processIdentifier,
+          bundleIdentifier: index == 0 ? control : "example.baseline", applicationName: nil, role: "AXMenuBarItem",
+          frame: window.frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
+          isOnscreen: window.isOnscreen, statusWindowIdentifier: window.windowIdentifier)
+      })
+      return InventorySnapshot(capturedAt: Date(), permission: .granted, items: items, statusWindows: windows,
+        warnings: [], metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2, sourceItemCount: 2))
+    }
+    let changed = StatusWindowState(processIdentifier: scenario == "changedOwner" ? 101 : 100,
+      windowIdentifier: 103, frame: peer.frame, isOnscreen: scenario == "visiblePeer")
+    let recovered = [off, peer]
+    let reads = SourceReadSequence([[shifted, changed], scenario == "persistent" ? [shifted, peer] : recovered])
+    let fixture = try await InventoryFixture(sourceWindows: [
+      WindowMetadata(id: 102, pid: 102, frame: CGRect(x: 1240, y: 0, width: 32, height: 24), isVisible: false),
+      WindowMetadata(id: 103, pid: 100, frame: CGRect(x: -1000, y: 0, width: 24, height: 24), isVisible: false),
+    ], sourceStatusSnapshot: reads.next)
+    defer { fixture.close() }
+    let model = fixture.model
+    model.accept(snapshot(onscreen: false))
+    let saved = model.layout
+    let scan = snapshot(onscreen: true)
+    let pending = Task { await model.acceptLatest(scan) }
+    try await waitUntil { fixture.load.calls == 1 }
+    model.concealed = true
+    fixture.load.release(2)
+    if scenario == "lostPermission" {
+      try await waitUntil { reads.count == 1 }
+      fixture.permission.granted = false
+    }
+    #expect(await pending.value == false)
+    #expect(fixture.load.calls == 2)
+    #expect(model.concealed == (scenario == "settled"))
+    #expect(!model.canEdit && model.layout == saved && model.pendingPlacementKeys.isEmpty)
+    #expect(reads.count == (["settled", "persistent"].contains(scenario) ? 2 : 1))
+    _ = try await fixture.history.read()
+    let events = try await DiagnosticHistory(url: fixture.history.url).read().filter { $0.category == .concealment }
+    #expect(events.count == (scenario == "settled" ? 0 : 1))
+    if scenario == "lostPermission" { #expect(events.first?.inventoryFailure == .permissionDenied) }
+    if scenario == "persistent" {
+      #expect(events.first?.concealmentGeometry == .init(change: .horizontal, changedWindows: 1,
+        includesOnscreen: false, controlCenterOnly: true, exceedsOnePoint: true))
+    }
+    if scenario == "visiblePeer" || scenario == "changedOwner" {
+      #expect(events.first?.concealmentGeometry?.change == .identityOrVisibility)
+      #expect(events.first?.concealmentGeometry?.controlCenterOnly == false)
+    }
+  }
+
   @Test("A visibility refusal records the changed owner and direction from the rejected inspection")
   func visibilityChangeHistory() async throws {
     let windows = try #require(TimeoutInventory.snapshot().statusWindows).map { window in
@@ -281,7 +343,8 @@ private final class InventoryFixture {
   private let previousPreferences: [String: Any]
 
   init(metadataTimeout: Duration = WindowMetadataReader.defaultReadTimeout,
-    sourceWindows: [WindowMetadata] = []) async throws {
+    sourceWindows: [WindowMetadata] = [],
+    sourceStatusSnapshot: @escaping @Sendable () -> [StatusWindowState]? = { nil }) async throws {
     for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
       try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
         "Quit TrayNook before creating the isolated inventory test controls.")
@@ -308,7 +371,8 @@ private final class InventoryFixture {
     history = DiagnosticHistory(url: historyDirectory.appendingPathComponent("history.jsonl"))
     model = AppModel(native: native, store: nil,
       loginItemStatus: LoginItemStatus(read: { .notRegistered }, register: {}, unregister: {}),
-      currentAccessibilityPermission: { permission.granted }, diagnosticHistory: history)
+      currentAccessibilityPermission: { permission.granted }, diagnosticHistory: history,
+      sourceStatusSnapshot: sourceStatusSnapshot)
     model.layout = SavedLayout(items: [SavedItem(id: "example.baseline", placement: .dropdown)])
     model.accept(Self.snapshot())
     try await Task.sleep(for: .milliseconds(250))
@@ -366,6 +430,20 @@ private final class AcceptanceOutcome {
 private struct PendingAcceptance {
   let outcome: AcceptanceOutcome
   let task: Task<Void, Never>
+}
+
+private final class SourceReadSequence: @unchecked Sendable {
+  private let lock = NSLock()
+  private let samples: [[StatusWindowState]]
+  private var index = 0
+  init(_ samples: [[StatusWindowState]]) { self.samples = samples }
+  var count: Int { lock.withLock { index } }
+  func next() -> [StatusWindowState]? {
+    lock.withLock {
+      defer { index += 1 }
+      return samples.indices.contains(index) ? samples[index] : nil
+    }
+  }
 }
 
 private final class DelayedInventoryMetadata: @unchecked Sendable {

@@ -28,6 +28,14 @@ final class DiagnosticHistory: @unchecked Sendable {
     case unsafeGeometry, baselineUnavailable, sourcesUnavailable, invalidSources
     case windowSetChanged, ownerChanged, visibilityChanged, geometryChanged
   }
+  struct ConcealmentGeometry: Codable, Equatable, Sendable {
+    enum Change: String, Codable, Sendable { case horizontal, otherGeometry, identityOrVisibility }
+    let change: Change
+    let changedWindows: Int
+    let includesOnscreen: Bool
+    let controlCenterOnly: Bool
+    let exceedsOnePoint: Bool
+  }
   enum NativeInspectionRefusal: String, Codable, Sendable {
     case operationState, environmentChanged, metadataUnavailable
     case windowMissing, windowAmbiguous, ownerChanged, visibilityChanged
@@ -105,6 +113,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let scanAgeMilliseconds: Double?
     let inventoryFailure: InventoryFailure?
     let concealmentRefusal: ConcealmentRefusal?
+    let concealmentGeometry: ConcealmentGeometry?
     let nativeInspectionRefusal: NativeInspectionRefusal?
     let nativeVisibilityChange: NativeVisibilityChange?
     let selectedReturnRefusal: SelectedReturnRefusal?
@@ -161,7 +170,8 @@ final class DiagnosticHistory: @unchecked Sendable {
   func record(_ category: Category, outcome: Outcome, reason: Reason? = nil, operation: Operation? = nil,
     bundleIdentifier: String? = nil, operationID: UUID? = nil, metrics: ScanMetrics? = nil,
     scanAgeMilliseconds: Double? = nil, protectedTimeouts: Bool? = nil, inventoryFailure: InventoryFailure? = nil,
-    concealmentRefusal: ConcealmentRefusal? = nil, nativeInspectionFailure: NativeInspectionFailure? = nil,
+    concealmentRefusal: ConcealmentRefusal? = nil, concealmentGeometry: ConcealmentGeometry? = nil,
+    nativeInspectionFailure: NativeInspectionFailure? = nil,
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
     controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil) {
     guard url != nil else { return }
@@ -172,6 +182,7 @@ final class DiagnosticHistory: @unchecked Sendable {
       scanAgeMilliseconds: scanAgeMilliseconds.flatMap {
         $0.isFinite && $0 >= 0 ? $0 : nil
       }, inventoryFailure: inventoryFailure, concealmentRefusal: concealmentRefusal,
+      concealmentGeometry: concealmentGeometry,
       nativeInspectionRefusal: nativeInspectionFailure?.refusal,
       nativeVisibilityChange: nativeInspectionFailure?.visibilityChange,
       selectedReturnRefusal: selectedReturnRefusal,

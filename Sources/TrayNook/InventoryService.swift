@@ -24,6 +24,9 @@ final class InventoryService {
   func poll() async -> InventorySnapshot? { await polling.read(()) }
   func operationScan() async -> InventorySnapshot? { await operations.read(()) }
   func readSources() async -> [StatusWindowState]? { await sources.read(()) }
+  func readSources(until deadline: ContinuousClock.Instant) async -> [StatusWindowState]? {
+    await sources.read((), until: deadline)
+  }
 
   func cancelSourceRead() { sources.cancelAll() }
   func cancelPoll() { polling.cancelAll(); sources.cancelAll() }

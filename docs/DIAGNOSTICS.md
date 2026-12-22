@@ -34,6 +34,21 @@ On a reveal, `concealmentRefusal`
 records why that fallback was unavailable. Check it separately from
 `nativeInspectionRefusal`. The two checks can involve different windows.
 
+After a targeted visibility mismatch, a full read showing only horizontal
+movement gets one more full read after 80 ms within the same one-second
+budget. Every owner, window, row, size and visibility bit must agree before
+this retry. The final read must pass the original baseline check. The rejected
+scan cannot enable edits or deliver input.
+
+For `geometryChanged`, optional `concealmentGeometry` summarizes all differences
+on the final comparison. Its `change` is `horizontal`, `otherGeometry` (including
+row changes), or `identityOrVisibility` when another difference also affects
+ownership, window identity or visibility. It counts changed windows and
+reports whether any were onscreen, whether all belonged to previously
+identified Control Center processes, and whether any horizontal shift exceeded
+one point. No coordinates or window IDs are saved. Replay with TrayNook quit
+using `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter visibilityRelayout`.
+
 - `unsafeGeometry` or `baselineUnavailable` means the previous observation
   could not support the check.
 - `sourcesUnavailable` covers an absent or empty result, including a late
