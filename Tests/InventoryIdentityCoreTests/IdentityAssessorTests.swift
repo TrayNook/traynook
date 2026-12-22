@@ -170,10 +170,32 @@ struct IdentityAssessorTests {
     #expect(assessor.persistableIdentifier("naïve") == nil)
   }
 
-  @Test("Status windows without a verified AX item neither rank siblings nor get a saved key")
-  func unverifiedWindowsStayRuntimeOnly() throws {
+  @Test("An AX identifier that looks like a rank cannot mask a sibling's arrival or replacement")
+  func rankLikeAXIdentifier() throws {
+    let raw = try loadFixture().ambiguousDuplicates
+    let named = sibling(raw[0], window: 5, x: 0, identifier: "w1")
+    let ranked = sibling(raw[1], window: 6, x: 100)
+    let pair = assessor.classify([named, ranked])
+    let created = differ.changes(from: [], to: pair)
+    #expect(created.map(\.kind) == [.created, .created])
+    #expect(Set(created.compactMap(\.identity)).count == 2)
+    #expect(Set(created.compactMap(\.currentRuntimeID)) == [named.runtimeID, ranked.runtimeID])
+
+    let addition = differ.changes(from: assessor.classify([named]), to: pair)
+    #expect(addition.map(\.kind) == [.created])
+    #expect(addition.first?.currentRuntimeID == ranked.runtimeID)
+
+    let replaced = sibling(raw[1], window: 7, x: 100)
+    let updates = differ.changes(from: pair, to: assessor.classify([named, replaced]))
+    #expect(updates.map(\.kind) == [.runtimeMetadataChanged])
+    #expect(updates.first?.currentRuntimeID == ranked.runtimeID)
+  }
+
+  @Test("Status windows without a verified AX item neither rank siblings nor get a saved key",
+    arguments: [nil, "window:3"] as [String?])
+  func unverifiedWindowsStayRuntimeOnly(_ identifier: String?) throws {
     let duplicates = try loadFixture().ambiguousDuplicates
-    let item = sibling(duplicates[0], window: 9, x: 0)
+    let item = sibling(duplicates[0], window: 9, x: 0, identifier: identifier)
     let panel = RawSourceItemObservation(runtimeID: "303:window:3", processIdentifier: 303,
       bundleIdentifier: item.bundleIdentifier, applicationName: item.applicationName,
       role: "UnverifiedStatusWindow", frame: ItemFrame(x: 300, y: 0, width: 200, height: 24),

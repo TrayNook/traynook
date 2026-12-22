@@ -1,5 +1,27 @@
 import InventoryIdentityCore
 
+extension AppModel.PreparedInventory {
+  /// A whole application quitting leaves no sibling to inherit a hidden
+  /// rank. Require both the original process exit and a clean native row.
+  @MainActor mutating func excludeTerminatedRanks(previous: [ClassifiedSourceItem], pending: Set<String>,
+    terminated: (Int32, String) -> Bool) {
+    guard let statusWindows, !statusWindows.isEmpty else { return }
+    let candidates = Set(changes.compactMap { change in
+      change.isRankedSibling && change.change.kind == .removed ? change.change.identity?.bundleIdentifier : nil
+    })
+    for owner in candidates {
+      let sources = previous.map(\.observation).filter { $0.bundleIdentifier == owner }
+      guard let pid = sources.first?.processIdentifier, pid > 0,
+        sources.allSatisfy({ $0.processIdentifier == pid }),
+        !pending.contains(where: { AppModel.bundle(ofKey: $0) == owner }),
+        !observed.contains(where: { $0.observation.bundleIdentifier == owner || $0.observation.processIdentifier == pid }),
+        !statusWindows.contains(where: { $0.processIdentifier == pid }),
+        terminated(pid, owner) else { continue }
+      changes.removeAll { $0.change.kind == .removed && $0.change.identity?.bundleIdentifier == owner }
+    }
+  }
+}
+
 extension AppModel {
   /// Persistent identity and window continuity for one change in the AX inventory.
   struct KeyedChange {
@@ -22,20 +44,19 @@ extension AppModel {
       }
     }
 
+    // A re-keyed group may inherit any saved placement for this owner,
+    // including an offline sibling's. Unknown ownership cannot rule that out.
+    private func couldInheritHiddenPlacement(_ hidden: Set<String>) -> Bool {
+      guard let owner = change.identity?.bundleIdentifier ?? change.runtimeGroup?.bundleIdentifier else { return true }
+      return hidden.contains { AppModel.bundle(ofKey: $0) == owner }
+    }
+
     func requiresReview(hidden: Set<String>) -> Bool {
-      if change.kind == .ambiguousInventoryChanged {
-        // A group diff has no reliable item key. Check every saved sibling,
-        // including offline ones. Visible-only groups still go through
-        // validateConcealment, but cannot inherit a hidden placement.
-        guard let owner = change.runtimeGroup?.bundleIdentifier else { return true }
-        return hidden.contains { AppModel.bundle(ofKey: $0) == owner }
-      }
-      // Protected system extras can gain or lose ranks as indicators come
-      // and go. They are never candidates for an automatic move.
       if change.identity?.bundleIdentifier.hasPrefix("com.apple.") == true { return false }
-      // Re-keyed siblings can inherit another source's saved placement.
-      if isRankedSibling && (change.kind == .removed || windowReplaced) { return true }
-      return isSibling && change.kind == .removed && survivorsRekeyed
+      let unstable = change.kind == .ambiguousInventoryChanged
+        || (isRankedSibling && (change.kind == .removed || windowReplaced))
+        || (isSibling && change.kind == .removed && survivorsRekeyed)
+      return unstable && couldInheritHiddenPlacement(hidden)
     }
 
     /// Ranks are assumed stable across a relaunch (ADR 0009).
@@ -45,7 +66,7 @@ extension AppModel {
       switch change.kind {
       case .created:
         if key.hasPrefix("com.apple.") { return false }
-        if isSibling && !known.contains(key) { return true }
+        if isSibling && !known.contains(key) && couldInheritHiddenPlacement(hidden) { return true }
         return !hidden.contains(key) && !verifiedVisible.contains(key)
       case .processReplaced: return !hidden.contains(key) && !verifiedVisible.contains(key)
       case .removed, .orderChanged, .runtimeMetadataChanged, .ambiguousInventoryChanged: return false
@@ -131,9 +152,31 @@ extension AppModel {
     let previous = items.filter { owners.contains($0.observation.bundleIdentifier ?? "") }
     let current = prepared.observed.filter { owners.contains($0.observation.bundleIdentifier ?? "") }
     let oldIDs = Set(previous.compactMap(\.observation.statusWindowIdentifier))
-    guard !owners.isEmpty, previous.count == current.count, oldIDs.count == previous.count else { return nil }
+    guard !owners.isEmpty, oldIDs.count == previous.count, !oldIDs.contains(0),
+      Set(current.compactMap(\.observation.statusWindowIdentifier)).count == current.count else { return nil }
+    // A runtime-only panel may open or close during the switch. It cannot
+    // stand in for a missing AX sibling or inherit a sibling's old window.
+    func isPanel(_ item: ClassifiedSourceItem) -> Bool {
+      item.identity.persistentKey == nil && item.observation.role == "UnverifiedStatusWindow"
+        && item.observation.isOnscreen == true
+    }
+    let oldSiblings = previous.filter { !isPanel($0) }
+    let newSiblings = current.filter { !isPanel($0) }
+    guard oldSiblings.count == newSiblings.count else { return nil }
+    for panel in current.filter(isPanel) {
+      let source = panel.observation
+      guard let id = source.statusWindowIdentifier, id > 0,
+        !oldSiblings.contains(where: { $0.observation.statusWindowIdentifier == id }),
+        newSiblings.contains(where: { $0.observation.bundleIdentifier == source.bundleIdentifier
+          && $0.observation.processIdentifier == source.processIdentifier }),
+        inspection.items[source.runtimeID]?.isVerifiedVisible == true, let frame = source.frame,
+        let window = windows.first(where: { $0.windowIdentifier == id }),
+        window.isOnscreen, window.processIdentifier == source.processIdentifier,
+        window.frame.x == frame.x, window.frame.width == frame.width, window.frame.contains(frame),
+        NativeMenuBarController.hiddenSide(frame, boundary: boundary) == false else { return nil }
+    }
     var bindings: [String: StatusWindowState] = [:]
-    for item in current {
+    for item in newSiblings {
       let source = item.observation
       guard let key = item.identity.persistentKey, prepared.known.contains(key),
         let old = liveItem(key)?.observation, source.processIdentifier == old.processIdentifier,

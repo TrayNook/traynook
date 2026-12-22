@@ -1,3 +1,4 @@
+import Foundation
 import InventoryIdentityCore
 import Testing
 
@@ -7,6 +8,55 @@ import Testing
 @MainActor
 struct NativeRestorationValidationTests {
   private let frame = ItemFrame(x: 1200, y: 6, width: 24, height: 24)
+
+  @Test("Only a previously promoted singleton can return via another display's verified AX window",
+    arguments: ["switched", "disconnected", "missing", "extra", "recreated", "wrongPID", "sibling",
+      "differentAX", "otherRow", "unmeasured", "duplicateRow", "resized", "incomplete", "sameWindow"])
+  func promotedCopies(_ scenario: String) throws {
+    let first = ItemFrame(x: 0, y: 0, width: 1500, height: 24)
+    let second = ItemFrame(x: 1500, y: -320, width: 1800, height: 32)
+    func window(_ id: UInt32, _ row: ItemFrame, visible: Bool = true, width: Double = 26,
+      measured: Bool = true, pid: Int32 = 42) -> StatusWindowState {
+      StatusWindowState(processIdentifier: pid, windowIdentifier: id,
+        frame: ItemFrame(x: visible ? row.x + 1210 : -2200, y: row.y, width: width, height: row.height),
+        isOnscreen: visible, menuBarRow: visible && measured ? row : nil)
+    }
+    func source(_ w: StatusWindowState, identifier: String = "tray") -> ClassifiedSourceItem {
+      IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "42:0", processIdentifier: 42,
+        bundleIdentifier: "example.tray", applicationName: "Fixture", role: "AXMenuBarItem", frame: w.frame,
+        actions: ["AXPress"], metadata: LiveAccessibilityMetadata(identifierCandidate: identifier),
+        observedOrder: 0, isOnscreen: w.isOnscreen, statusWindowIdentifier: w.windowIdentifier)])[0]
+    }
+    func snapshot(_ items: [ClassifiedSourceItem], _ windows: [StatusWindowState],
+      complete: Bool = true) -> InventorySnapshot {
+      InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: complete ? .complete : .incomplete,
+        items: items, statusWindows: windows, warnings: [], metrics: ScanMetrics(durationMilliseconds: 1,
+          inspectedApplicationCount: 1, sourceItemCount: items.count))
+    }
+    let hidden = [window(10, first, visible: false), window(11, second, visible: false)]
+    let original = source(hidden[0])
+    let before = snapshot([original], hidden)
+    let promoted = [window(10, first), window(11, second)]
+    let copies = try #require(NativeMenuBarController.PromotedCopies(source: original, display: 1,
+      before: before, after: promoted))
+    #expect(NativeMenuBarController.PromotedCopies(source: original, display: 1,
+      before: before, after: [promoted[0], window(12, second)]) == nil)
+    #expect(NativeMenuBarController.PromotedCopies(source: original, display: 1,
+      before: before, after: [promoted[0], window(11, first)]) == nil)
+    let current = window(scenario == "recreated" ? 13 : 11, scenario == "duplicateRow" ? first : second,
+      width: scenario == "resized" ? 30 : 26, measured: scenario != "unmeasured", pid: scenario == "wrongPID" ? 48 : 42)
+    var windows = [current]
+    if !["missing", "disconnected"].contains(scenario) { windows.append(promoted[0]) }
+    if scenario == "extra" { windows.append(window(12, second)) }
+    var items = [source(scenario == "sameWindow" ? promoted[0] : current,
+      identifier: scenario == "differentAX" ? "other" : "tray")]
+    if scenario == "sibling" { items.append(original) }
+    let result = copies.returnBinding(original: original,
+      snapshot: snapshot(items, windows, complete: scenario != "incomplete"),
+      displayFrame: scenario == "otherRow" ? first : second, originalDisplayConnected: scenario != "disconnected")
+    let expected = NativeMenuBarController.StatusWindowBinding(id: 11, pid: 42, bundle: "example.tray")
+    #expect(result == (["switched", "disconnected"].contains(scenario) ? expected : nil))
+  }
 
   @Test("Nested scans share the remaining verification budget")
   func nestedDeadline() {

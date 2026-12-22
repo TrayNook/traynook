@@ -202,6 +202,41 @@ struct AccessibilityErrorClassificationTests {
     malformedOwnWindow[kCGWindowBounds as String] = CGRect(x: Double.nan, y: 0, width: 24, height: 37).dictionaryRepresentation
     #expect(statusWindowSourceCandidates(in: windows, windowMetadata: metadata + [malformedOwnWindow],
       displays: [display], ownProcessIdentifier: own) == windows)
+    var clippedControl = ownPopover
+    clippedControl[kCGWindowBounds as String] = CGRect(x: 1710, y: 0, width: 36, height: 24).dictionaryRepresentation
+    #expect(statusWindowSourceCandidates(in: windows, windowMetadata: metadata + [clippedControl],
+      displays: [display], ownProcessIdentifier: own) == windows)
+  }
+
+  @Test("A lower display's concealed item remains trackable over a neighboring desktop")
+  func concealedItemOnOffsetDisplay() throws {
+    let main = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    let lower = CGRect(x: 1728, y: 356, width: 1920, height: 1080)
+    let right = CGRect(x: 3648, y: 0, width: 1728, height: 1117)
+    let own = Int(ProcessInfo.processInfo.processIdentifier)
+    func window(_ owner: Int, _ id: Int, x: CGFloat, y: CGFloat = 356, height: CGFloat = 24,
+      visible: Bool = false) -> [String: Any] {
+      var result = windowMetadata(owner: owner, identifier: id, onscreen: visible)
+      result[kCGWindowBounds as String] = CGRect(x: x, y: y, width: 32, height: height).dictionaryRepresentation
+      return result
+    }
+    let metadata = [
+      window(own, 10, x: 1500, y: 0, height: 37, visible: true),
+      window(own, 11, x: 3200, visible: true),
+      window(own, 12, x: 5100, y: 0, height: 37, visible: true),
+      window(100, 1, x: 1080),
+      window(200, 2, x: 1080, visible: true),
+      window(200, 3, x: 1080, y: 357),
+      window(200, 4, x: 1080, height: 25),
+      window(200, 5, x: 3800), // Right of the lower display, outside its concealment path.
+    ]
+    let inventory = StatusWindowInventory(windows: try #require(statusWindowObservations(in: metadata)),
+      metadata: metadata, displays: [main, lower, right])
+    let states = inventory.concealmentStates
+    #expect(states.map(\.windowIdentifier) == [1])
+    let concealed = try #require(states.first)
+    #expect(!concealed.isOnscreen)
+    #expect(concealed.menuBarRow == nil)
   }
 
   @Test("Concealment baselines ignore unrelated panels but retain genuine source changes")
@@ -274,8 +309,12 @@ struct AccessibilityErrorClassificationTests {
         width: 34, height: display == main ? 37 : 24).dictionaryRepresentation
       return result
     }
+    var separator = windowMetadata(owner: own, identifier: 12, onscreen: false)
+    separator[kCGWindowBounds as String] = CGRect(x: other.minX - 598, y: other.minY,
+      width: 1938, height: 24).dictionaryRepresentation
     let metadata = [
       window(own, 10, x: 1331, on: main), window(own, 11, x: 2609, on: other),
+      separator, // On aligned displays the expanded separator stretches across the taller main row.
       window(100, 1, x: 1300, on: main), window(100, 2, x: 2578, on: other),
       window(102, 3, x: 1196, on: main), window(102, 4, x: 2474, on: other),
     ]

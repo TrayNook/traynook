@@ -37,9 +37,9 @@ final class AppModel: ObservableObject {
   @Published var busy = false {
     didSet { if busy != oldValue { observationRevision &+= 1 } }
   }
-  @Published private(set) var pendingPlacementKeys: Set<String> = []
+  @Published private var pendingPlacements: [String: PlacementBacklog.Request] = [:]
+  var pendingPlacementKeys: Set<String> { Set(pendingPlacements.keys) }
   @Published private(set) var deferredPlacements = PlacementBacklog()
-  private var placementInterruptions: [String: Int] = [:]
   private var placementOperationRunning = false
   private var placementStatuses: [String: String] = [:]
   private var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
@@ -64,6 +64,20 @@ final class AppModel: ObservableObject {
   private var operationDisplayRevision = 0
   private var canFollowActiveRow = false
   private var unsafeScans = 0
+  private struct MisplacedSource: Hashable {
+    let bundle: String?
+    let pid: Int32
+    let window: UInt32?
+    let runtimeID: String?
+
+    init(_ source: RawSourceItemObservation) {
+      bundle = source.bundleIdentifier
+      pid = source.processIdentifier
+      window = source.statusWindowIdentifier.flatMap { $0 == 0 ? nil : $0 }
+      runtimeID = window == nil ? source.runtimeID : nil
+    }
+  }
+  private var previousMisplacements: Set<MisplacedSource> = []
   private(set) var lastReveal: DiagnosticsReport.Event?
   private var operationInitialReveal: DiagnosticsReport.Event?
   @Published var selectedTab = 0 {
@@ -137,6 +151,7 @@ final class AppModel: ObservableObject {
   private var hasAcceptedSnapshot = false
   private var savedMenuBarKeys: Set<String> = []
   private var previousItems: [ClassifiedSourceItem] = []
+  private var rankedOwners: [Int32: NSRunningApplication] = [:]
   private var hiddenSourceRepairs: [String: HiddenSourceRepair] = [:]
 
   init(native: NativeMenuBarController, store: LayoutStore?,
@@ -172,6 +187,7 @@ final class AppModel: ObservableObject {
       self.inventoryService.cancelSourceRead()
       self.cancelPanelWatch()
       self.concealed = false
+      self.resetUnsafeScans()
       self.visibleMirrors.removeAll()
       self.offscreenMenuBarKeys.removeAll()
       self.hiddenSourceRepairs.removeAll()
@@ -429,7 +445,7 @@ final class AppModel: ObservableObject {
       guard accepted, self.pendingRefreshShowsProgress == nil else { return }
       if self.takeLayoutRecovery(inputIsIdle: NativeMenuBarController.physicalInputIsIdle(recentMovement: true)) {
         modelLog.notice("re-applying the saved layout after a temporary reveal")
-        self.resumeLayout(recovering: true)
+        self.resumeLayout()
       } else if self.deferredPlacements.isWaiting && self.canEdit {
         self.resumeDeferredPlacements()
       } else if !self.attemptedLaunchRestore && self.canApplyLayout && !self.dropdownShown {
@@ -735,6 +751,13 @@ final class AppModel: ObservableObject {
     let observed = prepared.observed
     let known = prepared.known
     let hidden = prepared.hidden
+    if scanComplete, !busy, !native.hasPendingActivation, !rankedOwners.isEmpty, !prepared.changes.isEmpty {
+      prepared.excludeTerminatedRanks(previous: previousItems,
+        pending: pendingPlacementKeys.union(deferredPlacements.requests.keys)) { pid, owner in
+        guard let app = rankedOwners[pid], app.bundleIdentifier == owner else { return false }
+        return app.isTerminated
+      }
+    }
     var reviewChanges = prepared.changes.filter { $0.requiresReview(hidden: hidden) }
     if waitingForDisplayInventory, inspection.expandedBoundary == nil || !reviewChanges.isEmpty,
       reviewChanges.allSatisfy({ $0.isRankedSibling && $0.windowReplaced
@@ -794,7 +817,20 @@ final class AppModel: ObservableObject {
         modelLog.notice("inventory change: \(change.change.kind.rawValue, privacy: .public) key=\(change.key ?? "ambiguous", privacy: .public) review=\(needsReview)")
       }
     }
-    previousItems = observed
+    if previousItems != observed {
+      // Retain the original process object. A missing lookup later cannot
+      // distinguish termination from an unavailable application record.
+      var owners: [Int32: NSRunningApplication] = [:]
+      for item in observed where item.identity.persistentKey?.contains("#w") == true
+        && item.observation.bundleIdentifier?.hasPrefix("com.apple.") == false {
+        let pid = item.observation.processIdentifier
+        guard pid > 0, owners[pid] == nil else { continue }
+        if let app = rankedOwners[pid], !app.isTerminated { owners[pid] = app }
+        else { owners[pid] = NSRunningApplication(processIdentifier: pid) }
+      }
+      rankedOwners = owners
+      previousItems = observed
+    }
     if items != observed { items = observed }
     refreshProxyImages(authorized: screenRecordingGranted)
     // A protected placeholder must never add, remove or re-key saved items.
@@ -936,42 +972,59 @@ final class AppModel: ObservableObject {
     }
   }
 
+  private func resetUnsafeScans() {
+    unsafeScans = 0
+    previousMisplacements.removeAll()
+  }
+
+  // The destination is saved before the native move. Only the exact source
+  // awaiting that explicit move is still allowed on its previous side.
+  private func awaitingMenuBarMove(_ item: ClassifiedSourceItem) -> Bool {
+    guard let key = item.identity.persistentKey, !automaticPlacementKeys.contains(key),
+      let request = pendingPlacements[key] ?? deferredPlacements.requests[key],
+      request.destination == .menuBar, isManageable(item) else { return false }
+    return request.matches(item, destination: layout.items.first { $0.id == key }?.placement)
+  }
+
   func validateConcealment(hidden: Set<String>? = nil, using side: (ClassifiedSourceItem) -> Bool?) {
-    guard concealed else { unsafeScans = 0; return }
+    guard concealed else { resetUnsafeScans(); return }
     let hidden = hidden ?? layout.hiddenKeys
     // Sample each source once: re-reading changing geometry can disagree with the decision.
-    var needsReview = false
+    var misplaced = Set<MisplacedSource>()
     var affected: [String] = []
     let unsafe = items.compactMap { item -> String? in
       let behind = side(item)
       guard behind != false else { return nil }
       let assigned = item.identity.persistentKey.map(hidden.contains) == true && isManageable(item)
-      guard behind == nil || !assigned else { return nil }
+      guard behind == nil || (!assigned && !awaitingMenuBarMove(item)) else { return nil }
       if let bundle = item.observation.bundleIdentifier { affected.append(bundle) }
-      if behind == true { needsReview = true }
+      if behind == true { misplaced.insert(MisplacedSource(item.observation)) }
       let frame = item.observation.frame.map { "\($0.x),\($0.y) \($0.width)x\($0.height)" } ?? "no frame"
       return "\(item.identity.persistentKey ?? "nil")[\(frame) on=\(String(describing: item.observation.isOnscreen))] behind=\(String(describing: behind)) assigned=\(assigned)"
     }
     guard !unsafe.isEmpty else {
-      unsafeScans = 0
+      resetUnsafeScans()
       waitingForDisplayInventory = false
       return
     }
-    if waitingForDisplayInventory, !needsReview {
-      unsafeScans = 0
+    if waitingForDisplayInventory, misplaced.isEmpty {
+      resetUnsafeScans()
       scanComplete = false
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return
     }
-    // One poll can catch the bar mid-relayout; the next scan must confirm it.
+    // Two unrelated observations cannot confirm a misplaced source. Bound
+    // the wait for unstable windows with the usual temporary recovery.
+    let confirmed = previousMisplacements.intersection(misplaced)
+    previousMisplacements = misplaced
     unsafeScans += 1
-    guard unsafeScans >= 2 else {
-      modelLog.notice("unsafe once, waiting for the next scan: \(unsafe.joined(separator: " ; "), privacy: .public)")
+    guard !confirmed.isEmpty || unsafeScans >= (misplaced.isEmpty ? 2 : 3) else {
+      modelLog.notice("unsafe, waiting for confirmation: \(unsafe.joined(separator: " ; "), privacy: .public)")
       return
     }
     modelLog.error("revealed: unsafe items: \(unsafe.joined(separator: " ; "), privacy: .public)")
-    if needsReview {
-      reveal(cause: .identityReview, affectedBundles: affected)
+    if !confirmed.isEmpty {
+      reveal(cause: .identityReview, affectedBundles: confirmed.compactMap(\.bundle).sorted())
       message = L("An unassigned or protected item is behind the separator. Items have been revealed.")
     } else {
       revealForInventoryRecovery(.geometryUnavailable, affectedBundles: affected)
@@ -1170,7 +1223,7 @@ final class AppModel: ObservableObject {
     nativeItemStates = [:]
     menuBarPreviewOrder = nil
     nativeSetupMessage = nil
-    unsafeScans = 0
+    resetUnsafeScans()
     incompleteScans = 0
     concealed = concealed || native.isConcealed
     waitingForDisplayInventory = concealed
@@ -1308,8 +1361,8 @@ final class AppModel: ObservableObject {
     resumeLayout()
   }
 
-  private func resumeLayout(recovering: Bool = false, fromDropdown: Bool = false) {
-    runLayoutOperation(recovering: recovering, fromDropdown: fromDropdown) { failure in
+  private func resumeLayout(fromDropdown: Bool = false) {
+    runLayoutOperation(recovering: true, fromDropdown: fromDropdown) { failure in
       try await self.applyAndConceal(menuBarMoves: .only([]), markFailure: failure)
     }
   }
@@ -1318,10 +1371,17 @@ final class AppModel: ObservableObject {
   /// be a prerequisite for showing the gear, reading status or pressing Escape.
   func dropdownOpened() {
     dropdownShown = true
-    guard !native.hasPendingActivation, !concealed, canApplyLayout, deferredPlacements.requests.isEmpty,
+    guard !native.hasPendingActivation, !concealed, deferredPlacements.requests.isEmpty,
       reapplyNotBefore == nil, !layout.hiddenKeys.isEmpty else { return }
+    guard canApplyLayout else {
+      if lastReveal?.reason == .userReveal, layoutReadiness == .unavailable, permissionGranted,
+        !busy, !observingMenu, !recoveryRequired, !waitingForDisplayInventory, !sessionSuspended {
+        reapplyNotBefore = Date()
+      }
+      return
+    }
     // Preserve Show All Temporarily's resume-on-open behavior without closing the popover.
-    resumeLayout(recovering: true, fromDropdown: true)
+    resumeLayout(fromDropdown: true)
   }
 
   func setPlacement(_ key: String, _ placement: Placement) {
@@ -1408,19 +1468,18 @@ final class AppModel: ObservableObject {
   private func enqueuePlacement(_ key: String,
     visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost, automatic: Bool = false,
     priorInterruptions: Int = 0) {
+    guard let source = liveItem(key), let saved = layout.items.first(where: { $0.id == key }) else { return }
     if automatic && deferredPlacements.requests[key] != nil { return }
     // A full Apply would also move every paused row, so save new intent until Resume.
-    if deferredPlacements.paused, !native.isConcealed || native.hasPendingActivation,
-      let source = liveItem(key), let saved = layout.items.first(where: { $0.id == key }) {
+    if deferredPlacements.paused, !native.isConcealed || native.hasPendingActivation {
       deferredPlacements.hold(key, source: source, to: saved.placement)
       return
     }
     if deferredPlacements.requests[key] != nil { deferredPlacements.remove(key) }
-    placementInterruptions[key] = priorInterruptions
     if !placementOperationRunning {
       placementStatuses = Dictionary(uniqueKeysWithValues: layout.items.map { ($0.id, status(for: $0)) })
     }
-    pendingPlacementKeys.insert(key)
+    pendingPlacements[key] = .init(source: source, destination: saved.placement, interruptions: priorInterruptions)
     pendingVisiblePlacements[key] = visiblePlacement
     if automatic { automaticPlacementKeys.insert(key) }
     else { automaticPlacementKeys.remove(key) }
@@ -1430,9 +1489,8 @@ final class AppModel: ObservableObject {
     message = nil
     runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "placement", cleanup: {
       self.placementOperationRunning = false
-      self.pendingPlacementKeys.removeAll()
+      self.pendingPlacements.removeAll()
       self.placementStatuses.removeAll()
-      self.placementInterruptions.removeAll()
       self.pendingVisiblePlacements.removeAll()
       self.automaticPlacementKeys.removeAll()
     }) {
@@ -1454,11 +1512,13 @@ final class AppModel: ObservableObject {
               failedSource = nil
               try Task.checkCancellation()
               guard let item = self.liveItem(saved.id), self.isManageable(item) else { return false }
+              guard self.pendingPlacements[saved.id]?.matches(item, destination: saved.placement) == true
+                else { throw NativeMenuActionError.inventoryUnavailable }
               let toHidden = saved.placement != .menuBar
               if toHidden && self.native.isBehindBoundary(item) == true { return false }
               // A prior interrupted batch may already have moved this source.
               // Only order verification remains for an already visible item.
-              if !toHidden, self.placementInterruptions[saved.id, default: 0] > 0,
+              if !toHidden, (self.pendingPlacements[saved.id]?.interruptions ?? 0) > 0,
                 self.native.placementState(of: item).isVerifiedVisible { return false }
               guard Self.takePlacementAttempt(automatic: automatic.contains(saved.id),
                 repair: &self.hiddenSourceRepairs[saved.id], source: item, now: Date()) else { return false }
@@ -1526,20 +1586,25 @@ final class AppModel: ObservableObject {
           }
         } catch where Self.shouldRetryPlacement(after: error) {
           try Task.checkCancellation()
-          for key in self.pendingPlacementKeys.subtracting(self.automaticPlacementKeys) {
-            guard let source = self.liveItem(key),
-              let saved = self.layout.items.first(where: { $0.id == key }) else { continue }
-            self.deferredPlacements.deferMove(key, source: source, to: saved.placement,
-              priorInterruptions: self.placementInterruptions[key] ?? 0)
-          }
-          if self.deferredPlacements.isWaiting { self.scheduleRecovery(after: 0.3) }
+          self.deferPendingPlacements()
           throw error
         }
-        self.pendingPlacementKeys.subtract(keys)
         self.automaticPlacementKeys.subtract(keys)
-        for key in keys { self.pendingVisiblePlacements.removeValue(forKey: key) }
+        for key in keys {
+          self.pendingPlacements.removeValue(forKey: key)
+          self.pendingVisiblePlacements.removeValue(forKey: key)
+        }
       }
     }
+  }
+
+  func deferPendingPlacements() {
+    for (key, request) in pendingPlacements where !automaticPlacementKeys.contains(key) {
+      deferredPlacements.deferMove(key, source: request.source, to: request.destination,
+        priorInterruptions: request.interruptions)
+    }
+    pendingPlacements.removeAll()
+    if deferredPlacements.isWaiting { scheduleRecovery(after: 0.3) }
   }
 
   static func canApplyPlacementsIndividually(keys: Set<String>, layout: SavedLayout,

@@ -39,6 +39,9 @@ launcher window. The global status-bar thickness is not a per-row measurement:
 a captured 24-point launcher exceeded the 22-point default and caused polling
 to reveal a correctly hidden section. The auxiliary notch area can likewise
 be shorter than its native status windows. Regression tests replay both cases.
+An offscreen item can extend onto a neighboring desktop below its menu bar.
+An exact match to the other row's height and vertical position keeps it in
+the inventory without marking it visible on that desktop.
 
 Status windows are matched to items only on the same menu-bar row, which drops
 the other display's duplicates and status-level panels taller than twice the
@@ -50,6 +53,15 @@ The visible copy cannot serve as a concealment baseline.
 Losing the row measurement or observing a resize does not clear a known
 onscreen copy with the same window and process. An unknown row alone
 cannot establish a new mirror.
+
+If focus switches displays during a promoted item's interaction, TrayNook
+can return a singleton through a previously observed copy. The same windows
+must have moved together from offscreen to distinct measured rows during
+promotion. A complete inventory must bind the active AX item to that copy
+again before the move. The original window can disappear when its display
+disconnects. On another display the return uses the current divider and
+discards the original neighbor spacing for that attempt. Returning never
+repeats the activation.
 
 ## Consequences
 

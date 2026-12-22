@@ -1083,13 +1083,76 @@ final class NativeMenuBarController: NSObject {
     let bundle: String?
   }
 
+  /// Only copies that moved together from offscreen to distinct measured
+  /// menu bars can follow a panel to another display. Never used for clicks.
+  struct PromotedCopies {
+    let display: UInt32
+    let ids: Set<UInt32>
+    let width: Double
+
+    @MainActor init?(source: ClassifiedSourceItem, display: UInt32, before: InventorySnapshot,
+      after: @autoclosure () -> [StatusWindowState]?) {
+      let item = source.observation
+      guard before.completeness == .complete, let bundle = item.bundleIdentifier, !bundle.hasPrefix("com.apple."),
+        source.identity.persistentKey == bundle, item.role == "AXMenuBarItem", item.processIdentifier > 0,
+        source.manageability.status != .protected, let id = item.statusWindowIdentifier,
+        before.items.filter({ $0.observation.processIdentifier == item.processIdentifier
+          || $0.observation.bundleIdentifier == bundle }) == [source],
+        let windows = before.statusWindows, Set(windows.map(\.windowIdentifier)).count == windows.count else { return nil }
+      let owned = windows.filter { $0.processIdentifier == item.processIdentifier }
+      let ids = Set(owned.map(\.windowIdentifier))
+      guard ids.count > 1, ids.count == owned.count, !ids.contains(0), ids.contains(id),
+        let width = owned.first?.frame.width,
+        owned.allSatisfy({ !$0.isOnscreen && $0.frame.isUsable && $0.frame.width == width }),
+        let promoted = after() else { return nil }
+      self.display = display
+      self.ids = ids
+      self.width = width
+      guard measuredCopies(in: promoted, pid: item.processIdentifier)?.count == ids.count else { return nil }
+    }
+
+    private func measuredCopies(in windows: [StatusWindowState], pid: Int32) -> [StatusWindowState]? {
+      let owned = windows.filter { $0.processIdentifier == pid }
+      guard !windows.contains(where: { ids.contains($0.windowIdentifier) && $0.processIdentifier != pid }),
+        Set(windows.map(\.windowIdentifier)).count == windows.count,
+        owned.allSatisfy({ copy in
+          guard ids.contains(copy.windowIdentifier), copy.isOnscreen, copy.frame.width == width,
+            let row = copy.menuBarRow, row.isUsable, row.contains(copy.frame),
+            copy.frame.y == row.y, copy.frame.height == row.height else { return false }
+          return owned.filter { $0.menuBarRow == row }.count == 1
+        }) else { return nil }
+      return owned
+    }
+
+    @MainActor func returnBinding(original: ClassifiedSourceItem, snapshot: InventorySnapshot,
+      displayFrame: ItemFrame, originalDisplayConnected: Bool) -> StatusWindowBinding? {
+      let pid = original.observation.processIdentifier
+      let bundle = original.observation.bundleIdentifier
+      let matches = snapshot.items.filter { $0.observation.processIdentifier == pid
+        || $0.observation.bundleIdentifier == bundle }
+      guard snapshot.completeness == .complete, matches.count == 1, let item = matches.first,
+        NativeMenuBarController.preservesSourceIdentity(original: original, current: item),
+        item.manageability.status != .protected, item.observation.role == "AXMenuBarItem",
+        item.observation.isOnscreen == true, let frame = item.observation.frame,
+        let id = item.observation.statusWindowIdentifier, id != original.observation.statusWindowIdentifier,
+        let windows = snapshot.statusWindows, let copies = measuredCopies(in: windows, pid: pid),
+        copies.count == ids.count || (!originalDisplayConnected && copies.count == ids.count - 1
+          && !copies.contains(where: { $0.windowIdentifier == original.observation.statusWindowIdentifier })),
+        let copy = copies.first(where: { $0.windowIdentifier == id }),
+        let row = copy.menuBarRow, displayFrame.contains(row),
+        NativeMenuBarController.selectedReturnFrameMatches(frame, window: copy.frame) else { return nil }
+      return StatusWindowBinding(id: id, pid: pid, bundle: bundle)
+    }
+  }
+
   private struct PendingActivation {
     let operationID = UUID()
     let source: ClassifiedSourceItem
-    let sourceWindow: StatusWindowBinding
-    let returnWindow: StatusWindowBinding
-    let originalGap: Double
-    let alternateReturn: (binding: StatusWindowBinding, gap: Double, hidden: Bool)?
+    var sourceWindow: StatusWindowBinding
+    var returnWindow: StatusWindowBinding
+    var originalGap: Double?
+    var alternateReturn: (binding: StatusWindowBinding, gap: Double, hidden: Bool)?
+    var promotedCopies: PromotedCopies?
   }
 
   private var pendingActivation: PendingActivation?
@@ -1163,6 +1226,8 @@ final class NativeMenuBarController: NSObject {
       try await waitForIdleInput(token: token)
       let prepared = try await stableTarget(original, token: token,
         allowingClipped: true, allowingConcealed: true)
+      guard prepared.item.observation.statusWindowIdentifier == original.observation.statusWindowIdentifier
+        else { throw NativeMenuActionError.inventoryUnavailable }
       if isBehindBoundary(prepared.item) == true { return prepared.item }
       let before = prepared.environment
       let source = prepared.item.observation
@@ -1306,6 +1371,8 @@ final class NativeMenuBarController: NSObject {
       try await waitForIdleInput(token: token)
       let prepared = try await stableTarget(original, token: token,
         allowingClipped: true, allowingConcealed: true, returningMenuBarItem: returningMenuBarItem)
+      guard prepared.item.observation.statusWindowIdentifier == original.observation.statusWindowIdentifier
+        else { throw NativeMenuActionError.inventoryUnavailable }
       let before = prepared.environment
       let source = prepared.item.observation
       guard isConcealed, let key = prepared.item.identity.persistentKey else {
@@ -1549,6 +1616,10 @@ final class NativeMenuBarController: NSObject {
           statusWindowIdentifier: source.statusWindowIdentifier)
         if current.safeFrame.contains(frame),
           let window = try? statusWindow(for: moved, requiringOnscreen: true, in: verified), window.id == sourceWindow.id {
+          if isConcealed, source.statusWindowIdentifier == sourceWindow.id {
+            pendingActivation?.promotedCopies = PromotedCopies(source: prepared.item, display: current.display,
+              before: prepared.snapshot, after: AccessibilityInventoryScanner.sourceStatusSnapshot())
+          }
           preparedForActivation = true
           return ClassifiedSourceItem(observation: moved, identity: identity,
             manageability: prepared.item.manageability)
@@ -1618,18 +1689,42 @@ final class NativeMenuBarController: NSObject {
       interruption: .inputInterrupted, deliveryStarted: deliveryStarted)
   }
 
+  private func returnTarget(_ original: PendingActivation, bindings: [StatusWindowBinding], token: Int)
+    async throws -> PendingActivation {
+    guard let copies = original.promotedCopies, isConcealed,
+      bindings.contains(where: { copies.ids.contains($0.id) && $0.pid == original.sourceWindow.pid }),
+      activeDisplay != copies.display || !bindings.contains(original.sourceWindow) else { return original }
+    let snapshot = try await freshInventory(token: token)
+    let environment = try checkedEnvironment(allowingExpanded: true)
+    guard environment.display == activeDisplay, environment.display != copies.display,
+      let binding = copies.returnBinding(original: original.source, snapshot: snapshot,
+        displayFrame: environment.displayFrame,
+        originalDisplayConnected: Self.inventoryScreens().contains { $0.id == copies.display }),
+      let item = snapshot.items.first(where: { $0.observation.statusWindowIdentifier == binding.id }),
+      isVerifiedVisible(item, in: environment) else { throw NativeMenuActionError.inventoryUnavailable }
+    // Keep the original slot in the pending record in case focus switches
+    // back. On another row only the current expanded divider is an anchor.
+    var target = original
+    target.sourceWindow = binding
+    target.returnWindow = StatusWindowBinding(id: environment.boundaryWindowID,
+      pid: ProcessInfo.processInfo.processIdentifier, bundle: Bundle.main.bundleIdentifier)
+    target.originalGap = nil
+    target.alternateReturn = nil
+    return target
+  }
+
   func restoreActivation() async throws {
-    guard let pending = pendingActivation else { return }
+    guard let original = pendingActivation else { return }
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     lastSelectedReturnRefusal = nil
-    let bundle = pending.source.observation.bundleIdentifier
+    let bundle = original.source.observation.bundleIdentifier
     var outcome = DiagnosticHistory.Outcome.deferred
     var reason: DiagnosticHistory.Reason? = .unknown
     DiagnosticHistory.shared.record(.selectedReturn, outcome: .started,
-      bundleIdentifier: bundle, operationID: pending.operationID)
+      bundleIdentifier: bundle, operationID: original.operationID)
     defer {
       DiagnosticHistory.shared.record(.selectedReturn, outcome: Task.isCancelled ? .cancelled : outcome,
-        reason: Task.isCancelled ? nil : reason, bundleIdentifier: bundle, operationID: pending.operationID,
+        reason: Task.isCancelled ? nil : reason, bundleIdentifier: bundle, operationID: original.operationID,
         selectedReturnRefusal: Task.isCancelled ? nil : lastSelectedReturnRefusal)
     }
     isBusy = true
@@ -1647,7 +1742,9 @@ final class NativeMenuBarController: NSObject {
         try checkOperation(token)
         stage = .windowBindings
         let initialBindings = try restorationBindings()
+        let pending = try await returnTarget(original, bindings: initialBindings, token: token)
         if !initialBindings.contains(where: { $0.id == pending.sourceWindow.id }) {
+          guard pending.sourceWindow == original.sourceWindow else { throw NativeMenuActionError.inventoryUnavailable }
           pendingActivation = nil
           outcome = .completed; reason = .identityChanged
           return
@@ -1680,6 +1777,7 @@ final class NativeMenuBarController: NSObject {
           alternateIsInSection: { binding in
             alternateIsInSection(try statusWindowFrame(binding), boundary: environment.boundary)
           }) else {
+          guard pending.sourceWindow == original.sourceWindow else { throw NativeMenuActionError.inventoryUnavailable }
           pendingActivation = nil
           outcome = .completed; reason = .identityChanged
           return
@@ -1714,6 +1812,13 @@ final class NativeMenuBarController: NSObject {
             try await self.waitForIdleInput(token: token)
             guard Self.returnPointerIsQuiet() else { throw NativeMenuActionError.inputNotIdle }
           }, revalidate: {
+            if pending.sourceWindow != original.sourceWindow {
+              stage = .windowBindings
+              let current = try await self.returnTarget(original, bindings: self.restorationBindings(), token: token)
+              guard current.sourceWindow == pending.sourceWindow, current.returnWindow == pending.returnWindow
+                else { throw NativeMenuActionError.inventoryUnavailable }
+              try self.requireIdleInput()
+            }
             let current = try await self.stableRestorationTarget(pending.source, binding: pending.sourceWindow,
               token: token, markStage: { stage = $0 })
             stage = .nativeStateChanged

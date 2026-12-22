@@ -12,7 +12,14 @@ An ambiguous group with a saved Dropdown or Always Hidden item stops
 automatic recovery because a different sibling could inherit its placement.
 An unknown owner also stops recovery. A group belonging to a known app
 with no hidden assignments still goes through the separator safety checks.
-Run `Scripts/test.sh --filter 'ambiguousVisibleGroup|protectedIndicatorRemoval|unattributedGroup'`
+When checking separator placement, two consecutive scans must identify the
+same misplaced source before TrayNook stops for review. Unrelated or changing
+windows can trigger temporary `geometryUnavailable` recovery after three
+scans. Two scans ending in unknown geometry still trigger temporary recovery.
+An explicit move to Menu Bar can wait behind the divider only while its
+original process, window, item and saved destination still match the request.
+
+Run `Scripts/test.sh --filter 'ambiguousVisibleGroup|visibleSiblingChanges|rankedOwnerExit|unattributedGroup'`
 to check the decision. With TrayNook quit, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ambiguousGroupRecovery`
 to replay the inventory changes, recovery and local history.

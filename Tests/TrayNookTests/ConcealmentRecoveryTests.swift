@@ -87,6 +87,41 @@ struct ConcealmentRecoveryTests {
     #expect(model.dropdownShown && !model.busy)
   }
 
+  @Test("Resume Layout survives a transient native refusal and still honors Keep All Visible")
+  func interruptedExplicitResume() async throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    scanner.set(fixture.snapshot())
+    model.reveal()
+    model.native.remove()
+    model.performVisibilityAction(.resume)
+    try #require(model.busy)
+    try await waitUntil { !model.busy }
+    #expect(model.reapplyNotBefore != nil)
+    #expect(model.visibilityAction == .keepVisible)
+    model.performVisibilityAction(.keepVisible)
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+  }
+
+  @Test("Opening the tray during a failed poll resumes Show All after the next clean scan")
+  func resumeOnOpenAfterUnavailablePoll() throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    model.reveal()
+    #expect(!model.acceptScanStatus(TimeoutInventory.snapshot("budget")))
+    model.dropdownOpened()
+    #expect(!model.busy)
+    #expect(model.acceptScanStatus(fixture.snapshot()))
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    model.dropdownClosed()
+    #expect(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+  }
+
   @Test("One accepted scan publishes all layout additions and removals together")
   func batchesLayoutChanges() {
     let fixture = Fixture()
@@ -774,7 +809,8 @@ struct ConcealmentRecoveryTests {
   }
 
   @Test("Ranked siblings need two matching complete sets of replacement windows before editing resumes",
-    arguments: ["stable", "incomplete", "changed", "partial", "swapped", "missingBinding"])
+    arguments: ["stable", "incomplete", "changed", "partial", "swapped", "missingBinding",
+      "panel", "oldPanel", "unboundPanel", "reusedPanel"])
   func screenChangesConfirmRankedMirrors(_ scenario: String) {
     let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
     defer { fixture.close() }
@@ -783,10 +819,18 @@ struct ConcealmentRecoveryTests {
       let first = !initial && scenario == "partial" ? 200 : id
       let swap = !initial && scenario == "swapped"
       let y = initial ? 6.5 : -356.0
-      return [
+      var rows = [
         boundSource("example.pair", 200, first, -1020, visible: false, y: y, index: swap ? 1 : 0),
         boundSource("example.pair", 200, id + 1, 1200, visible: true, y: y, index: swap ? 0 : 1),
       ]
+      if initial ? scenario == "oldPanel" : ["panel", "unboundPanel", "reusedPanel"].contains(scenario) {
+        rows.append(RawSourceItemObservation(runtimeID: "panel", processIdentifier: 200,
+          bundleIdentifier: "example.pair", applicationName: "Fixture", role: "UnverifiedStatusWindow",
+          frame: ItemFrame(x: 1300, y: y, width: 32, height: 24), actions: [],
+          metadata: LiveAccessibilityMetadata(), observedOrder: 2, isOnscreen: true,
+          statusWindowIdentifier: scenario == "reusedPanel" ? 201 : 450))
+      }
+      return rows
     }
     let original = IdentityAssessor().classify(pair(200, initial: true))
     model.items = original
@@ -795,7 +839,7 @@ struct ConcealmentRecoveryTests {
     let saved = model.layout
     model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
     func poll(_ id: UInt32) {
-      fixture.poll(pair(id), missingBinding: scenario == "missingBinding",
+      fixture.poll(pair(id), missingBinding: ["missingBinding", "unboundPanel"].contains(scenario),
         boundary: ItemFrame(x: -790, y: -356, width: 1922, height: 24))
     }
     poll(300)
@@ -803,11 +847,11 @@ struct ConcealmentRecoveryTests {
     if scenario == "incomplete" { #expect(!model.acceptScanStatus(fixture.snapshot(complete: false))) }
     let next: UInt32 = scenario == "changed" ? 400 : 300
     poll(next)
-    if scenario != "stable" {
+    if !["stable", "panel", "oldPanel"].contains(scenario) {
       #expect(model.concealed && !model.canEdit && model.items == original)
       poll(next)
     }
-    if ["partial", "swapped", "missingBinding"].contains(scenario) {
+    if ["partial", "swapped", "missingBinding", "unboundPanel", "reusedPanel"].contains(scenario) {
       #expect(!model.concealed && model.lastReveal?.reason == .identityReview)
     } else {
       #expect(model.canEdit && model.canApplyLayout && model.concealed)
@@ -1208,6 +1252,7 @@ struct ConcealmentRecoveryTests {
   private func beginSlowScan(_ fixture: Fixture, scanner: HeldConcealmentScanner,
     metadata: HeldSourceMetadata) async throws {
     fixture.model.reveal()
+    try await fixture.waitForStableControls()
     let baseline = fixture.snapshot()
     fixture.model.accept(baseline)
     fixture.model.concealed = true
@@ -1784,6 +1829,78 @@ struct ConcealmentRecoveryTests {
     model.validateConcealment { _ in nil }
     #expect(model.concealed)
     #expect(model.reapplyNotBefore == nil)
+  }
+
+  @Test("An unrelated observation cannot confirm a new misplaced window",
+    arguments: ["unknown", "differentWindow", "differentProcess", "reveal"])
+  func unrelatedUnsafeScans(_ scenario: String) {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    func bar(_ pid: Int32, _ window: UInt32) -> ClassifiedSourceItem {
+      IdentityAssessor().classify([boundSource("example.bar", pid, window, -1100, visible: false)])[0]
+    }
+    model.items[1] = bar(101, 11)
+    if scenario == "unknown" {
+      model.validateConcealment { $0.identity.persistentKey == Fixture.hidden ? nil : false }
+    } else {
+      model.validateConcealment { _ in true }
+    }
+    if scenario == "differentWindow" { model.items[1] = bar(101, 12) }
+    if scenario == "differentProcess" { model.items[1] = bar(102, 11) }
+    if scenario == "reveal" { model.reveal(); model.concealed = true }
+    model.validateConcealment { _ in true }
+    #expect(model.concealed)
+    model.validateConcealment { _ in true }
+    #expect(!model.concealed && model.lastReveal?.reason == .identityReview)
+    #expect(model.reapplyNotBefore == nil)
+  }
+
+  @Test("Continuously changing unverified bindings trigger bounded temporary recovery")
+  func alternatingUnsafeScans() {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    for window in UInt32(11)...13 {
+      model.items[1] = IdentityAssessor().classify([boundSource("example.bar", 101, window, -1100, visible: false)])[0]
+      model.validateConcealment { _ in true }
+    }
+    #expect(!model.concealed && model.lastReveal?.reason == .geometryUnavailable)
+    #expect(model.reapplyNotBefore != nil)
+  }
+
+  @Test("A pending move to Menu Bar can remain behind the separator until its turn",
+    arguments: ["same", "deferred", "paused", "deferredReplacement", "replaced", "unknown", "peer"])
+  func pendingMenuBarMove(_ scenario: String) {
+    let fixture = Fixture()
+    let model = fixture.model
+    defer { model.reveal(); fixture.close() }
+    let source = boundSource(Fixture.hidden, 100, 100, -1020, visible: false)
+    model.items[0] = IdentityAssessor().classify([source])[0]
+    model.setPlacement(Fixture.hidden, .menuBar)
+    #expect(model.pendingPlacementKeys.contains(Fixture.hidden))
+    if ["replaced", "deferredReplacement"].contains(scenario) {
+      model.items[0] = IdentityAssessor().classify([
+        boundSource(Fixture.hidden, 100, 104, -1020, visible: false)
+      ])[0]
+    }
+    if ["deferred", "paused", "deferredReplacement"].contains(scenario) {
+      model.deferPendingPlacements()
+      if scenario == "paused" { model.togglePlacementPause() }
+      #expect(model.pendingPlacementKeys.isEmpty)
+      #expect(model.deferredPlacements.requests[Fixture.hidden]?.source.observation.statusWindowIdentifier == 100)
+    }
+    for _ in 0..<2 {
+      model.validateConcealment {
+        if $0.identity.persistentKey == Fixture.hidden { return scenario == "unknown" ? nil : true }
+        return scenario == "peer"
+      }
+    }
+    #expect(model.concealed == ["same", "deferred", "paused"].contains(scenario))
+    if scenario == "unknown" { #expect(model.lastReveal?.reason == .geometryUnavailable) }
+    if ["replaced", "peer", "deferredReplacement"].contains(scenario) {
+      #expect(model.lastReveal?.reason == .identityReview)
+    }
   }
 
   @Test("A confirmed unassigned or protected source behind the boundary stays revealed for review")

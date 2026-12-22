@@ -129,9 +129,10 @@ func statusWindowSourceCandidates(
   let geometry = displays.filter {
     ItemFrame(x: $0.origin.x, y: $0.origin.y, width: $0.size.width, height: $0.size.height).isUsable
   }.map { display in
-    // Our launcher and boundary expose the real row thickness without main-thread AppKit.
+    // An expanded boundary can stretch onto another display. Its right edge
+    // stays on the menu bar whose thickness it measures.
     let height = ownFrames.filter {
-      $0.minY == display.minY && $0.maxX > display.minX && $0.minX < display.maxX
+      $0.minY == display.minY && $0.maxX > display.minX && $0.maxX <= display.maxX
         && $0.height < display.height
     }.map(\.height).min()
     return (display: display, rowHeight: height)
@@ -143,6 +144,11 @@ func statusWindowSourceCandidates(
     let matching = geometry.filter { $0.display.intersects(bounds) }
     // Concealed windows can lie outside all displays; unknown rows remain possible sources.
     guard !matching.isEmpty, matching.allSatisfy({ $0.rowHeight != nil }) else { return window }
+    // A concealed item can slide left onto a neighboring desktop below its menu bar.
+    // Keep an exact row match as a candidate without assigning it a visible row.
+    if !window.isOnscreen, geometry.contains(where: {
+      bounds.maxX <= $0.display.minX && bounds.minY == $0.display.minY && bounds.height == $0.rowHeight
+    }) { return window }
     guard matching.contains(where: { geometry in
       guard let height = geometry.rowHeight else { return true }
       return frame.height <= 2 * height

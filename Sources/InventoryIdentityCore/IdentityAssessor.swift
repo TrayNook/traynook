@@ -48,7 +48,12 @@ public struct IdentityAssessor: Sendable {
 
     if siblings.count == 1 {
       return observations.map { observation in
-        let identifier = normalized(observation.metadata.identifierCandidate)
+        // Singleton AX identifiers may contain colons. Keep those distinct
+        // from generated rank: and window: keys, while ordinary identifiers
+        // continue to match their AX-keyed siblings across group changes.
+        let identifier = normalized(observation.metadata.identifierCandidate).map {
+          $0.contains(":") ? "ax:\($0)" : $0
+        }
         let isSibling = observation.runtimeID == siblings[0].runtimeID
         return ClassifiedSourceItem(
           observation: observation,
@@ -115,17 +120,16 @@ public struct IdentityAssessor: Sendable {
       }
 
       if let rank {
-        let discriminator = "w\(rank)"
         return ClassifiedSourceItem(
           observation: observation,
           identity: IdentityAssessment(
             status: .provisionalDiscriminator,
             provisionalKey: ProvisionalIdentityKey(
               bundleIdentifier: bundleIdentifier,
-              discriminatorCandidate: discriminator
+              discriminatorCandidate: "rank:\(rank)"
             ),
             reason: "Sibling items are told apart by status-window creation order.",
-            persistentKey: "\(bundleIdentifier)#\(discriminator)"
+            persistentKey: "\(bundleIdentifier)#w\(rank)"
           ),
           manageability: manageability(for: observation)
         )

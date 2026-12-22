@@ -350,7 +350,35 @@ struct AppModelInventoryTests {
     }
   }
 
-  @Test("Ranked siblings reveal whenever their set or windows change")
+  @Test("Only owners with a hidden placement need a review when visible sibling identities change",
+    arguments: [false, true])
+  func visibleSiblingChanges(usesIdentifiers: Bool) {
+    let owner = "example.pair"
+    let assessor = IdentityAssessor()
+    func source(_ index: Int, _ window: UInt32) -> RawSourceItemObservation {
+      item(bundle: owner, pid: 40, index: index,
+        identifier: usesIdentifiers ? "id\(index)" : nil, window: window)
+    }
+    let pair = assessor.classify([source(0, 10), source(1, 11)])
+    let single = assessor.classify([source(0, 10)])
+    let recreated = assessor.classify([source(0, 10), source(1, 12)])
+    let pairKeys = Set(pair.compactMap(\.identity.persistentKey))
+    for (before, after) in [(pair, single), (pair, recreated), (pair, []), (single, pair)] {
+      let changes = AppModel.keyedChanges(from: before, to: after)
+      let visible = Set(after.compactMap(\.identity.persistentKey))
+      #expect(!reveals(changes, known: [owner], hidden: ["example.other"], visible: visible))
+      #expect(!AppModel.inventoryRequiresReview(changes, hidden: ["\(owner).other#w0"]))
+    }
+    let removal = AppModel.keyedChanges(from: pair, to: single)
+    for key in [owner, "\(owner)#ax:offline", "\(owner)#w1"] {
+      #expect(AppModel.inventoryRequiresReview(removal, hidden: [key]))
+    }
+    let addition = AppModel.keyedChanges(from: single, to: pair)
+    #expect(reveals(addition, known: [owner], hidden: [], visible: []))
+    #expect(reveals(addition, known: [owner], hidden: [owner], visible: pairKeys))
+  }
+
+  @Test("Ranked siblings with hidden assignments reveal whenever their set or windows change")
   func rankedSiblingsRevealOnShift() {
     let assessor = IdentityAssessor()
     let pair = assessor.classify([
@@ -361,7 +389,8 @@ struct AppModelInventoryTests {
     let appearing = AppModel.keyedChanges(from: [], to: pair)
     #expect(Set(appearing.compactMap(\.key)) == pairKeys)
     #expect(reveals(appearing, known: pairKeys, hidden: [], visible: pairKeys) == false)
-    #expect(reveals(appearing, known: ["example.pair#w0"], hidden: [], visible: pairKeys))
+    #expect(!reveals(appearing, known: ["example.pair#w0"], hidden: [], visible: pairKeys))
+    #expect(reveals(appearing, known: ["example.pair#w0"], hidden: ["example.pair#w0"], visible: pairKeys))
     #expect(appearing.allSatisfy { AppModel.rebindsProcess($0, hidden: pairKeys) })
 
     // One sibling goes away: the survivor would silently take rank 0.
@@ -385,6 +414,29 @@ struct AppModelInventoryTests {
     let single = assessor.classify([item(bundle: "example.pair", pid: 40, index: 0, window: 10)])
     let growth = AppModel.keyedChanges(from: single, to: pair)
     #expect(reveals(growth, known: ["example.pair"], hidden: ["example.pair"], visible: []))
+  }
+
+  @Test("Only a confirmed application exit can retire all hidden sibling ranks without review",
+    arguments: ["quit", "stillRunning", "window", "partial", "pending", "noNativeRow", "newProcess"])
+  func rankedOwnerExit(_ scenario: String) {
+    let owner = "example.pair"
+    let pair = IdentityAssessor().classify([
+      item(bundle: owner, pid: 40, index: 0, window: 10),
+      item(bundle: owner, pid: 40, index: 1, window: 11),
+    ])
+    let keys = Set(pair.compactMap(\.identity.persistentKey))
+    let current = IdentityAssessor().classify(scenario == "partial" || scenario == "newProcess"
+      ? [item(bundle: owner, pid: scenario == "partial" ? 40 : 41, window: 11)] : [])
+    let window = StatusWindowState(processIdentifier: scenario == "window" ? 40 : 88,
+      windowIdentifier: 11, frame: ItemFrame(x: 1300, y: 0, width: 24, height: 24), isOnscreen: true)
+    var prepared = AppModel.PreparedInventory(observed: current,
+      statusWindows: scenario == "noNativeRow" ? nil : [window],
+      changes: AppModel.keyedChanges(from: pair, to: current), known: keys, hidden: keys)
+    #expect(AppModel.inventoryRequiresReview(prepared.changes, hidden: keys))
+    prepared.excludeTerminatedRanks(previous: pair, pending: scenario == "pending" ? keys : []) {
+      $0 == 40 && $1 == owner && scenario != "stillRunning"
+    }
+    #expect(AppModel.inventoryRequiresReview(prepared.changes, hidden: keys) == (scenario != "quit"))
   }
 
   @Test("An identifier-keyed sibling leaving reveals, since the survivor is re-keyed")

@@ -30,16 +30,23 @@ the sibling's status window. Window identifiers themselves are never persisted.
 An AXIdentifier in that shape is accepted as a non-content discriminator because
 it is assigned in code, not from user data; longer or free-form values are not
 persisted and fall back to the rank. Status-level windows without a verified
-item are runtime-only and never rank siblings or get a key.
+item are runtime-only and never rank siblings or get a saved key. Runtime
+comparisons reserve `rank:` and `window:` for generated identities. An app
+can supply an identifier like `w1` or `window:3` without masking another item.
 
-Rank can shift when an application creates or destroys items dynamically. For
-manageable apps, removing a ranked sibling, replacing its window in the same
-process or re-keying a surviving sibling requires review. Protected system
-indicators can change rank without inheriting a hidden placement.
-When the scanner can identify only the group, TrayNook checks all saved
-placements for that bundle, including offline siblings. An unknown owner
-or any hidden assignment requires review. Otherwise the normal separator
-checks still reveal an unassigned item confirmed behind the divider.
+Rank can shift when an application creates or destroys items dynamically.
+When a rank disappears, its window changes within a process, a surviving
+sibling gets a new key or only the group is identifiable, TrayNook checks
+all saved placements for that bundle, including offline siblings. An
+unknown owner or a potentially inherited hidden assignment requires review.
+The normal separator checks still apply to Menu Bar-only apps and protected
+system indicators. New Menu Bar items must be verified visible.
+
+If the original process has terminated, no sibling can inherit its rank
+until relaunch. A complete inventory must show no remaining items for
+the app and no native source windows for its process. This exception is
+disabled during native operations, pending returns and queued moves for
+that app.
 A ranked proxy action also checks its original
 window identifier against a fresh inventory before acting; a replacement between
 polling and clicking cannot redirect the action to another sibling.
@@ -50,7 +57,9 @@ creates items in a different order on each launch would swap keys, and that
 case is accepted as unlikely until seen.
 
 During display revalidation, two consecutive complete scans can confirm a
-replacement set of mirrors. All the owner's window IDs must change together.
+replacement set of mirrors. All the owner's AX window IDs must change together.
+An independent runtime panel can open or close if it does not reuse a
+sibling's window. Current panels must have verified visible native bindings.
 The process, AX traversal identities, sibling keys and saved visibility must
 agree across rows. The new bindings and divider must match on both scans.
 This restores editing without moving any siblings. If three complete scans
