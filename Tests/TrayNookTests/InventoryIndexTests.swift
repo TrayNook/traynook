@@ -3,7 +3,29 @@ import Testing
 
 @testable import TrayNook
 
+extension AppModel.PreparedInventory {
+  init(observed: [ClassifiedSourceItem], statusWindows: [StatusWindowState]?, changes: [AppModel.KeyedChange],
+    known: Set<String>, hidden: Set<String>, observedDisplay: UInt32? = nil) {
+    self.init(index: InventoryIndex(observed), statusWindows: statusWindows, changes: changes,
+      known: known, hidden: hidden, observedDisplay: observedDisplay)
+  }
+}
+
 struct InventoryIndexTests {
+  @Test("An optimistic placement can be confirmed or rolled back without overwriting the scan baseline")
+  func reuseAfterPlacement() {
+    let source = item("example.source")
+    let moved = item("example.source", pid: 11)
+    let accepted = InventoryIndex([source])
+    let displayed = InventoryIndex([moved])
+    #expect(accepted.matching([source], displayed: accepted) === accepted)
+    #expect(accepted.matching([source], displayed: displayed) === accepted)
+    #expect(accepted.matching([moved], displayed: displayed) === displayed)
+    #expect(accepted["example.source"] == source)
+    let replaced = item("example.source", pid: 12)
+    #expect(accepted.matching([replaced], displayed: displayed)["example.source"] == replaced)
+  }
+
   @Test("Duplicate keys stay ambiguous even when a third matching item appears")
   func duplicateKeys() {
     let first = item("example.first")

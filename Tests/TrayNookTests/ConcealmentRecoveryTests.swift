@@ -1737,7 +1737,11 @@ struct ConcealmentRecoveryTests {
   func diagnosticsPreservesFailure() async {
     let fixture = Fixture()
     defer { fixture.close() }
+    var suspended = false
+    fixture.model.native.onSessionSuspend = { _ in suspended = true }
     #expect(await AppModel.verifyLaunchRecoveryBehavior(native: fixture.model.native))
+    fixture.model.native.onSessionSuspend?("fixture")
+    #expect(suspended)
   }
 
   @Test("Slow AX discovery keeps a verified unchanged native section hidden and pauses editing")

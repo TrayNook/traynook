@@ -1,12 +1,8 @@
 import Foundation
 
 struct DiagnosticsReport: Equatable {
-  enum Reason: String {
-    case userReveal, environmentChange, inventoryUnavailable, identityChanged, geometryUnavailable, identityReview, operationFailure
-  }
-
   struct Event: Equatable {
-    let reason: Reason
+    let reason: DiagnosticHistory.Reason
     let timestamp: Date
     var failure: String? = nil
     var affectedBundles: [String] = []

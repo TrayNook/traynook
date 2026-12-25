@@ -166,7 +166,6 @@ extension AppModel {
   static func keyedChanges(from previous: [ClassifiedSourceItem], to current: [ClassifiedSourceItem],
     survivingGroups: Set<String> = [], continuingHiddenWindow: (RawSourceItemObservation) -> Bool = { _ in false }
   ) -> [KeyedChange] {
-    guard previous != current else { return [] }
     let changes = SnapshotDiffer().changes(from: previous, to: current)
     guard !changes.isEmpty else { return [] }
 

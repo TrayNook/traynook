@@ -1,8 +1,9 @@
 import InventoryIdentityCore
 
 /// Built once per changed inventory. Only unique identities can be used for actions.
-struct InventoryIndex {
-  private var unique: [String: ClassifiedSourceItem] = [:]
+final class InventoryIndex {
+  let items: [ClassifiedSourceItem]
+  private var unique: [String: Int] = [:]
   private var duplicates: Set<String> = []
   private var unresolvedBundles: Set<String> = []
   let windowOnlyBundles: Set<String>
@@ -10,8 +11,9 @@ struct InventoryIndex {
   private var orderedKeys: [String] = []
 
   init(_ items: [ClassifiedSourceItem]) {
+    self.items = items
     windowOnlyBundles = Self.windowOnlyBundles(in: items)
-    for item in items {
+    for (index, item) in items.enumerated() {
       let bundle = item.observation.bundleIdentifier ?? ""
       owners[bundle, default: []].insert(item.observation.processIdentifier)
       guard let key = item.identity.persistentKey else {
@@ -20,13 +22,19 @@ struct InventoryIndex {
       }
       guard !duplicates.contains(key) else { continue }
       if unique[key] == nil {
-        unique[key] = item
+        unique[key] = index
         orderedKeys.append(key)
       } else {
         unique.removeValue(forKey: key)
         duplicates.insert(key)
       }
     }
+  }
+
+  func matching(_ observed: [ClassifiedSourceItem], displayed: InventoryIndex) -> InventoryIndex {
+    if observed == items { return self }
+    if self !== displayed && observed == displayed.items { return displayed }
+    return InventoryIndex(observed)
   }
 
   static func windowOnlyBundles(in items: [ClassifiedSourceItem]) -> Set<String> {
@@ -40,14 +48,14 @@ struct InventoryIndex {
     return bundles
   }
 
-  subscript(key: String) -> ClassifiedSourceItem? { unique[key] }
+  subscript(key: String) -> ClassifiedSourceItem? { unique[key].map { items[$0] } }
 
   /// A missing match can mean either a closed app or an ambiguous live source.
   func isUnresolved(_ key: String, bundle: String) -> Bool {
     duplicates.contains(key) || unresolvedBundles.contains(bundle)
   }
 
-  func changedOwners(since previous: Self) -> Set<String> {
+  func changedOwners(since previous: InventoryIndex) -> Set<String> {
     Set(owners.keys).union(previous.owners.keys).filter { owners[$0] != previous.owners[$0] }
   }
 

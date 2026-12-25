@@ -39,6 +39,31 @@ struct IdleInventoryTests {
     #expect(publications == 0)
   }
 
+  @Test("A continuing denial is quiet until permission changes again")
+  func repeatedDenial() throws {
+    let fixture = try IdleInventoryFixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let granted = fixture.snapshot(bundles: [])
+    let denied = InventorySnapshot(capturedAt: Date(), permission: .denied, completeness: .incomplete,
+      items: [], warnings: [], metrics: granted.metrics)
+    var openings = 0
+    model.showSettings = { openings += 1 }
+    model.accept(denied)
+    #expect(openings == 1)
+    var publications = 0
+    let subscription = model.objectWillChange.sink { publications += 1 }
+    defer { subscription.cancel() }
+    for _ in 0..<4 { model.accept(denied) }
+    #expect(publications == 0)
+    #expect(openings == 1)
+    model.accept(granted)
+    #expect(model.permissionGranted)
+    model.accept(denied)
+    #expect(!model.permissionGranted)
+    #expect(openings == 2)
+  }
+
   @Test("Quiet polls coalesce without progress publications, while manual refresh still shows progress")
   func quietPollScheduling() async throws {
     let scanner = HeldInventoryScanner()

@@ -39,7 +39,7 @@ extension AppModel {
   }
 
   func placementMismatch(_ item: SavedItem) -> Bool {
-    if concealed, item.placement != .menuBar, visibleMirrorKeys.contains(item.id) { return true }
+    if concealed, item.placement != .menuBar, hasVisibleMirror(item.id) { return true }
     if concealed, item.placement == .menuBar, offscreenMenuBarKeys.contains(item.id) { return true }
     guard !busy, concealed, canEdit, let live = liveItem(item.id), isManageable(live),
       let behind = observedBoundarySide(of: live) else { return false }
@@ -59,7 +59,7 @@ extension AppModel {
     if observingMenu { return L("Waiting for the app’s menu to close…") }
     if busy { return L("Updating the menu bar…") }
     if !canApplyLayout {
-      return dropdownItems.contains(where: canActivate)
+      return dropdownSelections.contains(where: canActivate)
         ? L("Click an item to check it again and open its menu.") : L("Checking menu-bar items…")
     }
     if reapplyNotBefore != nil || deferredPlacements.isWaiting {
@@ -67,7 +67,7 @@ extension AppModel {
     }
     if let deferredPlacementGuidance { return deferredPlacementGuidance }
     if usingProtectedTimeouts { return L("Unresponsive apps stay visible. Editing resumes when they respond.") }
-    guard dropdownItems.isEmpty else { return nil }
+    guard dropdownSelections.isEmpty else { return nil }
     if !layout.items.contains(where: { $0.placement == .dropdown }) {
       return L("Add icons to Dropdown in Layout.")
     }

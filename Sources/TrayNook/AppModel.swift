@@ -9,26 +9,36 @@ let modelLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "io.github.mahe
 
 @MainActor
 final class AppModel: ObservableObject {
+  // Many identical polls can arrive between edits. Keep the key sets and
+  // reconcile the saved layout only after either input changes.
+  private lazy var knownKeys = Set(layout.items.map(\.id))
+  private lazy var hiddenKeys = layout.hiddenKeys
+  private var needsReconciliation = true
   @Published var layout = SavedLayout() {
     didSet {
       guard layout != oldValue else { return }
+      knownKeys = Set(layout.items.map(\.id))
+      hiddenKeys = layout.hiddenKeys
+      needsReconciliation = true
       observationRevision &+= 1
       updateDropdownSelections()
     }
   }
-  @Published var items: [ClassifiedSourceItem] = [] {
+  // A move can update the displayed row before a full scan confirms it.
+  // Usually both references share one index. Only accepted scans advance the baseline.
+  private var acceptedInventory: InventoryIndex
+  @Published private var inventory: InventoryIndex {
     didSet {
-      guard items != oldValue else { return }
       observationRevision &+= 1
-      let next = InventoryIndex(items)
-      for bundle in next.changedOwners(since: inventory) {
-        applicationIcons.invalidate(bundle: bundle)
-      }
-      inventory = next
+      needsReconciliation = true
+      for bundle in inventory.changedOwners(since: oldValue) { applicationIcons.invalidate(bundle: bundle) }
       updateDropdownSelections()
     }
   }
-  private var inventory = InventoryIndex([])
+  var items: [ClassifiedSourceItem] {
+    get { inventory.items }
+    set { if newValue != items { inventory = InventoryIndex(newValue) } }
+  }
   @Published var permissionGranted = false {
     didSet {
       guard permissionGranted != oldValue else { return }
@@ -57,7 +67,7 @@ final class AppModel: ObservableObject {
   @Published var concealed = false
   @Published private var visibleMirrors = Set<NativeMenuBarController.StatusWindowBinding>()
   private var mirrorRefresh = MirrorRefresh()
-  var visibleMirrorKeys: Set<String> { Set(visibleMirrors.compactMap(\.bundle)) }
+  func hasVisibleMirror(_ key: String) -> Bool { visibleMirrors.contains { $0.bundle == key } }
   @Published private(set) var offscreenMenuBarKeys = Set<String>()
   @Published private(set) var nativeSetupMessage: String?
   @Published private var nativeItemStates: [String: NativeMenuBarController.ItemInspection] = [:]
@@ -186,7 +196,6 @@ final class AppModel: ObservableObject {
   }
   private var hasAcceptedSnapshot = false
   private var savedMenuBarKeys: Set<String> = []
-  private var previousItems: [ClassifiedSourceItem] = []
   private var hiddenWindows = HiddenWindowHistory()
   private var missingSiblingGroups = MissingSiblingGroups()
   private var rankedOwners: [Int32: NSRunningApplication] = [:]
@@ -218,6 +227,9 @@ final class AppModel: ObservableObject {
     inventoryScanner: any InventoryScanning = AccessibilityInventoryScanner(),
     diagnosticHistory: DiagnosticHistory = .shared,
     sourceStatusSnapshot: @escaping @Sendable () -> [StatusWindowState]? = AccessibilityInventoryScanner.sourceStatusSnapshot) {
+    let empty = InventoryIndex([])
+    acceptedInventory = empty
+    inventory = empty
     self.native = native
     self.store = store
     self.applyMenuBarOrder = applyMenuBarOrder
@@ -316,18 +328,18 @@ final class AppModel: ObservableObject {
   private(set) var dropdownPresentation = UUID()
   private var dropdownBindings: [String: DropdownSelection] = [:]
 
+  private(set) var dropdownSelections: [DropdownSelection] = []
+
   private func updateDropdownSelections() {
     dropdownBindings = DropdownSelection.updated(for: layout, inventory: inventory, previous: dropdownBindings)
+    dropdownSelections = layout.items.compactMap { dropdownBindings[$0.id] }
   }
 
   /// A menu command cannot survive an interruption or a choice from that
   /// same menu, even when the next inventory is identical.
   private func renewDropdownSelections() {
-    dropdownBindings = DropdownSelection.updated(for: layout, inventory: inventory, previous: [:])
-  }
-
-  var dropdownSelections: [DropdownSelection] {
-    layout.items.compactMap { dropdownBindings[$0.id] }
+    dropdownBindings.removeAll()
+    updateDropdownSelections()
   }
 
   /// A dismissed hosting controller can still observe model changes. Never
@@ -364,9 +376,7 @@ final class AppModel: ObservableObject {
   }
 
   let ownBundle = Bundle.main.bundleIdentifier ?? "io.github.mahenzon.TrayNook.dev"
-  var dropdownItems: [ClassifiedSourceItem] {
-    layout.items.compactMap { dropdownBindings[$0.id]?.item }
-  }
+  var dropdownItems: [ClassifiedSourceItem] { dropdownSelections.map(\.item) }
 
   /// Saved identities are `bundle` or `bundle#discriminator`; see IdentityAssessor.
   nonisolated static func bundle(ofKey key: String) -> String {
@@ -436,7 +446,7 @@ final class AppModel: ObservableObject {
       for key in proxyImages.keys where !dropdownKeys.contains(key) { next.removeValue(forKey: key) }
     }
     var changed = next.count != proxyImages.count
-    for (key, window) in native.proxyCaptureWindows(for: dropdownItems, readWindows: readWindows) {
+    for (key, window) in native.proxyCaptureWindows(for: dropdownSelections.lazy.map(\.item), readWindows: readWindows) {
       guard let captured = capture(window.binding.id, window.frame, next[key])
       else { continue }
       next[key] = captured
@@ -662,8 +672,8 @@ final class AppModel: ObservableObject {
       modelLog.notice("\(description, privacy: .public) with verified native visibility; keeping items concealed")
       return
     }
-    revealForInventoryRecovery(.inventoryUnavailable(cause, inspectionRefusal: granted ? inspectionRefusal : nil,
-      concealmentRefusal: granted ? refusal : nil, geometry: granted ? geometry : nil))
+    revealForInventoryRecovery(.inventoryUnavailable, failure: cause, inspectionRefusal: granted ? inspectionRefusal : nil,
+      concealmentRefusal: granted ? refusal : nil, geometry: granted ? geometry : nil)
     if !granted {
       message = L("Grant Accessibility to discover and organize menu-bar items.")
     } else if failure == .discoveryDeadline {
@@ -724,9 +734,8 @@ final class AppModel: ObservableObject {
       guard !toleratedShift, !old.isOnscreen, old.menuBarRow == nil, new.menuBarRow == nil,
         old.frame.isUsable, abs(old.frame.x - new.frame.x) <= 1, old.frame.y == new.frame.y,
         old.frame.width == new.frame.width, old.frame.height == new.frame.height else { return .geometryChanged }
-      let matches = sources.filter { $0.observation.statusWindowIdentifier == old.windowIdentifier }
-      guard matches.count == 1, let item = matches.first, item.manageability == .protected,
-        item.observation.bundleIdentifier == "com.apple.controlcenter",
+      guard let item = sources.only(where: { $0.observation.statusWindowIdentifier == old.windowIdentifier }),
+        item.manageability == .protected, item.observation.bundleIdentifier == "com.apple.controlcenter",
         item.observation.processIdentifier == old.processIdentifier, item.observation.role == "AXMenuBarItem",
         item.observation.isOnscreen == false, let frame = item.observation.frame,
         NativeMenuBarController.selectedReturnFrameMatches(frame, window: old.frame) else { return .geometryChanged }
@@ -751,9 +760,9 @@ final class AppModel: ObservableObject {
       // Another app can add, resize or remove a visible icon during the outage.
       // Require its own AX binding on the corresponding side of the diff. A
       // visible sibling must not change the identity of a saved hidden item.
-      let matches = sources.filter { $0.observation.statusWindowIdentifier == window.windowIdentifier }
-      guard matches.count == 1, let item = matches.first, let bundle = item.observation.bundleIdentifier,
-        item.observation.role == "AXMenuBarItem", item.observation.isOnscreen == true,
+      guard let item = sources.only(where: { $0.observation.statusWindowIdentifier == window.windowIdentifier }),
+        let bundle = item.observation.bundleIdentifier, item.observation.role == "AXMenuBarItem",
+        item.observation.isOnscreen == true,
         item.observation.processIdentifier == window.processIdentifier,
         item.identity.persistentKey != nil, let frame = item.observation.frame, frame.isUsable,
         frame.x < window.frame.maxX, frame.maxX > window.frame.x,
@@ -780,7 +789,8 @@ final class AppModel: ObservableObject {
   }
 
   struct PreparedInventory {
-    let observed: [ClassifiedSourceItem]
+    let index: InventoryIndex
+    var observed: [ClassifiedSourceItem] { index.items }
     let statusWindows: [StatusWindowState]?
     var changes: [KeyedChange]
     let known: Set<String>
@@ -885,7 +895,7 @@ final class AppModel: ObservableObject {
     if layoutReadiness != readiness { layoutReadiness = readiness }
     applyInventory(prepared, inspection: inspection)
     if !busy, !concealed, !recoveryRequired, case .obstructed = recovery {
-      transition(to: recovery.observing(snapshot, on: prepared.observedDisplay, hidden: layout.hiddenKeys))
+      transition(to: recovery.observing(snapshot, on: prepared.observedDisplay, hidden: hiddenKeys))
     }
     return true
   }
@@ -925,19 +935,23 @@ final class AppModel: ObservableObject {
     if screenRecordingGranted != recordingGranted { screenRecordingGranted = recordingGranted }
     if concealed != native.isConcealed { concealed = native.isConcealed }
     guard acceptScanStatus(snapshot, firstSnapshot: firstSnapshot, publishCompletion: publishCompletion) else { return nil }
-    let observed = snapshot.items.filter { $0.observation.bundleIdentifier != ownBundle }
+    // The scanner already excludes our controls. Keep the array storage
+    // when no other process with our bundle ID needs filtering.
+    let observed = snapshot.items.contains { $0.observation.bundleIdentifier == ownBundle }
+      ? snapshot.items.filter { $0.observation.bundleIdentifier != ownBundle } : snapshot.items
+    let index = acceptedInventory.matching(observed, displayed: inventory)
     // A popover can postpone the launch restore across several accepted
     // polls. The first is a baseline. Later polls can observe real arrivals.
     let watchingLayout = hiddenWindows.watches(recovery, concealed: concealed)
-    let hidden = layout.hiddenKeys
-    let changes = watchingLayout ? Self.keyedChanges(from: previousItems, to: observed,
-      survivingGroups: missingSiblingGroups.possibleSurvivors(in: snapshot),
-      continuingHiddenWindow: { hiddenWindows.contains($0, hidden: hidden) }) : []
-    let known = Set(layout.items.map(\.id))
+    let hidden = hiddenKeys
+    let changes = watchingLayout && index !== acceptedInventory
+      ? Self.keyedChanges(from: acceptedInventory.items, to: observed,
+        survivingGroups: missingSiblingGroups.possibleSurvivors(in: snapshot),
+        continuingHiddenWindow: { hiddenWindows.contains($0, hidden: hidden) }) : []
     // A background inspection can suspend, fail or be superseded. Only its
     // own geometry calculation may see these bindings until acceptance.
-    var prepared = PreparedInventory(observed: observed, statusWindows: snapshot.statusWindows,
-      changes: changes, known: known, hidden: hidden, observedDisplay: observedDisplay)
+    var prepared = PreparedInventory(index: index, statusWindows: snapshot.statusWindows,
+      changes: changes, known: knownKeys, hidden: hidden, observedDisplay: observedDisplay)
     if concealed { prepared.proposeHiddenOwners(current: native.concealedSourcePIDs) }
     return prepared
   }
@@ -948,7 +962,7 @@ final class AppModel: ObservableObject {
     let known = prepared.known
     let hidden = prepared.hidden
     if scanComplete, !busy, !native.hasPendingActivation, !rankedOwners.isEmpty, !prepared.changes.isEmpty {
-      prepared.excludeTerminatedRanks(previous: previousItems,
+      prepared.excludeTerminatedRanks(previous: acceptedInventory.items,
         pending: pendingPlacementKeys.union(deferredPlacements.requests.keys)) { pid, owner in
         guard let app = rankedOwners[pid], app.bundleIdentifier == owner else { return false }
         return app.isTerminated
@@ -1019,9 +1033,9 @@ final class AppModel: ObservableObject {
     if concealed {
       for (key, pid) in prepared.proposedOwners { native.adoptProcess(key: key, pid: pid) }
     }
-    missingSiblingGroups.record(prepared, previous: previousItems)
+    missingSiblingGroups.record(prepared, previous: acceptedInventory.items)
     hiddenWindows.record(prepared, readiness: layoutReadiness)
-    if previousItems != observed {
+    if prepared.index !== acceptedInventory {
       // Retain the original process object. A missing lookup later cannot
       // distinguish termination from an unavailable application record.
       var owners: [Int32: NSRunningApplication] = [:]
@@ -1033,17 +1047,18 @@ final class AppModel: ObservableObject {
         else { owners[pid] = NSRunningApplication(processIdentifier: pid) }
       }
       rankedOwners = owners
-      previousItems = observed
+      acceptedInventory = prepared.index
     }
-    if items != observed { items = observed }
+    if inventory !== acceptedInventory { inventory = acceptedInventory }
     refreshProxyImages(authorized: screenRecordingGranted)
     // A protected placeholder must never add, remove or re-key saved items.
-    if !recoveryRequired && scanComplete {
+    if needsReconciliation && !recoveryRequired && scanComplete {
       let next = inventory.reconciling(layout, known: known)
       if layout != next {
         layout = next
         persist()
       }
+      needsReconciliation = false
     }
     let previousWindows = lastCompleteStatusWindows
     lastCompleteStatusWindows = prepared.statusWindows
@@ -1128,7 +1143,7 @@ final class AppModel: ObservableObject {
         && !verifiedVisible.contains(key) && deferredPlacements.requests[key] == nil
     }
     guard !candidates.isEmpty || !settledReturns.isEmpty else { return [] }
-    let current = InventoryIndex(prepared.observed)
+    let current = prepared.index
     // A copy can appear without changing the AX inventory. Observe it
     // while the original is still bound, before a display switch loses AX.
     var occupied = Set<String>()
@@ -1261,10 +1276,9 @@ final class AppModel: ObservableObject {
       !inventoryRequiresReview(sample.changes, hidden: sample.hidden) else { return [:] }
     let returned = returnedHiddenKeys(sample.changes, hidden: sample.hidden)
     guard !pending.isEmpty || !returned.isEmpty else { return [:] }
-    let index = InventoryIndex(sample.observed)
     var result: [String: HiddenSourceRepair] = [:]
     for key in returned.union(pending.keys) where sample.hidden.contains(key) {
-      guard let item = index[key] else {
+      guard let item = sample.index[key] else {
         result[key] = pending[key]?.waitingWithoutAX(in: sample.observed, windows: windows, now: now)
         continue
       }
@@ -1544,7 +1558,7 @@ final class AppModel: ObservableObject {
   func validateConcealment(hidden: Set<String>? = nil, now: ContinuousClock.Instant = .now,
     using side: (ClassifiedSourceItem) -> Bool?) {
     guard concealed else { resetUnsafeScans(); return }
-    let hidden = hidden ?? layout.hiddenKeys
+    let hidden = hidden ?? hiddenKeys
     // Sample each source once: re-reading changing geometry can disagree with the decision.
     var misplaced = Set<MisplacedSource>()
     var affected: [String] = []
@@ -1662,31 +1676,34 @@ final class AppModel: ObservableObject {
     incompleteScans = 0
     let failure: DiagnosticHistory.InventoryFailure = granted ? .scanIncomplete : .permissionDenied
     // Once recovery is waiting on AX, further incomplete polls have no native work to cancel.
-    let alreadyWaiting = granted && !wasConcealed && !wasComplete
-      && reapplyNotBefore != nil && !native.needsRevealCleanup
+    let alreadyWaiting = !wasConcealed && !wasComplete && !native.needsRevealCleanup
+      && (granted ? reapplyNotBefore != nil : !firstSnapshot && !wasGranted && lastReveal != nil)
     // A preparation error must reach the operation's completion UI. Only an
     // external reveal cancels that task; failing its own scan is an error.
     if busy {
-      let reason = recordConcealmentReveal(.inventoryUnavailable(failure))
+      if concealed {
+        diagnosticHistory.record(.concealment, outcome: .changed, reason: .inventoryUnavailable, inventoryFailure: failure)
+      }
       if lastReveal == operationInitialReveal {
-        recordReveal(reason, failure: granted ? nil : "accessibilityDenied")
+        recordReveal(.inventoryUnavailable, failure: granted ? nil : "accessibilityDenied")
       }
       native.reveal(); concealed = false
     } else if !alreadyWaiting {
-      revealForInventoryRecovery(.inventoryUnavailable(failure))
+      revealForInventoryRecovery(.inventoryUnavailable, failure: failure)
     }
-    if wasConcealed || !granted {
+    if wasConcealed || (!granted && !alreadyWaiting) {
       modelLog.error("revealed: scan permission=\(snapshot.permission.rawValue, privacy: .public) completeness=\(snapshot.completeness.rawValue, privacy: .public) warnings=\(snapshot.warnings.joined(separator: " | "), privacy: .public)")
     } else if !alreadyWaiting {
       modelLog.notice("inventory unavailable while already revealed; waiting for a complete scan")
     }
     guard !recoveryRequired else { return false }
-    if !permissionGranted {
-      if firstSnapshot || wasGranted { modelLog.notice("settings: accessibility not granted (first=\(firstSnapshot))"); showSettings?() }
-      message = L("Grant Accessibility to discover and organize menu-bar items.")
-    } else {
-      message = reapplyNotBefore != nil ? Self.waitingForRecovery : Self.waitingForInventory
+    if !granted, firstSnapshot || wasGranted {
+      modelLog.notice("settings: accessibility not granted (first=\(firstSnapshot))")
+      showSettings?()
     }
+    let status = granted ? (reapplyNotBefore != nil ? Self.waitingForRecovery : Self.waitingForInventory)
+      : L("Grant Accessibility to discover and organize menu-bar items.")
+    if message != status { message = status }
     return false
   }
 
@@ -1930,8 +1947,7 @@ final class AppModel: ObservableObject {
       let pid = source.observation.processIdentifier
       guard pid > 0, let id = source.observation.statusWindowIdentifier, id > 0, let windows,
         let bundle = source.observation.bundleIdentifier else { return nil }
-      let matches = windows.filter { $0.processIdentifier == pid || $0.windowIdentifier == id }
-      guard matches.count == 1, let window = matches.first, window.frame.isUsable,
+      guard let window = windows.only(where: { $0.processIdentifier == pid || $0.windowIdentifier == id }), window.frame.isUsable,
         window.windowIdentifier == id, window.processIdentifier == pid else { return nil }
       let peers = observed.filter { $0.observation.processIdentifier == pid
         || $0.observation.bundleIdentifier == bundle || $0.observation.statusWindowIdentifier == id }
@@ -2123,32 +2139,23 @@ final class AppModel: ObservableObject {
     return true
   }
 
-  private enum RevealCause {
-    case userReveal, environmentChange, identityChanged, geometryUnavailable, identityReview, operationFailure
-    case inventoryUnavailable(DiagnosticHistory.InventoryFailure,
-      inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil,
-      concealmentRefusal: DiagnosticHistory.ConcealmentRefusal? = nil,
-      geometry: DiagnosticHistory.ConcealmentGeometry? = nil)
-  }
-
-  private func revealForInventoryRecovery(_ cause: RevealCause, affectedBundles: [String] = []) {
-    let shouldRecover = concealed && layout.items.contains { $0.placement != .menuBar }
-    // Repeated incomplete polls must not replace the event that started recovery.
-    if concealed || lastReveal == nil {
-      reveal(cause: cause, affectedBundles: affectedBundles, cancelLaunchRestore: false)
-    } else {
-      finishReveal(cancelLaunchRestore: false)
+  private func revealForInventoryRecovery(_ reason: DiagnosticHistory.Reason, affectedBundles: [String] = [],
+    failure: DiagnosticHistory.InventoryFailure? = nil,
+    inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil,
+    concealmentRefusal: DiagnosticHistory.ConcealmentRefusal? = nil,
+    geometry: DiagnosticHistory.ConcealmentGeometry? = nil) {
+    let shouldRecover = concealed && !hiddenKeys.isEmpty
+    if concealed {
+      diagnosticHistory.record(.concealment, outcome: .changed, reason: reason,
+        inventoryFailure: failure, concealmentRefusal: concealmentRefusal, concealmentGeometry: geometry,
+        nativeInspectionFailure: inspectionRefusal)
     }
-    // A transient scan failure must not permanently turn off the saved layout.
+    // Repeated incomplete polls must not replace the event that started recovery.
+    if concealed || lastReveal == nil { recordReveal(reason, affectedBundles: affectedBundles) }
+    finishReveal(cancelLaunchRestore: false)
     if shouldRecover {
-      let reason: DiagnosticHistory.Reason
-      switch cause {
-      case .geometryUnavailable: reason = .geometryUnavailable
-      case .identityChanged: reason = .identityChanged
-      case .inventoryUnavailable(.permissionDenied, _, _, _): reason = .permissionDenied
-      default: reason = .inventoryUnavailable
-      }
-      transition(to: .waiting(Date().addingTimeInterval(reason == .geometryUnavailable ? 3 : 0), reason))
+      let retry = Date().addingTimeInterval(reason == .geometryUnavailable ? 3 : 0)
+      transition(to: .waiting(retry, failure == .permissionDenied ? .permissionDenied : reason))
     }
   }
 
@@ -2158,43 +2165,18 @@ final class AppModel: ObservableObject {
     if keepingVisible { transition(to: .paused) }
   }
 
-  private func reveal(cause: RevealCause, affectedBundles: [String] = [], cancelLaunchRestore: Bool = true) {
-    let reason = recordConcealmentReveal(cause, affectedBundles: affectedBundles)
-    recordReveal(reason, affectedBundles: affectedBundles)
-    if cancelLaunchRestore {
-      switch cause {
-      case .identityReview: transition(to: .review(.identityReview))
-      case .operationFailure: transition(to: .review(.operationFailure))
-      case .userReveal: transition(to: .temporary)
-      default: break
-      }
-    }
-    finishReveal(cancelLaunchRestore: cancelLaunchRestore)
-  }
-
-  private func recordConcealmentReveal(_ cause: RevealCause, affectedBundles: [String] = []) -> DiagnosticsReport.Reason {
-    let reason: DiagnosticsReport.Reason
-    let code: DiagnosticHistory.Reason
-    switch cause {
-    case .userReveal: (reason, code) = (.userReveal, .userReveal)
-    case .environmentChange: (reason, code) = (.environmentChange, .environmentChange)
-    case .inventoryUnavailable(let failure, let inspection, let refusal, let geometry):
-      if concealed {
-        diagnosticHistory.record(.concealment, outcome: .changed, reason: .inventoryUnavailable,
-          inventoryFailure: failure, concealmentRefusal: refusal, concealmentGeometry: geometry,
-          nativeInspectionFailure: inspection)
-      }
-      return .inventoryUnavailable
-    case .identityChanged: (reason, code) = (.identityChanged, .identityChanged)
-    case .geometryUnavailable: (reason, code) = (.geometryUnavailable, .geometryUnavailable)
-    case .identityReview: (reason, code) = (.identityReview, .identityReview)
-    case .operationFailure: (reason, code) = (.operationFailure, .operationFailure)
-    }
+  private func reveal(cause: DiagnosticHistory.Reason, affectedBundles: [String] = []) {
     if concealed {
-      let owner = code == .identityReview && Set(affectedBundles).count == 1 ? affectedBundles.first : nil
-      diagnosticHistory.record(.concealment, outcome: .changed, reason: code, bundleIdentifier: owner)
+      let owner = cause == .identityReview && Set(affectedBundles).count == 1 ? affectedBundles.first : nil
+      diagnosticHistory.record(.concealment, outcome: .changed, reason: cause, bundleIdentifier: owner)
     }
-    return reason
+    recordReveal(cause, affectedBundles: affectedBundles)
+    switch cause {
+    case .identityReview, .operationFailure: transition(to: .review(cause))
+    case .userReveal: transition(to: .temporary)
+    default: break
+    }
+    finishReveal(cancelLaunchRestore: true)
   }
 
   private func finishReveal(cancelLaunchRestore: Bool) {
@@ -2206,7 +2188,7 @@ final class AppModel: ObservableObject {
     operationTask?.cancel(); native.reveal(); concealed = false
   }
 
-  private func recordReveal(_ reason: DiagnosticsReport.Reason, failure: String? = nil,
+  private func recordReveal(_ reason: DiagnosticHistory.Reason, failure: String? = nil,
     affectedBundles: [String] = [], at timestamp: Date = Date()) {
     lastReveal = DiagnosticsReport.Event(reason: reason, timestamp: timestamp,
       failure: failure, affectedBundles: affectedBundles)
@@ -2219,15 +2201,7 @@ final class AppModel: ObservableObject {
   }
 
   private func recordOperationFailure(_ error: Error, context: String, affectedBundles: [String] = []) {
-    let code: String
-    switch error {
-    case NativeMenuActionError.responseTimedOut: code = "responseTimedOut"
-    case NativeMenuActionError.inputNotIdle: code = "inputNotIdle"
-    case NativeMenuActionError.inputInterrupted: code = "inputInterrupted"
-    case NativeMenuActionError.placementInterrupted: code = "placementInterrupted"
-    case NativeMenuActionError.inventoryUnavailable: code = "inventoryUnavailable"
-    default: code = "failed"
-    }
+    let code = (error as? NativeMenuActionError).map { NativeMenuBarController.diagnosticReason($0).rawValue } ?? "failed"
     // Localized errors may contain item labels; copy only fixed categories.
     recordReveal(code == "inventoryUnavailable" ? .inventoryUnavailable : .operationFailure,
       failure: "\(context).\(code)", affectedBundles: affectedBundles)
@@ -2314,7 +2288,7 @@ final class AppModel: ObservableObject {
 
   func retryPlacement(_ key: String, priorInterruptions: Int = 0) {
     guard canEditPlacement(key), let item = liveItem(key), isManageable(item) else { return }
-    if visibleMirrorKeys.contains(key), layout.hiddenKeys.contains(key) {
+    if hasVisibleMirror(key), hiddenKeys.contains(key) {
       mirrorRefresh.invalidate(key)
       updateVisibleMirrors(visibleMirrors)
       refresh(showProgress: false)
@@ -2549,9 +2523,7 @@ final class AppModel: ObservableObject {
 
   static func deferAutomaticPlacementFailure(_ error: Error, repair: inout HiddenSourceRepair?,
     dragStarted: Bool) -> Bool {
-    guard let error = error as? NativeMenuActionError,
-      [.inputNotIdle, .inputInterrupted, .placementInterrupted, .inventoryUnavailable].contains(error),
-      var pending = repair else { return false }
+    guard NativeMenuBarController.shouldRetrySelectedReturn(after: error), var pending = repair else { return false }
     pending.deferTransientFailure(dragStarted: dragStarted)
     repair = pending
     return true
@@ -3056,17 +3028,10 @@ final class AppModel: ObservableObject {
     // A newer operation supersedes an order still waiting for a complete poll.
     pendingMenuBarOrder = nil
     let previousReveal = lastReveal
-    let diagnosticCategory: DiagnosticHistory.Category? = switch diagnosticContext {
-    case "layout", "placement", "menuBarOrder": .layout
-    case "activation": .activation
-    default: nil
-    }
-    let diagnosticOperation: DiagnosticHistory.Operation? = switch diagnosticContext {
-    case "layout": .savedLayout
-    case "placement": .placement
-    case "menuBarOrder": .menuBarOrder
-    case "activation": .activation
-    default: nil
+    let diagnosticOperation: DiagnosticHistory.Operation? = diagnosticContext == "layout"
+      ? .savedLayout : .init(rawValue: diagnosticContext)
+    let diagnosticCategory: DiagnosticHistory.Category? = diagnosticOperation.map {
+      $0 == .activation ? .activation : .layout
     }
     let diagnosticID = UUID()
     if let diagnosticCategory {
@@ -3093,18 +3058,6 @@ final class AppModel: ObservableObject {
         diagnosticOutcome = .cancelled
         if revealOnFailure, operationDisplayRevision == displayChangeRevision { native.reveal() }
       }
-      catch NativeMenuActionError.inputNotIdle {
-        diagnosticOutcome = .deferred
-        diagnosticReason = .inputNotIdle
-        if operationDisplayRevision == displayChangeRevision {
-          failed = true
-          if lastReveal == previousReveal {
-            recordOperationFailure(NativeMenuActionError.inputNotIdle, context: diagnosticContext, affectedBundles: affected)
-          }
-          message = diagnosticContext == "placement" && !deferredPlacements.requests.isEmpty
-            ? nil : NativeMenuActionError.inputNotIdle.localizedDescription
-        }
-      }
       catch {
         diagnosticOutcome = NativeMenuBarController.shouldRetrySelectedReturn(after: error) ? .deferred : .failed
         diagnosticReason = NativeMenuBarController.diagnosticReason(error)
@@ -3114,9 +3067,11 @@ final class AppModel: ObservableObject {
             recordOperationFailure(error, context: diagnosticContext, affectedBundles: affected)
           }
           preservingRevealReason {
-            if revealOnFailure { native.reveal() }
+            let waitingForInput = diagnosticReason == .inputNotIdle
+            if revealOnFailure && !waitingForInput { native.reveal() }
             message = diagnosticContext == "placement" && !deferredPlacements.requests.isEmpty
               && Self.shouldRetryPlacement(after: error) ? nil : error.localizedDescription
+            guard !waitingForInput else { return }
             if diagnosticOutcome == .deferred {
               modelLog.notice("operation deferred: \(diagnosticReason?.rawValue ?? "unknown", privacy: .public)")
             } else {
@@ -3300,7 +3255,7 @@ final class AppModel: ObservableObject {
       hiddenSourceRepairs.removeValue(forKey: key)
       offscreenMenuBarKeys.remove(key)
       mirrorRefresh.invalidate(key)
-      if visibleMirrorKeys.contains(key) { visibleMirrors = visibleMirrors.filter { $0.bundle != key } }
+      if hasVisibleMirror(key) { visibleMirrors = visibleMirrors.filter { $0.bundle != key } }
     }
     layout = next
     guard persist() else { return false }
@@ -3517,39 +3472,63 @@ final class AppModel: ObservableObject {
     NSPasteboard.general.setString(summary, forType: .string)
     message = L("Diagnostics copied. Includes affected-app bundle identifiers; no full app inventory, item labels, window titles, or images.")
   }
+}
+
+// MARK: - Packaged smoke checks
+
+extension AppModel {
+  // A fixture temporarily takes over the same native controller as the app.
+  private static func preserveCallbacks(of native: NativeMenuBarController) -> () -> Void {
+    let reveal = native.onReveal, external = native.onExternalReveal
+    let row = native.onMenuBarRowChange, suspend = native.onSessionSuspend
+    return {
+      native.onReveal = reveal
+      native.onExternalReveal = external
+      native.onMenuBarRowChange = row
+      native.onSessionSuspend = suspend
+    }
+  }
+
+  private static func smokeFailure(_ code: String) -> Bool {
+    fputs(code + "\n", stderr)
+    return false
+  }
+
+  private static func smokeSnapshot(_ completeness: InventoryScanCompleteness = .complete,
+    permission: AccessibilityPermissionStatus = .granted, items: [ClassifiedSourceItem] = [],
+    windows: [StatusWindowState]? = nil) -> InventorySnapshot {
+    InventorySnapshot(capturedAt: Date(), permission: permission, completeness: completeness,
+      items: items, statusWindows: windows, warnings: [],
+      metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: items.count))
+  }
+
+  private static func smokePair(_ first: UInt32, _ second: UInt32, onscreen: Bool? = nil) -> [ClassifiedSourceItem] {
+    IdentityAssessor().classify([first, second].enumerated().map { index, window in
+      RawSourceItemObservation(runtimeID: "10:\(index)", processIdentifier: 10,
+        bundleIdentifier: "example.pair", applicationName: "Fixture", role: "AXMenuBarItem",
+        frame: ItemFrame(x: 1100 + Double(index) * 24, y: 0, width: 24, height: 24),
+        actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
+        isOnscreen: onscreen, statusWindowIdentifier: window)
+    })
+  }
 
   static func verifyRankedDisplayRecovery(native: NativeMenuBarController) -> Bool {
-    let onReveal = native.onReveal
-    let onExternalReveal = native.onExternalReveal
-    let onMenuBarRowChange = native.onMenuBarRowChange
-    defer {
-      native.onReveal = onReveal
-      native.onExternalReveal = onExternalReveal
-      native.onMenuBarRowChange = onMenuBarRowChange
-    }
-    func siblings(windowOffset: UInt32) -> [ClassifiedSourceItem] {
-      IdentityAssessor().classify([0, 1].map { index in
-        RawSourceItemObservation(runtimeID: "10:\(index)", processIdentifier: 10,
-          bundleIdentifier: "example.pair", applicationName: "Fixture", role: "AXMenuBarItem",
-          frame: ItemFrame(x: 1100 + Double(index) * 24, y: 0, width: 24, height: 24),
-          actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
-          isOnscreen: true, statusWindowIdentifier: windowOffset + UInt32(index))
-      })
-    }
+    let restore = preserveCallbacks(of: native)
+    defer { restore() }
+    let original = smokePair(1, 2, onscreen: true)
+    let mirrored = smokePair(11, 12, onscreen: true)
     for (displayPending, unsafe) in [(true, false), (false, false), (true, true)] {
       let model = AppModel(native: native, store: nil)
-      let original = siblings(windowOffset: 1)
-      let mirrored = siblings(windowOffset: 11)
       model.layout.items = [SavedItem(id: "example.pair#w0", placement: .dropdown),
         SavedItem(id: "example.pair#w1", placement: .menuBar)]
       let saved = model.layout
       model.items = original
-      model.previousItems = original
+      model.acceptedInventory = model.inventory
       model.permissionGranted = true
       model.scanComplete = true
       model.concealed = true
       if displayPending { model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
-      let prepared = PreparedInventory(observed: mirrored, statusWindows: [],
+      let prepared = PreparedInventory(index: InventoryIndex(mirrored), statusWindows: [],
         changes: keyedChanges(from: original, to: mirrored), known: Set(saved.items.map(\.id)),
         hidden: ["example.pair#w0"])
       let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
@@ -3559,10 +3538,9 @@ final class AppModel: ObservableObject {
       model.applyInventory(prepared, inspection: inspection)
       if displayPending && !unsafe {
         guard model.concealed, !model.canEdit, !model.canEditPlacement("example.pair#w0"),
-          model.items == original, model.previousItems == original, model.layout == saved,
+          model.items == original, model.acceptedInventory.items == original, model.layout == saved,
           model.lastCompleteStatusWindows == nil, model.reapplyNotBefore == nil, model.lastReveal == nil else {
-          fputs("TRAYNOOK_DISPLAY_MIRRORS_CHANGED_RANKED_IDENTITIES\n", stderr)
-          return false
+          return smokeFailure("TRAYNOOK_DISPLAY_MIRRORS_CHANGED_RANKED_IDENTITIES")
         }
         model.reveal()
         guard !model.waitingForDisplayInventory, model.lastReveal?.reason == .userReveal else { return false }
@@ -3575,14 +3553,8 @@ final class AppModel: ObservableObject {
 
   /// Exercises launch failure handling without native moves or saved-state writes.
   static func verifyLaunchRecoveryBehavior(native: NativeMenuBarController) async -> Bool {
-    let onReveal = native.onReveal
-    let onExternalReveal = native.onExternalReveal
-    let onMenuBarRowChange = native.onMenuBarRowChange
-    defer {
-      native.onReveal = onReveal
-      native.onExternalReveal = onExternalReveal
-      native.onMenuBarRowChange = onMenuBarRowChange
-    }
+    let restore = preserveCallbacks(of: native)
+    defer { restore() }
 
     func launchModel() -> AppModel {
       let model = AppModel(native: native, store: nil)
@@ -3608,37 +3580,29 @@ final class AppModel: ObservableObject {
       model.runLayoutOperation(recovering: false) { _ in
         if error == .inventoryUnavailable {
           try Task.checkCancellation()
-          model.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
-            items: [], warnings: [],
-            metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0)))
+          model.accept(smokeSnapshot(.incomplete))
           try Task.checkCancellation()
         }
         throw error
       }
       guard await finish(model), !settingsOpened, let retry = model.reapplyNotBefore else {
-        fputs("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED")
       }
       if error == .inventoryUnavailable {
         guard !model.scanComplete, !model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-          fputs("TRAYNOOK_LAUNCH_RECOVERY_USED_INCOMPLETE_SCAN\n", stderr)
-          return false
+          return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_USED_INCOMPLETE_SCAN")
         }
-        model.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
-          items: [], warnings: [],
-          metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0)))
+        model.accept(smokeSnapshot())
       }
       guard !model.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
         model.takeLayoutRecovery(now: retry, inputIsIdle: true),
         !model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-        fputs("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED")
       }
       var retried = false
       model.runLayoutOperation(recovering: true) { _ in retried = true }
       guard await finish(model), retried, model.reapplyNotBefore == nil, !settingsOpened else {
-        fputs("TRAYNOOK_LAUNCH_RECOVERY_DID_NOT_COMPLETE\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_DID_NOT_COMPLETE")
       }
     }
 
@@ -3660,8 +3624,7 @@ final class AppModel: ObservableObject {
       guard await finish(overlapping), let retry = overlapping.reapplyNotBefore,
         !overlapping.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
         overlapping.takeLayoutRecovery(now: retry, inputIsIdle: true) else {
-        fputs("TRAYNOOK_BOUNDARY_OVERLAP_DROPPED_RECOVERY\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_BOUNDARY_OVERLAP_DROPPED_RECOVERY")
       }
     }
 
@@ -3672,8 +3635,7 @@ final class AppModel: ObservableObject {
     }
     guard await finish(cancelled), cancelled.reapplyNotBefore == nil,
       cancelled.lastReveal?.reason == .userReveal else {
-      fputs("TRAYNOOK_CANCELLED_LAUNCH_RECOVERY_RETRIED\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_CANCELLED_LAUNCH_RECOVERY_RETRIED")
     }
 
     for inventoryRecovered in [false, true] {
@@ -3693,8 +3655,7 @@ final class AppModel: ObservableObject {
         }
         guard await finish(migrating), !revealed, migrating.lastReveal == nil,
           migrating.reapplyNotBefore == nil else {
-          fputs("TRAYNOOK_DISPLAY_CANCELLATION_REVEALED_ITEMS\n", stderr)
-          return false
+          return smokeFailure("TRAYNOOK_DISPLAY_CANCELLATION_REVEALED_ITEMS")
         }
       }
     }
@@ -3710,8 +3671,7 @@ final class AppModel: ObservableObject {
       })
     }
     guard await finish(handedOff), observationPreserved else {
-      fputs("TRAYNOOK_DISPLAY_CHANGE_LOST_HANDOFF_OBSERVATION\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_DISPLAY_CHANGE_LOST_HANDOFF_OBSERVATION")
     }
     handedOff.cancelPanelWatch()
     guard verifyRankedDisplayRecovery(native: native) else { return false }
@@ -3735,8 +3695,7 @@ final class AppModel: ObservableObject {
       } else {
         guard let retry = arranging.reapplyNotBefore,
           !arranging.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-          fputs("TRAYNOOK_DISPLAY_CHANGE_LOST_FULL_LAYOUT_RECOVERY\n", stderr)
-          return false
+          return smokeFailure("TRAYNOOK_DISPLAY_CHANGE_LOST_FULL_LAYOUT_RECOVERY")
         }
         arranging.scanComplete = true
         guard arranging.takeLayoutRecovery(now: retry, inputIsIdle: true) else { return false }
@@ -3754,8 +3713,7 @@ final class AppModel: ObservableObject {
     guard await finish(failed), failed.reapplyNotBefore == nil, settingsOpened,
       failed.lastReveal == originalFailure, originalFailure?.reason == .operationFailure,
       originalFailure?.failure == "layout.responseTimedOut" else {
-      fputs("TRAYNOOK_PERMANENT_LAUNCH_FAILURE_RETRIED\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_PERMANENT_LAUNCH_FAILURE_RETRIED")
     }
     let revalidation = launchModel()
     let original = DiagnosticsReport.Event(reason: .operationFailure,
@@ -3763,15 +3721,12 @@ final class AppModel: ObservableObject {
       affectedBundles: ["example.refusing"])
     revalidation.runOperation(deactivateApp: false) {
       revalidation.lastReveal = original
-      _ = revalidation.acceptScanStatus(InventorySnapshot(capturedAt: Date(), permission: .granted,
-        completeness: .incomplete, items: [], warnings: [],
-        metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0)))
+      _ = revalidation.acceptScanStatus(smokeSnapshot(.incomplete))
       throw AppError.message("Private item label must not enter diagnostics")
     }
     guard await finish(revalidation), revalidation.lastReveal == original,
       !revalidation.diagnosticsReport().text.contains("Private item label") else {
-      fputs("TRAYNOOK_DIAGNOSTICS_LOST_ORIGINAL_FAILURE\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_DIAGNOSTICS_LOST_ORIGINAL_FAILURE")
     }
     let feedbackCases: [(Error?, Bool, Bool)] = [
       (NativeMenuActionError.inputNotIdle, true, true),
@@ -3798,8 +3753,7 @@ final class AppModel: ObservableObject {
       guard await finish(model), presentations == (shouldPresent ? 1 : 0),
         presentedAfterCleanup, model.dropdownShown == shouldPresent,
         !shouldPresent || presentedMessage == error?.localizedDescription else {
-        fputs("TRAYNOOK_ACTIVATION_FAILURE_FEEDBACK_FAILED\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_ACTIVATION_FAILURE_FEEDBACK_FAILED")
       }
     }
     return true
@@ -3808,6 +3762,8 @@ final class AppModel: ObservableObject {
   /// Runs only in --smoke-test, before the actual UI model is created. No TCC
   /// requests or data writes: /dev/null cannot contain the test layout file.
   static func verifyRecoveryBehavior(native: NativeMenuBarController) -> Bool {
+    let restore = preserveCallbacks(of: native)
+    defer { restore() }
     let failing = AppModel(native: native,
       store: LayoutStore(url: URL(fileURLWithPath: "/dev/null/traynook-layout.json")))
     // Loading an invalid parent is already a recovery error. Clear it here
@@ -3818,15 +3774,13 @@ final class AppModel: ObservableObject {
     failing.restoreAll()
     let saveError = L("Could not save layout. Check available disk space and folder permissions.")
     guard failing.recoveryRequired, failing.message == saveError else { return false }
-    let denied = InventorySnapshot(capturedAt: Date(), permission: .denied, completeness: .incomplete,
-      items: [], warnings: [], metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
+    let denied = smokeSnapshot(.incomplete, permission: .denied)
     failing.accept(denied)
     guard failing.message == saveError else { return false }
     let navigation = AppModel(native: native, store: nil)
     navigation.accept(denied)
     guard navigation.selectedTab == 0, !navigation.attemptedLaunchRestore else {
-      fputs("TRAYNOOK_PERMISSION_CHANGED_SETTINGS_TAB\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_PERMISSION_CHANGED_SETTINGS_TAB")
     }
     navigation.selectedTab = 2
     navigation.accept(denied)
@@ -3835,23 +3789,19 @@ final class AppModel: ObservableObject {
     guard navigation.dropdownShown, !navigation.busy,
       !navigation.canEdit else { return false }
     navigation.dropdownClosed()
-    let granted = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
-      items: [], warnings: [], metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
+    let granted = smokeSnapshot()
     guard navigation.acceptScanStatus(granted), navigation.selectedTab == 2 else { return false }
     let stable = AppModel(native: native, store: nil)
     let windows = [StatusWindowState(processIdentifier: 10, windowIdentifier: 1,
       frame: ItemFrame(x: -100, y: 0, width: 24, height: 24), isOnscreen: false)]
-    stable.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, items: [],
-      statusWindows: windows, warnings: [], metrics: granted.metrics))
+    stable.accept(smokeSnapshot(windows: windows))
     stable.layout.items = [SavedItem(id: "example.fixture", placement: .dropdown)]
     stable.concealed = true
-    let stableIncomplete = InventorySnapshot(capturedAt: Date(), permission: .granted,
-      completeness: .incomplete, items: [], statusWindows: windows, warnings: [], metrics: granted.metrics)
+    let stableIncomplete = smokeSnapshot(.incomplete, windows: windows)
     for _ in 0..<8 {
       guard !stable.acceptScanStatus(stableIncomplete), stable.concealed,
         !stable.canEdit, stable.reapplyNotBefore == nil else {
-        fputs("TRAYNOOK_UNCHANGED_WINDOWS_REVEALED\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_UNCHANGED_WINDOWS_REVEALED")
       }
     }
     navigation.reveal()
@@ -3859,8 +3809,7 @@ final class AppModel: ObservableObject {
     let recovering = AppModel(native: native, store: nil)
     recovering.layout.items = [SavedItem(id: "example.fixture", placement: .dropdown)]
     recovering.concealed = true
-    let incomplete = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
-      items: [], warnings: [], metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
+    let incomplete = smokeSnapshot(.incomplete)
     for _ in 0..<3 {
       guard !recovering.acceptScanStatus(incomplete), recovering.concealed,
         recovering.reapplyNotBefore == nil else { return false }
@@ -3868,13 +3817,10 @@ final class AppModel: ObservableObject {
     guard !recovering.acceptScanStatus(incomplete), !recovering.concealed,
       let retry = recovering.reapplyNotBefore,
       !recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-      fputs("TRAYNOOK_INVENTORY_RECOVERY_NOT_SCHEDULED\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_INVENTORY_RECOVERY_NOT_SCHEDULED")
     }
     guard !recovering.acceptScanStatus(incomplete), recovering.reapplyNotBefore == retry else { return false }
-    let complete = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
-      items: [], warnings: [], metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
-    guard recovering.acceptScanStatus(complete),
+    guard recovering.acceptScanStatus(granted),
       !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
       recovering.takeLayoutRecovery(now: retry, inputIsIdle: true),
       !recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else { return false }
@@ -3886,21 +3832,11 @@ final class AppModel: ObservableObject {
     guard recovering.reapplyNotBefore == nil else { return false }
 
     // A sibling recreated during the outage must still require identity review.
-    func siblings(firstWindow: UInt32) -> [ClassifiedSourceItem] {
-      IdentityAssessor().classify([firstWindow, 2].enumerated().map { index, window in
-        RawSourceItemObservation(runtimeID: "10:\(index)", processIdentifier: 10,
-          bundleIdentifier: "example.pair", applicationName: "Fixture", role: "AXMenuBarItem",
-          frame: ItemFrame(x: 1100 + Double(index) * 24, y: 0, width: 24, height: 24), actions: ["AXPress"],
-          metadata: LiveAccessibilityMetadata(), observedOrder: index, statusWindowIdentifier: window)
-      })
-    }
     recovering.layout.items = [SavedItem(id: "example.pair#w0", placement: .dropdown),
       SavedItem(id: "example.pair#w1", placement: .alwaysHidden)]
-    recovering.previousItems = siblings(firstWindow: 1)
+    recovering.acceptedInventory = InventoryIndex(smokePair(1, 2))
     recovering.transition(to: .waiting(.distantPast, .inventoryUnavailable))
-    recovering.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
-      items: siblings(firstWindow: 3), warnings: [],
-      metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 2)))
+    recovering.accept(smokeSnapshot(items: smokePair(3, 2)))
     guard recovering.reapplyNotBefore == nil else { return false }
 
     let hiddenSource = RawSourceItemObservation(runtimeID: "10:0", processIdentifier: 10,
@@ -3914,15 +3850,12 @@ final class AppModel: ObservableObject {
     for alreadyKnown in [true, false] {
       recovering.layout.items = [SavedItem(id: "example.hidden", placement: .dropdown)]
       if alreadyKnown { recovering.layout.items.append(SavedItem(id: "example.bar")) }
-      recovering.previousItems = IdentityAssessor().classify([hiddenSource])
+      recovering.acceptedInventory = InventoryIndex(IdentityAssessor().classify([hiddenSource]))
       recovering.transition(to: .waiting(.distantPast, .inventoryUnavailable))
-      recovering.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
-        items: IdentityAssessor().classify([hiddenSource, returnedSource]), warnings: [],
-        metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 2)))
+      recovering.accept(smokeSnapshot(items: IdentityAssessor().classify([hiddenSource, returnedSource])))
       guard recovering.layout.items.first(where: { $0.id == "example.bar" })?.placement == .menuBar,
         recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-        fputs("TRAYNOOK_NEW_ITEM_DROPPED_RECOVERY\n", stderr)
-        return false
+        return smokeFailure("TRAYNOOK_NEW_ITEM_DROPPED_RECOVERY")
       }
     }
 
@@ -3950,14 +3883,9 @@ final class AppModel: ObservableObject {
       watcherCancelled(by: { recovering.reveal() }),
       watcherCancelled(by: { native.reveal() }),
       watcherCancelled(by: { native.onExternalReveal?() }) else {
-      fputs("TRAYNOOK_STALE_PANEL_WATCHER\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_STALE_PANEL_WATCHER")
     }
-    guard verifyPreviewEditingBehavior(native: native) else {
-      fputs("TRAYNOOK_PREVIEW_EDIT_FAILED\n", stderr)
-      return false
-    }
-    return true
+    return verifyPreviewEditingBehavior(native: native) || smokeFailure("TRAYNOOK_PREVIEW_EDIT_FAILED")
   }
 
   private static func verifyPreviewEditingBehavior(native: NativeMenuBarController) -> Bool {
@@ -3983,8 +3911,7 @@ final class AppModel: ObservableObject {
     guard editing.layout == original, !editing.busy, !editing.undoManager.canUndo,
       !dropdownClosed else {
       editing.operationTask?.cancel()
-      fputs("TRAYNOOK_PLACEMENT_NOOP_REFRESHED\n", stderr)
-      return false
+      return smokeFailure("TRAYNOOK_PLACEMENT_NOOP_REFRESHED")
     }
     guard !editing.commitPreviewMove(keys[3], to: .dropdown),
       !editing.commitPreviewMove("example.unknown", to: .dropdown),
