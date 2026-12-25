@@ -301,7 +301,7 @@ final class AppModel: ObservableObject {
         guard let item = inventory[saved.id] else { continue }
         let id: UUID
         if let prior = previous[saved.id],
-          prior.item.manageability.status != .protected, item.manageability.status != .protected,
+          prior.item.manageability != .protected, item.manageability != .protected,
           NativeMenuBarController.preservesProxySelection(original: prior.item, current: item) {
           id = prior.id
         } else {
@@ -381,8 +381,8 @@ final class AppModel: ObservableObject {
   func isManageable(_ item: ClassifiedSourceItem) -> Bool {
     guard let bundle = item.observation.bundleIdentifier, let key = item.identity.persistentKey,
       bundle != ownBundle, !bundle.hasPrefix("com.apple."),
-      let current = liveItem(key), current.manageability.status != .protected else { return false }
-    return item.manageability.status != .protected
+      let current = liveItem(key), current.manageability != .protected else { return false }
+    return item.manageability != .protected
   }
 
   /// Siblings of one app are named by their runtime AX text for display only.
@@ -725,7 +725,7 @@ final class AppModel: ObservableObject {
         old.frame.isUsable, abs(old.frame.x - new.frame.x) <= 1, old.frame.y == new.frame.y,
         old.frame.width == new.frame.width, old.frame.height == new.frame.height else { return .geometryChanged }
       let matches = sources.filter { $0.observation.statusWindowIdentifier == old.windowIdentifier }
-      guard matches.count == 1, let item = matches.first, item.manageability.status == .protected,
+      guard matches.count == 1, let item = matches.first, item.manageability == .protected,
         item.observation.bundleIdentifier == "com.apple.controlcenter",
         item.observation.processIdentifier == old.processIdentifier, item.observation.role == "AXMenuBarItem",
         item.observation.isOnscreen == false, let frame = item.observation.frame,
@@ -1097,7 +1097,7 @@ final class AppModel: ObservableObject {
     for item in items where item.observation.bundleIdentifier.map(bundles.contains) == true {
       guard let key = item.identity.persistentKey else { return false }
       if hidden.contains(key) {
-        guard item.manageability.status != .protected, item.observation.isOnscreen == false,
+        guard item.manageability != .protected, item.observation.isOnscreen == false,
           inspection.items[item.observation.runtimeID]?.behindBoundary == true,
           bound.updateValue(item.observation.processIdentifier, forKey: key) == nil else { return false }
       }
@@ -1269,7 +1269,7 @@ final class AppModel: ObservableObject {
         continue
       }
       guard key == item.observation.bundleIdentifier, !key.hasPrefix("com.apple."),
-        item.manageability.status != .protected, item.observation.role == "AXMenuBarItem",
+        item.manageability != .protected, item.observation.role == "AXMenuBarItem",
         item.observation.isOnscreen == false,
         HiddenSourceRepair.hasSingleBinding(item, in: sample.observed, windows: windows) else { continue }
       if let old = pending[key], old.matches(item), let deadline = old.awaitingVisibilityUntil, now < deadline {
@@ -1286,7 +1286,7 @@ final class AppModel: ObservableObject {
   static func visibleReturnLanding(_ key: String, inventory: InventoryIndex,
     repair: HiddenSourceRepair?, skipped: Bool) -> ReturnWindow? {
     guard repair?.toHidden == false || (repair == nil && skipped),
-      let item = inventory[key], item.manageability.status != .protected,
+      let item = inventory[key], item.manageability != .protected,
       item.observation.isOnscreen == true else { return nil }
     if let prior = repair?.returnWindow, prior.matches(item) { return prior }
     return ReturnWindow(item)
@@ -1772,7 +1772,7 @@ final class AppModel: ObservableObject {
       if source.isOnscreen == false {
         return AppModel.returnMirrorIDs(item, boundary: boundary, windows: windows)
       }
-      guard source.isOnscreen == true, source.role == "AXMenuBarItem", item.manageability.status != .protected,
+      guard source.isOnscreen == true, source.role == "AXMenuBarItem", item.manageability != .protected,
         let bundle = source.bundleIdentifier, item.identity.persistentKey == bundle, !bundle.hasPrefix("com.apple."),
         let frame = source.frame, frame.isUsable, let id = source.statusWindowIdentifier,
         Set(windows.map(\.windowIdentifier)).count == windows.count,
@@ -1967,7 +1967,7 @@ final class AppModel: ObservableObject {
       guard toHidden, let deadline = awaitingVisibilityUntil ?? verifiedVisibilityDeadline, now < deadline, attempts == 0,
         let key = source.identity.persistentKey, key == source.observation.bundleIdentifier,
         source.observation.role == "AXMenuBarItem", source.observation.isOnscreen == false || verifiedVisibilityDeadline != nil,
-        source.manageability.status != .protected,
+        source.manageability != .protected,
         let match = Self.singleWindow(for: source, in: observed, windows: windows) else { return nil }
       if match.window.isOnscreen {
         guard match.item?.observation.role == "UnverifiedStatusWindow" else { return nil }
@@ -1988,7 +1988,7 @@ final class AppModel: ObservableObject {
       guard replacesLanding || (toHidden && verifiedVisibilityDeadline != nil),
         let key = source.identity.persistentKey, key == source.observation.bundleIdentifier else { return true }
       guard let item = observed.first(where: { $0.identity.persistentKey == key }),
-        item.manageability.status != .protected, matches(item) else { return false }
+        item.manageability != .protected, matches(item) else { return false }
       return !(hadAXGap || replacesLanding) || Self.hasSingleBinding(item, in: observed, windows: windows)
     }
 

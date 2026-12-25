@@ -52,39 +52,28 @@ struct StatusWindowInventory {
   let sources: [StatusWindowState]
 
   static func read() -> Self? {
-    guard let metadata = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
+    guard let metadata = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] else { return nil }
     return Self(metadata: metadata, displays: activeDisplayFrames())
   }
 
-  init?(metadata: [[String: Any]], displays: [CGRect]) {
+  init?(metadata: [NSDictionary], displays: [CGRect]) {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
     var ownFrames: [CGRect] = []
     var windows: [StatusWindowState] = []
     for window in metadata {
-      guard let layer = window[kCGWindowLayer as String] as? Int else { return nil }
+      guard let layer = window.windowLayer else { return nil }
       guard layer == statusLevel else { continue }
-      guard let rawOwner = window[kCGWindowOwnerPID as String] as? Int,
-        let owner = Int32(exactly: rawOwner), owner > 0 else { return nil }
-      let rect = (window[kCGWindowBounds as String] as? [String: Any]).flatMap {
-        CGRect(dictionaryRepresentation: $0 as CFDictionary)
-      }
+      guard let owner = window.windowPID, owner > 0 else { return nil }
+      let rect = window.windowBounds
       // Our controls measure row height but never become inventory sources.
       if owner == ownPID {
         if let rect, ItemFrame(rect).isUsable { ownFrames.append(rect) }
         continue
       }
-      guard let rawID = window[kCGWindowNumber as String] as? Int,
-        let id = UInt32(exactly: rawID), id > 0, let rect,
+      guard let id = window.windowID, id > 0, let rect, let visible = window.windowIsOnscreen,
         rect.origin.x.isFinite, rect.origin.y.isFinite, rect.size.width.isFinite, rect.size.height.isFinite,
         rect.size.width >= 0, rect.size.height >= 0, rect.maxX.isFinite, rect.maxY.isFinite else { return nil }
-      // CGWindow.h defines an absent visibility key as offscreen. A present
-      // value must be a Boolean, including for empty offscreen placeholders.
-      var visible = false
-      if let value = window[kCGWindowIsOnscreen as String] {
-        guard CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(), let flag = value as? Bool else { return nil }
-        visible = flag
-      }
       if !visible, rect.isEmpty { continue }
       let frame = ItemFrame(rect)
       guard frame.isUsable else { return nil }
@@ -104,7 +93,7 @@ private func statusWindowSourceCandidates(in windows: [StatusWindowState],
   let geometry = displays.filter { ItemFrame($0).isUsable }.map { display in
     // An expanded boundary can stretch onto another display. Its right edge
     // stays on the menu bar whose thickness it measures.
-    let height = ownFrames.filter {
+    let height = ownFrames.lazy.filter {
       $0.minY == display.minY && $0.maxX > display.minX && $0.maxX <= display.maxX
         && $0.height < display.height
     }.map(\.height).min()
@@ -190,10 +179,10 @@ func unrepresentedStatusWindows(
   // observations don't yet carry window IDs, so establish the binding here.
   func mirrorsClippedPrimary(_ mirror: StatusWindowState, on activeRow: ItemFrame) -> Bool {
     let owner = mirror.processIdentifier
-    let sources = items.filter { $0.processIdentifier == owner }
+    guard let source = items.only(where: { $0.processIdentifier == owner }), source.role == "AXMenuBarItem"
+    else { return false }
     let owned = windows.filter { $0.processIdentifier == owner }
-    guard sources.count == 1, let source = sources.first, source.role == "AXMenuBarItem",
-      let id = statusWindowMatch(of: source, in: owned).id,
+    guard let id = statusWindowMatch(of: source, in: owned).id,
       source.statusWindowIdentifier.map({ $0 == id }) ?? true,
       let primary = owned.first(where: { $0.windowIdentifier == id }),
       !primary.isOnscreen, activeRow.contains(primary.frame),
@@ -203,7 +192,7 @@ func unrepresentedStatusWindows(
       if window.windowIdentifier == id { return true }
       guard let row = window.menuBarRow, row != activeRow else { return false }
       return window.isOnscreen && row.contains(window.frame) && window.frame.width == primary.frame.width
-        && owned.filter { $0.menuBarRow == row }.count == 1
+        && owned.only(where: { $0.menuBarRow == row }) != nil
     }
   }
   return windows.filter { window in
@@ -480,7 +469,7 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
         fallback: { read($0, of: element) }) else { return ([], nil) }
       items.append(RawSourceItemObservation(
         runtimeID: "\(pid):\(items.count)", processIdentifier: pid, bundleIdentifier: application.bundleIdentifier,
-        applicationName: application.localizedName, role: attributes.role, subrole: attributes.subrole,
+        applicationName: application.localizedName, role: attributes.role,
         frame: attributes.frame, actions: actionError == .success ? (actions as? [String] ?? []).sorted() : [],
         metadata: attributes.metadata, observedOrder: items.count))
     }
@@ -499,49 +488,38 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
 /// AX returns one slot per requested attribute. Unsupported slots can contain
 /// CFNull or an embedded AXError even when the batch itself succeeded.
 struct MenuItemAttributes {
-  static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
-    kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXRoleDescriptionAttribute]
+  static let names = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+    kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
 
   let role: String
-  let subrole: String?
   let frame: ItemFrame?
   let metadata: LiveAccessibilityMetadata
 
   init?(result: AXError, values: CFArray?, issues: AccessibilityScanIssueTracker, fallback: (String) -> CFTypeRef?) {
     issues.record(result)
     guard issues.currentApplicationIsComplete else { return nil }
-    var attributes: [String: CFTypeRef] = [:]
-    if result == .success {
-      guard let values = values as? [AnyObject], values.count == Self.names.count else {
-        issues.markCurrentApplicationIncomplete()
-        return nil
-      }
-      for (name, value) in zip(Self.names, values) {
-        if let ax = axValue(value, type: .axError) {
-          var error = AXError.success
-          guard AXValueGetValue(ax, .axError, &error) else {
-            issues.markCurrentApplicationIncomplete()
-            return nil
-          }
-          issues.record(error)
-          guard issues.currentApplicationIsComplete else { return nil }
-        } else if CFGetTypeID(value) != CFNullGetTypeID() {
-          attributes[name] = value
-        }
-      }
-    } else {
-      // Some apps support individual reads only. Never retry a timeout.
-      for name in Self.names {
-        attributes[name] = fallback(name)
-        guard issues.currentApplicationIsComplete else { return nil }
-      }
+    // Keep AX's positional results. Unsupported slots stay empty, and a
+    // timeout stops individual fallback reads immediately.
+    let slots = result == .success ? values as NSArray? : nil
+    if result == .success && slots?.count != Self.names.count {
+      issues.markCurrentApplicationIncomplete()
+      return nil
     }
-    role = attributes[kAXRoleAttribute] as? String ?? "AXUnknown"
-    subrole = attributes[kAXSubroleAttribute] as? String
-    frame = ItemFrame(axPosition: attributes[kAXPositionAttribute], axSize: attributes[kAXSizeAttribute])
-    metadata = LiveAccessibilityMetadata(identifierCandidate: attributes[kAXIdentifierAttribute] as? String,
-      title: attributes[kAXTitleAttribute] as? String, label: attributes[kAXDescriptionAttribute] as? String,
-      help: attributes[kAXHelpAttribute] as? String, roleDescription: attributes[kAXRoleDescriptionAttribute] as? String)
+    func value(_ index: Int) -> CFTypeRef? {
+      guard issues.currentApplicationIsComplete else { return nil }
+      guard let slots else { return fallback(Self.names[index]) }
+      let value = slots[index] as CFTypeRef
+      guard let ax = axValue(value, type: .axError) else { return value is NSNull ? nil : value }
+      var error = AXError.success
+      if AXValueGetValue(ax, .axError, &error) { issues.record(error) }
+      else { issues.markCurrentApplicationIncomplete() }
+      return nil
+    }
+    role = value(0) as? String ?? "AXUnknown"
+    frame = ItemFrame(axPosition: value(1), axSize: value(2))
+    metadata = LiveAccessibilityMetadata(identifierCandidate: value(3) as? String,
+      title: value(4) as? String, label: value(5) as? String, help: value(6) as? String)
+    guard issues.currentApplicationIsComplete else { return nil }
   }
 }
 
@@ -552,10 +530,6 @@ private func axValue(_ value: CFTypeRef?, type: AXValueType) -> AXValue? {
 }
 
 extension ItemFrame {
-  fileprivate init(_ rect: CGRect) {
-    self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
-  }
-
   public init?(axPosition: CFTypeRef?, axSize: CFTypeRef?) {
     var point = CGPoint.zero
     var size = CGSize.zero

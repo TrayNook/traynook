@@ -95,7 +95,7 @@ struct SelectivePlacementTests {
     let app = item("example.visible", x: 1150)
     let candidates = [app, source, system]
     #expect(anchor(candidates, excluding: source)?.observation.runtimeID == system.observation.runtimeID)
-    #expect(system.manageability.status == .protected)
+    #expect(system.manageability == .protected)
   }
 
   @Test("A second process cannot share a singleton placement at posting",

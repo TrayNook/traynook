@@ -726,7 +726,7 @@ struct NativeGeometryTests {
     let systemWindow = inventory(x: 1595)
     let item = try #require(systemWindow.first)
     #expect(item.identity.persistentKey == nil)
-    #expect(item.manageability.status == .protected)
+    #expect(item.manageability == .protected)
     let frame = try #require(item.observation.frame)
     for boundary in [divider, ItemFrame(x: -1434, y: 7.5, width: 2562, height: 22)] {
       #expect(NativeMenuBarController.hiddenSide(frame, boundary: boundary) == false)
@@ -1200,7 +1200,7 @@ struct NativeGeometryTests {
       let fallback = try #require(unrepresentedStatusWindows([copy], comparedTo: [source]).first)
       let items = IdentityAssessor().classify([source, observation(bundle: owner, x: fallback.frame.x,
         role: "UnverifiedStatusWindow", isOnscreen: true, window: fallback.windowIdentifier)])
-      #expect(items.contains { $0.identity.persistentKey == nil && $0.manageability.status == .protected })
+      #expect(items.contains { $0.identity.persistentKey == nil && $0.manageability == .protected })
       let windows = [primary, StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
         frame: frame, isOnscreen: true, menuBarRow: row)]
       let fresh = NativeMenuBarController.visibleHiddenMirrors(items: items, hidden: [owner],

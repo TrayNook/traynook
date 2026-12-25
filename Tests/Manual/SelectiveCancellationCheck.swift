@@ -63,7 +63,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
     let bundle = expectedBundle ?? fixtureBundle
     guard snapshot.completeness == .complete, matches.count == 1,
       let item = matches.first, item.observation.bundleIdentifier == bundle,
-      item.identity.persistentKey == bundle, item.manageability.status != .protected else {
+      item.identity.persistentKey == bundle, item.manageability != .protected else {
       print("Cancellation scan=\(snapshot.completeness), fixtures=\(matches.count), "
         + "failures=\(snapshot.metrics.firstFailures.map(\.operation))")
       throw Failure("The exact owned fixture could not be bound in a complete inventory.")

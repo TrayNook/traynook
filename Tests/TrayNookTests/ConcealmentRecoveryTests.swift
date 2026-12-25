@@ -1893,7 +1893,7 @@ struct ConcealmentRecoveryTests {
           kCGWindowOwnerPID as String: 100, kCGWindowNumber as String: 9001,
           kCGWindowIsOnscreen as String: true, kCGWindowBounds as String: panel.dictionaryRepresentation])
       }
-      return try #require(StatusWindowInventory(metadata: metadata,
+      return try #require(StatusWindowInventory(metadata: metadata as [NSDictionary],
         displays: [CGRect(x: 0, y: 0, width: 1728, height: 1117)])).concealmentStates
     }
     model.accept(fixture.snapshot(complete: true, windows: try states()))
@@ -2626,7 +2626,7 @@ struct ConcealmentRecoveryTests {
         let original = model.items[1]
         model.items[1] = ClassifiedSourceItem(observation: original.observation,
           identity: original.identity,
-          manageability: ManageabilityAssessment(status: .protected, reason: "fixture"))
+          manageability: .protected)
         model.layout.items[1].placement = .dropdown
       }
 

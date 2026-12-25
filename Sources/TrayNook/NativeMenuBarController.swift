@@ -95,7 +95,7 @@ struct ConcealmentObstacle: Equatable {
     items: [ClassifiedSourceItem]) -> ClassifiedSourceItem? {
     let bound = items.filter { $0.observation.statusWindowIdentifier == peer.windowIdentifier }
     guard peer.isOnscreen, peer.frame.isUsable, bound.count == 1, let item = bound.first,
-      item.manageability.status == .protected, item.identity.persistentKey != nil,
+      item.manageability == .protected, item.identity.persistentKey != nil,
       item.observation.role == "AXMenuBarItem", item.observation.isOnscreen == true,
       item.observation.processIdentifier == peer.processIdentifier, item.observation.bundleIdentifier == owner,
       let frame = item.observation.frame, frame.isUsable, peer.frame.contains(frame) else { return nil }
@@ -835,7 +835,7 @@ final class NativeMenuBarController: NSObject {
               frame.minX < current.boundary.maxX - 1 else { continue }
             // For an automatic resume, move our separator or fail visible.
             // Never fall back to dragging a fixed source across the divider.
-            if item.manageability.status == .protected || item.identity.persistentKey == nil
+            if item.manageability == .protected || item.identity.persistentKey == nil
               || fixedVisible.contains(item.identity.persistentKey ?? "") {
               if frame.minX < firstRequired {
                 firstRequired = frame.minX
@@ -997,7 +997,7 @@ final class NativeMenuBarController: NSObject {
 
   private static func canRestoreClipped(_ item: ClassifiedSourceItem, keys: Set<String>) -> Bool {
     guard let key = item.identity.persistentKey, key == item.observation.bundleIdentifier else { return false }
-    return keys.contains(key) && item.manageability.status != .protected && item.observation.role == "AXMenuBarItem"
+    return keys.contains(key) && item.manageability != .protected && item.observation.role == "AXMenuBarItem"
   }
 
   private func isClipped(_ item: RawSourceItemObservation, in environment: MenuBarEnvironment?) -> Bool {
@@ -1254,7 +1254,7 @@ final class NativeMenuBarController: NSObject {
       let item = source.observation
       guard before.completeness == .complete, let bundle = item.bundleIdentifier, !bundle.hasPrefix("com.apple."),
         source.identity.persistentKey == bundle, item.role == "AXMenuBarItem", item.processIdentifier > 0,
-        source.manageability.status != .protected, let id = item.statusWindowIdentifier,
+        source.manageability != .protected, let id = item.statusWindowIdentifier,
         before.items.filter({ $0.observation.processIdentifier == item.processIdentifier
           || $0.observation.bundleIdentifier == bundle }) == [source],
         let windows = before.statusWindows, Set(windows.map(\.windowIdentifier)).count == windows.count else { return nil }
@@ -1291,7 +1291,7 @@ final class NativeMenuBarController: NSObject {
         || $0.observation.bundleIdentifier == bundle }
       guard snapshot.completeness == .complete, matches.count == 1, let item = matches.first,
         NativeMenuBarController.preservesSourceIdentity(original: original, current: item),
-        item.manageability.status != .protected, item.observation.role == "AXMenuBarItem",
+        item.manageability != .protected, item.observation.role == "AXMenuBarItem",
         item.observation.isOnscreen == true, let frame = item.observation.frame,
         let id = item.observation.statusWindowIdentifier, id != original.observation.statusWindowIdentifier,
         let windows = snapshot.statusWindows, let copies = measuredCopies(in: windows, pid: pid),
@@ -1469,7 +1469,7 @@ final class NativeMenuBarController: NSObject {
     windows: [StatusWindowState]?) -> StatusWindowState? {
     let source = item.observation
     guard let boundary, let windows, let bundle = source.bundleIdentifier,
-      item.identity.persistentKey == bundle, item.manageability.status != .protected,
+      item.identity.persistentKey == bundle, item.manageability != .protected,
       source.role == "AXMenuBarItem", source.processIdentifier > 0,
       let onscreen = source.isOnscreen, let id = source.statusWindowIdentifier, id > 0,
       let frame = source.frame, hiddenSide(frame, boundary: boundary) == true else { return nil }
@@ -1660,7 +1660,7 @@ final class NativeMenuBarController: NSObject {
         else { throw NativeMenuActionError.inventoryUnavailable }
         let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
           processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
-          applicationName: source.applicationName, role: source.role, subrole: source.subrole,
+          applicationName: source.applicationName, role: source.role,
           frame: frame, actions: source.actions, metadata: source.metadata,
           observedOrder: source.observedOrder, isOnscreen: true, statusWindowIdentifier: window.id)
         let landed: Bool
@@ -2904,7 +2904,7 @@ final class NativeMenuBarController: NSObject {
         return !bundle.hasPrefix("com.apple.") && bundle != Bundle.main.bundleIdentifier
           && item.observation.processIdentifier != ProcessInfo.processInfo.processIdentifier
           && item.identity.status != .ambiguous && item.identity.provisionalKey != nil
-          && item.manageability.status != .protected
+          && item.manageability != .protected
       }) else { throw failure }
     let wasConcealed = isConcealed
     let boundaryWasVisible = separator?.isVisible == true
@@ -2935,7 +2935,7 @@ final class NativeMenuBarController: NSObject {
             Self.preservesSourceIdentity(original: original, current: item),
             item.observation.bundleIdentifier == original.observation.bundleIdentifier,
             item.identity.status != .ambiguous, item.identity.provisionalKey != nil,
-            item.manageability.status != .protected else { throw failure }
+            item.manageability != .protected else { throw failure }
           return item
         }
         guard let visibleKeys = Self.visibleMenuBarOrderKeys(current, boundary: environment.boundary,
@@ -3147,7 +3147,7 @@ final class NativeMenuBarController: NSObject {
       guard matches.count == 1, let item = matches.first,
         Self.preservesSourceIdentity(original: original, current: item),
         item.identity.status != .ambiguous, item.identity.provisionalKey != nil,
-        item.manageability.status != .protected,
+        item.manageability != .protected,
         let frame = item.observation.frame, frame.isUsable,
         frame.y < environment.boundary.maxY, frame.maxY > environment.boundary.y
       else {
@@ -3964,7 +3964,7 @@ final class NativeMenuBarController: NSObject {
     guard let bundle = item.observation.bundleIdentifier, let key = item.identity.persistentKey else {
       return false
     }
-    return !bundle.hasPrefix("com.apple.") && allowedKeys.contains(key) && item.manageability.status != .protected
+    return !bundle.hasPrefix("com.apple.") && allowedKeys.contains(key) && item.manageability != .protected
   }
 
   static func canConceal(_ items: [ClassifiedSourceItem],

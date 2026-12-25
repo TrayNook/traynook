@@ -221,7 +221,7 @@ struct IdentityAssessorTests {
     #expect(byID[item.runtimeID]?.identity.persistentKey == "example.indistinguishable")
     #expect(byID[panel.runtimeID]?.identity.persistentKey == nil)
     #expect(byID[panel.runtimeID]?.identity.status != .ambiguous)
-    #expect(byID[panel.runtimeID]?.manageability.status == .protected)
+    #expect(byID[panel.runtimeID]?.manageability == .protected)
     // The panel appearing must not re-key the verified item.
     let changes = differ.changes(from: assessor.classify([item]), to: classified)
     #expect(changes.filter { $0.kind == .created }.count == 1)
@@ -241,7 +241,7 @@ struct IdentityAssessorTests {
     }
     let items = assessor.classify(windows)
     #expect(items.map(\.observation) == windows)
-    #expect(items.allSatisfy { $0.manageability.status == .protected && $0.identity.persistentKey == nil })
+    #expect(items.allSatisfy { $0.manageability == .protected && $0.identity.persistentKey == nil })
     #expect(items.compactMap(\.identity.provisionalKey?.discriminatorCandidate)
       == windows.indices.map { "window:\($0 + 1)" })
   }
@@ -295,7 +295,7 @@ struct IdentityAssessorTests {
 
     let item = assessor.classify([raw]).first
 
-    #expect(item?.manageability.status == .protected)
+    #expect(item?.manageability == .protected)
   }
 
   @Test("Apple system controls remain Protected even with geometry and AXPress")
@@ -314,7 +314,7 @@ struct IdentityAssessorTests {
     let items = assessor.classify([raw])
     let identity = try #require(items.first?.identity.provisionalKey)
 
-    #expect(items.first?.manageability.status == .protected)
+    #expect(items.first?.manageability == .protected)
     #expect(throws: SafeDefaultCorrectionPlanningError.targetProtected) {
       try SafeDefaultCorrectionPlanner().plan(
         target: identity,
@@ -337,7 +337,7 @@ struct IdentityAssessorTests {
     let items = assessor.classify([observation(runtimeID: "500:0", frame: frame)])
 
     #expect(!frame.isUsable)
-    #expect(items.first?.manageability.status == .protected)
+    #expect(items.first?.manageability == .protected)
   }
 
   private func observation(

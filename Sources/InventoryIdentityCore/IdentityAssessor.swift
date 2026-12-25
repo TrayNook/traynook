@@ -43,16 +43,13 @@ public struct IdentityAssessor: Sendable {
           // The runtime discriminator stays the same when a singleton gains a sibling.
           identities[i] = IdentityAssessment(status: .provisionalDiscriminator,
             provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: identifier),
-            reason: "The AXIdentifier is unique in this bundle and uses only identifier-safe characters.",
             persistentKey: "\(bundle)#ax:\(identifier)")
         } else if let window = observations[i].statusWindowIdentifier, let rank = ranks[window] {
           identities[i] = IdentityAssessment(status: .provisionalDiscriminator,
             provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: "rank:\(rank)"),
-            reason: "Sibling items are told apart by status-window creation order.",
             persistentKey: "\(bundle)#w\(rank)")
         } else {
-          identities[i] = IdentityAssessment(status: .ambiguous, provisionalKey: nil,
-            reason: "Multiple Source Items from this bundle lack a unique non-content discriminator.")
+          identities[i] = IdentityAssessment(status: .ambiguous, provisionalKey: nil)
         }
       }
     }
@@ -69,22 +66,17 @@ public struct IdentityAssessor: Sendable {
 
   private func identity(for item: RawSourceItemObservation, bundle: String?) -> IdentityAssessment {
     guard let bundle else {
-      return IdentityAssessment(status: .ambiguous, provisionalKey: nil,
-        reason: "The source process has no bundle identifier.")
+      return IdentityAssessment(status: .ambiguous, provisionalKey: nil)
     }
     guard item.role == "AXMenuBarItem" else {
       let window = item.statusWindowIdentifier.map(String.init) ?? item.runtimeID
       return IdentityAssessment(status: .provisionalBundleIdentity,
-        provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: "window:\(window)"),
-        reason: "A status window without a verified Accessibility item is tracked at runtime only.")
+        provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: "window:\(window)"))
     }
     // A singleton's unfiltered AX identifier must not alias a generated rank: or window: key.
     let identifier = normalizedIdentifier(item.metadata.identifierCandidate).map { $0.contains(":") ? "ax:\($0)" : $0 }
     return IdentityAssessment(status: identifier == nil ? .provisionalBundleIdentity : .provisionalDiscriminator,
       provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: identifier),
-      reason: identifier == nil
-        ? "Only one Source Item from this bundle is currently observed."
-        : "The AXIdentifier is provisionally useful; only the bundle identifier is persisted for a single item.",
       persistentKey: bundle)
   }
 
@@ -96,24 +88,9 @@ public struct IdentityAssessor: Sendable {
     return value
   }
 
-  private func manageability(for item: RawSourceItemObservation, bundle: String?) -> ManageabilityAssessment {
-    guard item.role == "AXMenuBarItem" else {
-      return .init(status: .protected,
-        reason: "The visible status window has no verified Accessibility Source Item. Keep it visible.")
-    }
-    guard let bundle else {
-      return .init(status: .protected, reason: "Ownership cannot be attributed to a source bundle without mutation.")
-    }
-    guard !bundle.hasPrefix("com.apple.") else {
-      return .init(status: .protected, reason: "Apple system items have no validated safe movement path.")
-    }
-    guard item.frame?.isUsable == true else {
-      return .init(status: .protected, reason: "No usable Accessibility geometry is available for safe interaction.")
-    }
-    guard item.actions.contains("AXPress") else {
-      return .init(status: .requiresValidation,
-        reason: "AXPress is unavailable; a later non-mutating capability probe must establish a safe activation path.")
-    }
-    return .init(status: .candidate, reason: "Public Accessibility metadata exposes geometry and AXPress.")
+  private func manageability(for item: RawSourceItemObservation, bundle: String?) -> ManageabilityStatus {
+    guard item.role == "AXMenuBarItem", let bundle, !bundle.hasPrefix("com.apple."),
+      item.frame?.isUsable == true else { return .protected }
+    return item.actions.contains("AXPress") ? .candidate : .requiresValidation
   }
 }

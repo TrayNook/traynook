@@ -278,11 +278,11 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       let fixtures = snapshot.items.filter { $0.observation.bundleIdentifier == fixtureBundle }
       guard snapshot.completeness == .complete, fixtures.count == 3,
         fixtures.allSatisfy({ $0.observation.processIdentifier == processIdentifier
-          && $0.identity.persistentKey != nil && $0.manageability.status != .protected
+          && $0.identity.persistentKey != nil && $0.manageability != .protected
           && $0.observation.frame?.isUsable == true }) else {
         print("Reorder scan=\(snapshot.completeness), fixtures=\(fixtures.count), "
           + "keyed=\(fixtures.compactMap(\.identity.persistentKey).count), "
-          + "protected=\(fixtures.filter { $0.manageability.status == .protected }.count)")
+          + "protected=\(fixtures.filter { $0.manageability == .protected }.count)")
         throw CheckFailure("A complete inventory with exactly three identifiable order fixtures is required.")
       }
       return (snapshot, fixtures.sorted { $0.observation.frame!.minX < $1.observation.frame!.minX })

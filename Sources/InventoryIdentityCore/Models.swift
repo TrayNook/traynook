@@ -13,15 +13,13 @@ public struct ItemFrame: Codable, Equatable, Sendable {
     self.height = height
   }
 
+  public init(_ rect: CGRect) {
+    self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+  }
+
   public var isUsable: Bool {
-    x.isFinite
-      && y.isFinite
-      && width.isFinite
-      && height.isFinite
-      && width > 0
-      && height > 0
-      && (x + width).isFinite
-      && (y + height).isFinite
+    x.isFinite && y.isFinite && width > 0 && height > 0
+      && (x + width).isFinite && (y + height).isFinite
   }
 }
 
@@ -32,20 +30,17 @@ public struct LiveAccessibilityMetadata: Codable, Equatable, Sendable {
   public let title: String?
   public let label: String?
   public let help: String?
-  public let roleDescription: String?
 
   public init(
     identifierCandidate: String? = nil,
     title: String? = nil,
     label: String? = nil,
-    help: String? = nil,
-    roleDescription: String? = nil
+    help: String? = nil
   ) {
     self.identifierCandidate = identifierCandidate
     self.title = title
     self.label = label
     self.help = help
-    self.roleDescription = roleDescription
   }
 }
 
@@ -55,7 +50,6 @@ public struct RawSourceItemObservation: Codable, Equatable, Sendable {
   public let bundleIdentifier: String?
   public let applicationName: String?
   public let role: String
-  public let subrole: String?
   public let frame: ItemFrame?
   public let actions: [String]
   public let metadata: LiveAccessibilityMetadata
@@ -73,7 +67,6 @@ public struct RawSourceItemObservation: Codable, Equatable, Sendable {
     bundleIdentifier: String?,
     applicationName: String?,
     role: String,
-    subrole: String? = nil,
     frame: ItemFrame?,
     actions: [String],
     metadata: LiveAccessibilityMetadata,
@@ -86,7 +79,6 @@ public struct RawSourceItemObservation: Codable, Equatable, Sendable {
     self.bundleIdentifier = bundleIdentifier
     self.applicationName = applicationName
     self.role = role
-    self.subrole = subrole
     self.frame = frame
     self.actions = actions
     self.metadata = metadata
@@ -122,49 +114,30 @@ public enum IdentityStatus: String, Sendable {
 public struct IdentityAssessment: Equatable, Sendable {
   public let status: IdentityStatus
   public let provisionalKey: ProvisionalIdentityKey?
-  public let reason: String
   /// Layouts persist only this key. Singletons use the bundle ID and siblings
   /// use a unique AX identifier or window rank. Ambiguous items have no key.
   public let persistentKey: String?
 
-  public init(
-    status: IdentityStatus,
-    provisionalKey: ProvisionalIdentityKey?,
-    reason: String,
-    persistentKey: String? = nil
-  ) {
+  public init(status: IdentityStatus, provisionalKey: ProvisionalIdentityKey?, persistentKey: String? = nil) {
     self.status = status
     self.provisionalKey = provisionalKey
-    self.reason = reason
     self.persistentKey = persistentKey
   }
 }
 
-public enum ManageabilityStatus: String, Sendable {
-  case candidate
-  case requiresValidation
-  case protected
-}
-
-public struct ManageabilityAssessment: Equatable, Sendable {
-  public let status: ManageabilityStatus
-  public let reason: String
-
-  public init(status: ManageabilityStatus, reason: String) {
-    self.status = status
-    self.reason = reason
-  }
+public enum ManageabilityStatus: Sendable {
+  case candidate, requiresValidation, protected
 }
 
 public struct ClassifiedSourceItem: Equatable, Sendable {
   public let observation: RawSourceItemObservation
   public let identity: IdentityAssessment
-  public let manageability: ManageabilityAssessment
+  public let manageability: ManageabilityStatus
 
   public init(
     observation: RawSourceItemObservation,
     identity: IdentityAssessment,
-    manageability: ManageabilityAssessment
+    manageability: ManageabilityStatus
   ) {
     self.observation = observation
     self.identity = identity

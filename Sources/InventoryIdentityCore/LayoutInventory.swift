@@ -36,12 +36,12 @@ extension InventorySnapshot {
     for failure in failures {
       guard let bundle = failure.bundleIdentifier, !bundle.isEmpty else { return .unavailable }
       let owned = windows.filter { $0.processIdentifier == failure.processIdentifier }
-      let matches = items.filter {
+      let match = items.only {
         $0.observation.processIdentifier == failure.processIdentifier || $0.observation.bundleIdentifier == bundle
       }
       // Never infer sibling identities from a partial tree. The scanner clips
       // vertical padding to the AX row but preserves the full horizontal span.
-      guard matches.count == 1, let item = matches.first, item.manageability.status == .protected,
+      guard let item = match, item.manageability == .protected,
         item.observation.role == "UnverifiedStatusWindow", item.observation.isOnscreen == true,
         item.observation.processIdentifier == failure.processIdentifier, item.observation.bundleIdentifier == bundle,
         let window = owned.first(where: { $0.windowIdentifier == item.observation.statusWindowIdentifier }),

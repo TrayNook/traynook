@@ -75,7 +75,7 @@ struct SavedPlacementEditingTests {
 
     let blocked = model.layout
     model.items = [ClassifiedSourceItem(observation: live.observation, identity: live.identity,
-      manageability: ManageabilityAssessment(status: .protected, reason: "fixture"))]
+      manageability: .protected)]
     #expect(!model.canChoosePlacement(for: original.items[0]))
     model.setPlacement("us.zoom.xos", .alwaysHidden)
     #expect(model.layout == blocked)
@@ -83,7 +83,7 @@ struct SavedPlacementEditingTests {
     model.items = [live, live]
     #expect(!model.canChoosePlacement(for: original.items[0]))
     model.items = [ClassifiedSourceItem(observation: live.observation,
-      identity: IdentityAssessment(status: .ambiguous, provisionalKey: nil, reason: "fixture"),
+      identity: IdentityAssessment(status: .ambiguous, provisionalKey: nil),
       manageability: live.manageability)]
     #expect(!model.canChoosePlacement(for: original.items[0]))
     model.setPlacement("us.zoom.xos", .alwaysHidden)

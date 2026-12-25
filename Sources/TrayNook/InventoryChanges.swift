@@ -16,7 +16,7 @@ extension AppModel.PreparedInventory {
         let owner = current[key], owner != source.processIdentifier else { continue }
       // A replacement may also have proposed a PID above. In either case
       // an offscreen handoff requires one fresh AX and window pair.
-      let verified = source.role == "AXMenuBarItem" && item.manageability.status != .protected
+      let verified = source.role == "AXMenuBarItem" && item.manageability != .protected
         && AppModel.HiddenSourceRepair.hasSingleBinding(item, in: observed, windows: statusWindows)
       proposedOwners[key] = verified ? source.processIdentifier : nil
     }

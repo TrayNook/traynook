@@ -87,13 +87,9 @@ struct CompleteSnapshotChangeTrackerTests {
       ),
       identity: IdentityAssessment(
         status: .provisionalDiscriminator,
-        provisionalKey: identity,
-        reason: "fixture"
+        provisionalKey: identity
       ),
-      manageability: ManageabilityAssessment(
-        status: .candidate,
-        reason: "fixture"
-      )
+      manageability: .candidate
     )
   }
 }

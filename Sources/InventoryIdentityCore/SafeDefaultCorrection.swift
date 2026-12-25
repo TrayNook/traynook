@@ -55,10 +55,11 @@ public struct SafeDefaultCorrectionPlanner: Sendable {
     guard safe.isUsable, safe.contains(boundary), safe.contains(launcher) else {
       throw Failure.unsafeMenuBarGeometry
     }
-    var matches = items.lazy.filter { $0.identity.provisionalKey == identity }.makeIterator()
-    guard let target = matches.next(), matches.next() == nil else { throw Failure.targetNotUnique }
+    guard let target = items.only(where: { $0.identity.provisionalKey == identity }) else {
+      throw Failure.targetNotUnique
+    }
     guard target.identity.status != .ambiguous else { throw Failure.targetAmbiguous }
-    guard target.manageability.status != .protected else { throw Failure.targetProtected }
+    guard target.manageability != .protected else { throw Failure.targetProtected }
     guard let frame = target.observation.frame, frame.isUsable else { throw Failure.targetGeometryUnavailable }
     guard frame.y < boundary.maxY, frame.maxY > boundary.y,
       launcher.y < boundary.maxY, launcher.maxY > boundary.y, safe.contains(frame)

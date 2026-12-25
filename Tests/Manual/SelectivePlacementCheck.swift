@@ -139,7 +139,7 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
   private func source(_ role: String, in snapshot: InventorySnapshot) throws -> ClassifiedSourceItem {
     let matches = snapshot.items.filter { $0.observation.bundleIdentifier == bundle(role) }
     guard matches.count == 1, let source = matches.first,
-      source.identity.persistentKey == bundle(role), source.manageability.status != .protected,
+      source.identity.persistentKey == bundle(role), source.manageability != .protected,
       children.contains(where: { $0.isRunning && $0.processIdentifier == source.observation.processIdentifier
         && $0.executableURL == directory.appendingPathComponent("\(role).app/Contents/MacOS/Check") }) else {
       throw PlacementFailure("The exact \(role) fixture could not be bound.")

@@ -153,13 +153,9 @@ struct SafeDefaultCorrectionTests {
       observation: observation,
       identity: IdentityAssessment(
         status: .provisionalDiscriminator,
-        provisionalKey: identity,
-        reason: "fixture"
+        provisionalKey: identity
       ),
-      manageability: ManageabilityAssessment(
-        status: protected ? .protected : .candidate,
-        reason: "fixture"
-      )
+      manageability: protected ? .protected : .candidate
     )
   }
 

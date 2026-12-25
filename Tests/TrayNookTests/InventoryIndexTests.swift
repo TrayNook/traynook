@@ -19,7 +19,7 @@ struct InventoryIndexTests {
   func unresolvedBundle() {
     let live = item("example.source")
     let unknown = ClassifiedSourceItem(observation: live.observation,
-      identity: IdentityAssessment(status: .ambiguous, provisionalKey: nil, reason: "fixture"),
+      identity: IdentityAssessment(status: .ambiguous, provisionalKey: nil),
       manageability: live.manageability)
     let index = InventoryIndex([live, unknown])
     #expect(index["example.source"] == live)

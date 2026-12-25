@@ -206,13 +206,9 @@ struct AdditionValidationRunnerTests {
       ),
       identity: IdentityAssessment(
         status: .provisionalBundleIdentity,
-        provisionalKey: identity,
-        reason: "fixture"
+        provisionalKey: identity
       ),
-      manageability: ManageabilityAssessment(
-        status: .candidate,
-        reason: "fixture"
-      )
+      manageability: .candidate
     )
   }
 }

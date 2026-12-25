@@ -71,7 +71,7 @@ struct AppModelInventoryTests {
     case "unbound": middle = group(window: nil)
     case "protected":
       middle = [.init(observation: original.item.observation, identity: original.item.identity,
-        manageability: .init(status: .protected, reason: "unverified"))]
+        manageability: .protected)]
     case "reassigned": layout.items[0].placement = .alwaysHidden
     case "forgotten": layout.items.removeFirst()
     case "reordered": layout.items.reverse()
@@ -1228,7 +1228,7 @@ struct AppModelInventoryTests {
     if scenario == "missing" { items = [] }
     if scenario == "protected" {
       items = [.init(observation: current.observation, identity: current.identity,
-        manageability: .init(status: .protected, reason: "unverified"))]
+        manageability: .protected)]
     }
     let landing = AppModel.visibleReturnLanding(key, inventory: InventoryIndex(items),
       repair: ["skipped", "unrelated"].contains(scenario) ? nil : repair, skipped: scenario == "skipped")

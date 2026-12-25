@@ -147,7 +147,7 @@ enum LayoutRecovery: Equatable {
         guard sources.count == 1, let source = sources.first, source.observation.role == "AXMenuBarItem",
           source.observation.isOnscreen == true, source.observation.statusWindowIdentifier == window.windowIdentifier,
           let owner = source.observation.bundleIdentifier, source.identity.persistentKey == owner,
-          source.manageability.status != .protected, !obstacles.contains(where: { $0.pid == pid || $0.owner == owner }),
+          source.manageability != .protected, !obstacles.contains(where: { $0.pid == pid || $0.owner == owner }),
           !hidden.contains(where: { $0 == owner || $0.hasPrefix(owner + "#") }),
           let frame = source.observation.frame, frame.isUsable, window.frame.contains(frame) else { continue }
         owners[window.windowIdentifier] = owner
@@ -187,7 +187,7 @@ enum LayoutRecovery: Equatable {
       if obstacle.onlyKnownPeersRemain(matches, sources: sources) { continue }
       guard hidden.contains(obstacle.owner), !obstacle.owner.hasPrefix("com.apple."),
         sources.count == 1, let item = sources.first, item.observation.role == "AXMenuBarItem",
-        item.identity.persistentKey == obstacle.owner, item.manageability.status != .protected,
+        item.identity.persistentKey == obstacle.owner, item.manageability != .protected,
         item.observation.processIdentifier == obstacle.pid, item.observation.statusWindowIdentifier == obstacle.window,
         matches.count == 1, matches[0].processIdentifier == obstacle.pid,
         matches[0].windowIdentifier == obstacle.window, item.observation.isOnscreen == matches[0].isOnscreen

@@ -28,7 +28,9 @@ struct AccessibilityErrorClassificationTests {
     }
     let item = try #require(batch)
     #expect(item.frame == ItemFrame(x: 100, y: 1, width: 20, height: 22))
-    #expect(item.role == kAXMenuBarItemRole && item.subrole == nil)
+    #expect(item.role == kAXMenuBarItemRole)
+    #expect(!MenuItemAttributes.names.contains(kAXSubroleAttribute))
+    #expect(!MenuItemAttributes.names.contains(kAXRoleDescriptionAttribute))
     #expect(item.metadata == LiveAccessibilityMetadata(identifierCandidate: "item", label: "label"))
     #expect(tracker.snapshotIsComplete)
   }
@@ -238,7 +240,7 @@ struct AccessibilityErrorClassificationTests {
       window(400, 5, CGRect(x: -2000, y: 0, width: 24, height: 37), visible: false),
       window(500, 6, CGRect(x: 1200, y: -1440, width: 24, height: 24)),
     ]
-    let candidates = try #require(StatusWindowInventory(metadata: metadata,
+    let candidates = try #require(StatusWindowInventory(metadata: metadata as [NSDictionary],
       displays: [main, external, external])).sources
     #expect(candidates.map(\.windowIdentifier) == [1, 5, 6])
     #expect(Set(candidates.map(\.processIdentifier)) == [100, 400, 500])
@@ -255,17 +257,17 @@ struct AccessibilityErrorClassificationTests {
     ownPopover[kCGWindowBounds as String] = CGRect(x: 1000, y: 37, width: 300, height: 200).dictionaryRepresentation
     let metadata = [windowMetadata(owner: 100, identifier: 1), panel, ownPopover]
     let windows = try #require(statusWindowObservations(in: metadata))
-    #expect(StatusWindowInventory(metadata: metadata,
+    #expect(StatusWindowInventory(metadata: metadata as [NSDictionary],
       displays: [display])?.sources == windows)
-    #expect(StatusWindowInventory(metadata: metadata,
+    #expect(StatusWindowInventory(metadata: metadata as [NSDictionary],
       displays: [])?.sources == windows)
     var malformedOwnWindow = ownPopover
     malformedOwnWindow[kCGWindowBounds as String] = CGRect(x: Double.nan, y: 0, width: 24, height: 37).dictionaryRepresentation
-    #expect(StatusWindowInventory(metadata: metadata + [malformedOwnWindow],
+    #expect(StatusWindowInventory(metadata: (metadata + [malformedOwnWindow]) as [NSDictionary],
       displays: [display])?.sources == windows)
     var clippedControl = ownPopover
     clippedControl[kCGWindowBounds as String] = CGRect(x: 1710, y: 0, width: 36, height: 24).dictionaryRepresentation
-    #expect(StatusWindowInventory(metadata: metadata + [clippedControl],
+    #expect(StatusWindowInventory(metadata: (metadata + [clippedControl]) as [NSDictionary],
       displays: [display])?.sources == windows)
   }
 
@@ -291,7 +293,7 @@ struct AccessibilityErrorClassificationTests {
       window(200, 4, x: 1080, height: 25),
       window(200, 5, x: 3800), // Right of the lower display, outside its concealment path.
     ]
-    let inventory = try #require(StatusWindowInventory(metadata: metadata, displays: [main, lower, right]))
+    let inventory = try #require(StatusWindowInventory(metadata: metadata as [NSDictionary], displays: [main, lower, right]))
     let states = inventory.concealmentStates
     #expect(states.map(\.windowIdentifier) == [1])
     let concealed = try #require(states.first)
@@ -317,7 +319,7 @@ struct AccessibilityErrorClassificationTests {
       return result
     }
     func inventory(_ metadata: [[String: Any]], displays: [CGRect] = [display]) throws -> StatusWindowInventory {
-      try #require(StatusWindowInventory(metadata: metadata, displays: displays))
+      try #require(StatusWindowInventory(metadata: metadata as [NSDictionary], displays: displays))
     }
     let baseline = try inventory(metadata()).concealmentStates
     for panel in [CGRect(x: 24, y: 19, width: 1680, height: 1079),
@@ -353,7 +355,7 @@ struct AccessibilityErrorClassificationTests {
       runtimeID: "200:window:2", processIdentifier: 200, bundleIdentifier: "example.unexposed",
       applicationName: "Unexposed", role: "UnverifiedStatusWindow", frame: fallback.frame,
       actions: [], metadata: LiveAccessibilityMetadata(), observedOrder: 1)
-    #expect(IdentityAssessor().classify([raw]).first?.manageability.status == .protected)
+    #expect(IdentityAssessor().classify([raw]).first?.manageability == .protected)
   }
 
   @Test("Timeout placeholders use the AX display while native checks retain both measured windows",
@@ -377,7 +379,7 @@ struct AccessibilityErrorClassificationTests {
       window(100, 1, x: 1300, on: main), window(100, 2, x: 2578, on: other),
       window(102, 3, x: 1196, on: main), window(102, 4, x: 2474, on: other),
     ]
-    let inventory = try #require(StatusWindowInventory(metadata: metadata, displays: [main, other]))
+    let inventory = try #require(StatusWindowInventory(metadata: metadata as [NSDictionary], displays: [main, other]))
     let states = inventory.concealmentStates
     #expect(states.map(\.windowIdentifier) == [1, 2, 3, 4])
     #expect(states.compactMap(\.menuBarRow).count == 4)
@@ -465,6 +467,8 @@ struct AccessibilityErrorClassificationTests {
       (kCGWindowIsOnscreen as String, "true"),
       (kCGWindowIsOnscreen as String, 1),
       (kCGWindowOwnerPID as String, 0),
+      (kCGWindowOwnerPID as String, Int(Int32.max) + 1),
+      (kCGWindowNumber as String, Int(UInt32.max) + 1),
       (kCGWindowNumber as String, 0),
       (kCGWindowBounds as String, CGRect.zero.dictionaryRepresentation),
       (kCGWindowBounds as String, CGRect(x: Double.infinity, y: 0, width: 24, height: 24).dictionaryRepresentation),
@@ -553,7 +557,7 @@ struct AccessibilityErrorClassificationTests {
   }
 
   private func statusWindowObservations(in metadata: [[String: Any]]?) -> [StatusWindowState]? {
-    metadata.flatMap { StatusWindowInventory(metadata: $0, displays: [])?.windows }
+    metadata.flatMap { StatusWindowInventory(metadata: $0 as [NSDictionary], displays: [])?.windows }
   }
 
   private func windowMetadata(owner: Int, identifier: Int, x: Double = 1000, onscreen: Bool = true) -> [String: Any] {
