@@ -85,6 +85,9 @@ if [[ "$mode" == release ]]; then
     arm_binary="$bin_dir/TrayNook"
     build_for x86_64
     /usr/bin/lipo -create "$arm_binary" "$bin_dir/TrayNook" -output "$contents/MacOS/TrayNook"
+    # Keep both SwiftPM binaries and their dSYMs intact for crash reports.
+    # Remove local symbols only from the staged universal executable before signing.
+    /usr/bin/strip -S -x "$contents/MacOS/TrayNook"
     /usr/bin/lipo "$contents/MacOS/TrayNook" -verify_arch arm64 x86_64
 else
     build_for native

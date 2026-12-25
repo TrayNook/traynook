@@ -69,6 +69,11 @@ fi
             "lipo": '''#!/bin/bash
 if [[ "$1" == -create ]]; then cp "$2" "${@: -1}"; fi
 ''',
+            "strip": '''#!/bin/bash
+[[ "$1" == -S && "$2" == -x && "$3" == */.bundle.*/TrayNook.app/Contents/MacOS/TrayNook &&
+   -f "$3" && ! -e "$TRAYNOOK_TEST_SIGNING_LOG" ]] || exit 1
+touch "$TRAYNOOK_TEST_COMPILED/stripped"
+''',
             "plutil": '''#!/bin/bash
 if [[ "$1" == -extract && "$2" == CFBundleShortVersionString ]]; then echo 1.1.0; fi
 printf '%s\\t' "$@" >> "$TRAYNOOK_TEST_PLUTIL_LOG"
@@ -142,6 +147,7 @@ done
             assert "TRAYNOOK_DEV_SIGNING_IDENTITY" in result.stderr, result.stderr
         else:
             assert result.returncode == 0, result.stderr
+            assert (output / "stripped").exists() == (mode == "release")
             assert (app / "Contents" / "MacOS" / "TrayNook").read_text() == "new executable"
             assert (app / "Contents" / "Resources" / "LICENSE").read_text() == "fixture license"
             identity = release_identity if notarized else ("-" if mode == "release" else (explicit or detected or "-"))
