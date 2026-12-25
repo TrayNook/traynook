@@ -149,6 +149,59 @@ struct HandoffRecoveryTests {
     #expect(waits == 1)
   }
 
+  @Test("A new dropdown choice can finish a missed return only after a fresh hidden check",
+    arguments: [true, false])
+  func nextChoiceAfterMissedReturn(hidden: Bool) async throws {
+    let start = ContinuousClock.now
+    var elapsed = Duration.zero
+    var moves = 0, checks = 0, deliveries = 0
+    do {
+      try await NativeMenuBarController.verifySelectedReturn(restored: { false },
+        move: { moves += 1 }, pause: { elapsed += .milliseconds(20) },
+        now: { start.advanced(by: elapsed) }, confirmHidden: {
+          checks += 1
+          #expect(elapsed == .milliseconds(500))
+          return hidden
+        })
+      try await AppModel.deliverActivationOnce(activate: { started in
+        started()
+        deliveries += 1
+      }, cleanupUndelivered: { Issue.record("The new action was delivered") })
+    } catch {
+      #expect(!hidden)
+      #expect(NativeMenuBarController.diagnosticReason(error) == .returnPositionUnverified)
+    }
+    #expect(moves == 1 && checks == 1)
+    #expect(deliveries == (hidden ? 1 : 0))
+  }
+
+  @Test("Only the original, unambiguously hidden window can release the next dropdown choice",
+    arguments: ["shifted", "otherOwner", "visible", "visibleCopy", "overlap", "missing", "newID",
+      "wrongPID", "wrongBundle", "otherRow", "onDisplay", "clipped", "crossing", "staleAX", "unknown"])
+  func verifiedHiddenReturn(_ scenario: String) {
+    let display = ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
+    let divider = ItemFrame(x: -549, y: 7.5, width: 1730, height: 22)
+    let original = RawSourceItemObservation(runtimeID: "source", processIdentifier: source.pid,
+      bundleIdentifier: scenario == "wrongBundle" ? "example.other" : source.bundle,
+      applicationName: nil, role: "AXMenuBarItem",
+      frame: ItemFrame(x: scenario == "clipped" ? 335 : -733, y: 7.5, width: 18, height: 22),
+      actions: ["AXPress"], metadata: .init(), observedOrder: 0,
+      isOnscreen: scenario == "unknown" ? nil : false, statusWindowIdentifier: source.id)
+    let x = scenario == "onDisplay" ? 1200.0 : (scenario == "crossing" ? -565.0 : -703.0)
+    let frame = ItemFrame(x: x, y: scenario == "otherRow" ? -1117 : 0, width: 34, height: 37)
+    let selected = ItemFrame(x: scenario == "staleAX" ? -733 : x + 8, y: frame.y + 7.5, width: 18, height: 22)
+    var windows = [StatusWindowState(processIdentifier: scenario == "wrongPID" ? 101 : source.pid,
+      windowIdentifier: scenario == "newID" ? 11 : source.id, frame: frame, isOnscreen: scenario == "visible")]
+    if scenario == "missing" { windows = [] }
+    if ["visibleCopy", "overlap", "otherOwner"].contains(scenario) {
+      windows.append(StatusWindowState(processIdentifier: scenario == "otherOwner" ? 200 : source.pid,
+        windowIdentifier: 20, frame: scenario == "overlap" ? frame : ItemFrame(x: 1200, y: 0, width: 34, height: 37),
+        isOnscreen: scenario != "overlap"))
+    }
+    #expect(NativeMenuBarController.verifiedHiddenReturn(original, binding: source, selected: selected,
+      windows: windows, boundary: divider, display: display) == ["shifted", "otherOwner"].contains(scenario))
+  }
+
   @Test("A lost binding or cancellation stops return verification immediately")
   func returnPositionInvalidated() async {
     var reads = 0

@@ -1,5 +1,5 @@
 import AppKit
-import InventoryIdentityCore
+@testable import InventoryIdentityCore
 import Testing
 
 @testable import TrayNook
@@ -10,6 +10,118 @@ struct NativeGeometryTests {
   private let safeFrame = ItemFrame(x: 900, y: 0, width: 540, height: 24)
   private let boundary = ItemFrame(x: 1222, y: 0, width: 18, height: 24)
   private let launcher = ItemFrame(x: 1240, y: 0, width: 24, height: 24)
+
+  @Test("An intervening native window can veto a return edge without becoming a target",
+    arguments: ["clear", "packed", "touching", "detached", "otherRow", "tallPanel", "before", "after", "unknownOwner"])
+  func promotionReturnEdge(_ variant: String) throws {
+    typealias Controller = NativeMenuBarController
+    let source = ItemFrame(x: -800, y: 0, width: 34, height: 37)
+    let right = ItemFrame(x: -692, y: 0, width: 34, height: 37)
+    let x: Double = switch variant {
+    case "touching": -766
+    case "detached": -730
+    case "before": -836
+    case "after": -656
+    default: -764
+    }
+    let frame = ItemFrame(x: x, y: variant == "otherRow" ? -1117 : 0,
+      width: 34, height: variant == "tallPanel" ? 280 : 37)
+    let peer = Controller.StatusWindowBinding(id: 550, pid: 41000,
+      bundle: variant == "unknownOwner" ? nil : "test.owner")
+    let windows: [Controller.StatusWindow] = variant == "clear" ? [] : [(peer, frame, false)]
+    let adjacent = ["packed", "touching", "unknownOwner"].contains(variant)
+    let occupied = adjacent || variant == "detached"
+    #expect(Controller.windowsInGap(from: source, to: right, windows: windows).isEmpty == !occupied)
+    let obstacles = try Controller.returnObstacles(source: source, right: right, windows: windows, hasLeft: true)
+    #expect(obstacles.count == (occupied ? 1 : 0))
+    if adjacent {
+      #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+        try Controller.returnObstacles(source: source, right: right, windows: windows, hasLeft: false)
+      }
+    } else {
+      #expect(try Controller.returnObstacles(source: source, right: right, windows: windows, hasLeft: false).isEmpty)
+    }
+  }
+
+  @Test("Uniform native spacing can identify a blocked edge even beyond the landing tolerance",
+    arguments: [0.0, 2, 3, 6, 10])
+  func spacedReturnGap(_ spacing: Double) throws {
+    typealias Controller = NativeMenuBarController
+    func frame(_ index: Int) -> ItemFrame {
+      ItemFrame(x: -900 + Double(index) * (34 + spacing), y: 0, width: 34, height: 37)
+    }
+    let peer = Controller.StatusWindowBinding(id: 550, pid: 41000, bundle: "test.owner")
+    let windows: [Controller.StatusWindow] = [(peer, frame(1), false)]
+    #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try Controller.returnObstacles(source: frame(0), right: frame(2), windows: windows, hasLeft: false)
+    }
+    #expect(try Controller.returnObstacles(source: frame(0), right: frame(2), windows: windows, hasLeft: true).count == 1)
+  }
+
+  @Test("An occupied return edge needs the verified neighbor on the original side",
+    arguments: ["before", "after", "divider", "gone", "unmeasured", "reappeared", "otherRow", "two", "crossedOne"])
+  func reservedReturnEdge(_ variant: String) {
+    typealias Controller = NativeMenuBarController
+    let left = ItemFrame(x: -800, y: 0, width: 34, height: 37)
+    let first = Controller.StatusWindowBinding(id: 550, pid: 41000, bundle: "test.owner")
+    let second = Controller.StatusWindowBinding(id: 650, pid: 41200, bundle: nil)
+    let pair = ["two", "crossedOne"].contains(variant)
+    let remaining: Set<UInt32> = ["gone", "reappeared"].contains(variant) ? [] : pair ? [550, 650] : [550]
+    var windows: [Controller.StatusWindow] = []
+    if !["gone", "unmeasured"].contains(variant) {
+      windows.append((first, ItemFrame(x: variant == "after" ? -836 : -764,
+        y: variant == "otherRow" ? -1117 : 0, width: 34, height: 37), false))
+    }
+    if pair {
+      windows.append((second, ItemFrame(x: variant == "two" ? -728 : -836, y: 0, width: 34, height: 37), false))
+    }
+    let allowed = Controller.returnEdgeIsClear(destination: left, afterLeft: !["divider", "gone"].contains(variant),
+      reserved: [550, 650], remaining: remaining, originalRow: [first, second], windows: windows)
+    #expect(allowed == ["before", "gone", "two"].contains(variant))
+  }
+
+  @Test("A replacement in an occupied return gap cannot be crossed when its window number changes",
+    arguments: ["right", "divider", "left", "afterLeft", "afterRight", "known", "reused", "otherRow",
+      "panel", "partial", "none", "clear"])
+  func replacementReturnEdge(_ variant: String) {
+    typealias Controller = NativeMenuBarController
+    let edge = ItemFrame(x: -700, y: 0, width: variant == "divider" ? 1730 : 34, height: 37)
+    let known = Controller.StatusWindowBinding(id: 640, pid: 41200, bundle: "test.opaque")
+    let replacement = Controller.StatusWindowBinding(
+      id: ["known", "reused"].contains(variant) ? known.id : 651,
+      pid: variant == "reused" ? 41201 : known.pid, bundle: known.bundle)
+    let frame = ItemFrame(x: ["afterLeft", "afterRight"].contains(variant) ? -658 : -743,
+      y: variant == "otherRow" ? -1117 : 0, width: 34, height: variant == "panel" ? 220 : 37)
+    let afterLeft = ["left", "afterLeft", "partial"].contains(variant)
+    var windows: [Controller.StatusWindow] = variant == "none" ? [] : [(replacement, frame, false)]
+    let remaining: Set<UInt32> = variant == "partial" ? [660] : []
+    if variant == "partial" {
+      windows.append((.init(id: 660, pid: 41300, bundle: nil),
+        ItemFrame(x: -655, y: 0, width: 34, height: 37), false))
+    }
+    let clear = Controller.returnEdgeIsClear(destination: edge, afterLeft: afterLeft,
+      reserved: variant == "clear" ? [] : [650, 660], remaining: remaining, originalRow: [known], windows: windows)
+    #expect(clear == !["right", "divider", "left", "reused", "partial"].contains(variant))
+  }
+
+  @Test("A reserved left edge stays first when the spacer exits or changes ID",
+    arguments: ["original", "gone", "visible", "reused", "rightBlocked"])
+  func reservedReturnNeighbor(_ variant: String) throws {
+    typealias Controller = NativeMenuBarController
+    let source = Controller.StatusWindowBinding(id: 10, pid: 41000, bundle: "test.owner")
+    let left = Controller.StatusWindowBinding(id: 11, pid: 41001, bundle: "test.left")
+    let right = Controller.StatusWindowBinding(id: 12, pid: 41002, bundle: "test.right")
+    var current = [source, right]
+    if variant == "reused" {
+      current.append(.init(id: left.id, pid: 41101, bundle: left.bundle))
+    } else if variant != "gone" {
+      current.append(left)
+    }
+    let anchor = try Controller.restorationAnchor(source: source, preferred: right, boundary: nil,
+      current: current, preferredIsHidden: variant != "rightBlocked", preferAlternate: true,
+      alternate: left, alternateIsInSection: { _ in variant != "visible" })
+    #expect(anchor == (["original", "rightBlocked"].contains(variant) ? left : right))
+  }
 
   @Test("A login separator request accounts for the observed gap to protected items")
   func separatorPositionClosesLoginGap() {
@@ -420,6 +532,54 @@ struct NativeGeometryTests {
     #expect(!NativeMenuBarController.preservesSourceIdentity(original: original, current: missingWindow))
   }
 
+  @Test("A cached Dropdown selection follows only an unchanged copy on a verified row switch",
+    arguments: ["same", "shift", "renamed", "relaunch", "unbound", "lost", "missing", "replacement",
+      "notSwitched", "copy", "newCopy", "newOwner", "resized", "aligned", "overlap", "third", "wrongFrame",
+      "visible", "duplicate", "changedCopy", "reordered"])
+  func cachedProxySelection(_ scenario: String) throws {
+    let bundle = "example.single"
+    func item(_ window: UInt32?, y: Double, x: Double = -900, pid: Int32 = 100,
+      name: String? = nil, visible: Bool = false) throws -> ClassifiedSourceItem {
+      try #require(IdentityAssessor().classify([observation(bundle: bundle, x: x, y: y,
+        isOnscreen: visible, window: window, identifier: name, pid: pid)]).first)
+    }
+    func binding(_ id: UInt32, y: Double = 0, x: Double = -900, pid: Int32 = 100,
+      width: Double = 24) -> StatusWindowState {
+      .init(processIdentifier: pid, windowIdentifier: id,
+        frame: .init(x: x, y: y, width: width, height: 24), isOnscreen: false)
+    }
+    let y: Double = scenario == "aligned" ? 0 : scenario == "overlap" ? -12 : -1080
+    var before = [binding(10), binding(20, y: y)]
+    var after = before
+    let original = try item(scenario == "unbound" ? nil : 10, y: 0)
+    var next = try item(20, y: y)
+    var retry = true
+    switch scenario {
+    case "same": next = original
+    case "shift": next = try item(10, y: 0, x: -838)
+    case "renamed": next = try item(10, y: 0, name: "other")
+    case "relaunch": next = try item(10, y: 0, pid: 101)
+    case "lost": next = try item(nil, y: 0)
+    case "missing": after.removeFirst()
+    case "replacement": next = try item(20, y: 0); retry = false
+    case "notSwitched": retry = false
+    case "newCopy": before.removeLast()
+    case "newOwner": after[1] = binding(20, y: y, pid: 101)
+    case "resized": after[0] = binding(10, width: 36)
+    case "third": before.append(binding(30, y: y, x: -820)); after = before
+    case "wrongFrame": next = try item(20, y: y, x: -820)
+    case "visible": next = try item(20, y: y, visible: true)
+    case "duplicate": before.append(binding(10)); after = before
+    case "changedCopy": next = try item(20, y: y, name: "other")
+    case "reordered": after.reverse()
+    default: break
+    }
+    let allowed = NativeMenuBarController.preservesProxySelection(original: original, current: next,
+      beforeRowChange: retry ? before : nil, afterRowChange: after)
+    #expect(allowed == ["same", "shift", "copy", "reordered"].contains(scenario))
+    #expect(NativeMenuBarController.preservesProxySelection(original: next, current: next) == (scenario != "lost"))
+  }
+
   @Test("Stable AX sibling keys survive window replacement but never process replacement")
   func preservesAXSiblingIdentity() throws {
     func sibling(window: UInt32, pid: Int32) throws -> ClassifiedSourceItem {
@@ -431,6 +591,8 @@ struct NativeGeometryTests {
     }
     let original = try sibling(window: 10, pid: 100)
     #expect(NativeMenuBarController.preservesSourceIdentity(
+      original: original, current: try sibling(window: 20, pid: 100)))
+    #expect(NativeMenuBarController.preservesProxySelection(
       original: original, current: try sibling(window: 20, pid: 100)))
     #expect(!NativeMenuBarController.preservesSourceIdentity(
       original: original, current: try sibling(window: 20, pid: 200)))
@@ -938,6 +1100,52 @@ struct NativeGeometryTests {
     }
   }
 
+  @Test("A saved hidden window can lose its AX binding during the final row shift")
+  func finalConcealmentLosesBindings() throws {
+    let divider = ItemFrame(x: 1124, y: 7.5, width: 2, height: 22)
+    let safe = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    let assessor = IdentityAssessor()
+    let keys: Set = ["example.one", "example.two", "example.three"]
+    let owners = keys.sorted()
+    let before = assessor.classify(owners.enumerated().map { index, owner in
+      observation(bundle: owner, x: 1004 + Double(index) * 37, y: 6.5, width: 36,
+        isOnscreen: true, window: UInt32(10 + index), pid: Int32(100 + index))
+    })
+    var split = [RawSourceItemObservation]()
+    for item in before {
+      let old = item.observation
+      let owner = try #require(old.bundleIdentifier)
+      let x = try #require(old.frame?.x)
+      split.append(observation(bundle: owner, x: x, y: 7.5, width: 36, role: "UnverifiedStatusWindow",
+        isOnscreen: true, window: old.statusWindowIdentifier, pid: old.processIdentifier))
+      split.append(observation(bundle: owner, x: x + 48, y: 6.5, width: 36, pid: old.processIdentifier))
+    }
+    func validate(_ items: [ClassifiedSourceItem], previous: [ClassifiedSourceItem]) throws {
+      try NativeMenuBarController.validateConcealment(items, allowedKeys: keys, boundary: divider,
+        safeFrame: safe, previousItems: previous)
+    }
+    let shifted = assessor.classify(split)
+    #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try validate(shifted, previous: before)
+    }
+    try validate(before, previous: before)
+    // A repeat without an intervening verified binding, a new window, or an
+    // independent protected obstacle must still stop automatic recovery.
+    let extra = observation(bundle: "com.apple.fixed", x: 970, y: 6.5, isOnscreen: true, window: 99, pid: 200)
+    var changed = split
+    changed[0] = observation(bundle: owners[0], x: 1004, y: 7.5, width: 36, role: "UnverifiedStatusWindow",
+      isOnscreen: true, window: 99, pid: 100)
+    for (items, previous) in [(shifted, shifted), (assessor.classify(changed), before),
+      (assessor.classify(split + [extra]), before)] {
+      do {
+        try validate(items, previous: previous)
+        Issue.record("An unverified obstacle cannot authorize hiding")
+      } catch {
+        #expect(NativeMenuBarController.diagnosticReason(error) == .unsafeConcealment)
+      }
+    }
+  }
+
   @Test("A confirmed unsafe item stops final concealment even beside unknown geometry",
     arguments: [false, true])
   func finalConcealmentPrioritizesConfirmedSafety(unknownFirst: Bool) throws {
@@ -970,6 +1178,44 @@ struct NativeGeometryTests {
 
     #expect(NativeMenuBarController.verifiedConcealmentBaseline(before: before, after: after,
       items: items, concealedSources: ["example.hidden": 100]) == (mirrorRemainsVisible ? nil : after))
+  }
+
+  @Test("Losing a measured row cannot clear an onscreen mirror reported as a protected window",
+    arguments: [false, true])
+  func alignedMirrorLosesRow(stalePrimaryFlag: Bool) throws {
+    let owner = "example.hidden"
+    let divider = ItemFrame(x: -790, y: 0, width: 1922, height: 24)
+    let other = ItemFrame(x: 1728, y: 0, width: 1920, height: 24)
+    let source = observation(bundle: owner, x: -1020, isOnscreen: stalePrimaryFlag, window: 10)
+    let primary = StatusWindowState(processIdentifier: 100, windowIdentifier: 10,
+      frame: try #require(source.frame), isOnscreen: stalePrimaryFlag)
+    let frame = ItemFrame(x: 1830, y: 0, width: 24, height: 24)
+    let expected = NativeMenuBarController.StatusWindowBinding(id: 11, pid: 100, bundle: owner)
+    var previous = Set<NativeMenuBarController.StatusWindowBinding>()
+    for row in [other, nil, nil, other] {
+      // Both displays start at y=0. The scanner includes the unbound copy
+      // alongside the sole AX item, even while the primary is offscreen.
+      let copy = StatusWindowObservation(processIdentifier: 100, windowIdentifier: 11,
+        frame: frame, isOnscreen: true, menuBarRow: row)
+      let fallback = try #require(unrepresentedStatusWindows([copy], comparedTo: [source]).first)
+      let items = IdentityAssessor().classify([source, observation(bundle: owner, x: fallback.frame.x,
+        role: "UnverifiedStatusWindow", isOnscreen: true, window: fallback.windowIdentifier)])
+      #expect(items.contains { $0.identity.persistentKey == nil && $0.manageability.status == .protected })
+      let windows = [primary, StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
+        frame: frame, isOnscreen: true, menuBarRow: row)]
+      let fresh = NativeMenuBarController.visibleHiddenMirrors(items: items, hidden: [owner],
+        windows: windows, boundary: divider)
+      #expect(fresh == (row == nil ? [] : [expected]))
+      previous = NativeMenuBarController.visibleHiddenMirrors(items: items, hidden: [owner],
+        windows: windows, boundary: divider, previous: previous)
+      #expect(previous == [expected])
+      #expect(NativeMenuBarController.visibleHiddenMirrors(items: items, hidden: [owner],
+        windows: nil, boundary: divider, previous: previous) == [expected])
+      // If AX starts addressing the copy itself, it is no longer a mirror.
+      let active = IdentityAssessor().classify([observation(bundle: owner, x: frame.x, isOnscreen: true, window: 11)])
+      #expect(NativeMenuBarController.visibleHiddenMirrors(items: active, hidden: [owner],
+        windows: windows, boundary: divider, previous: previous).isEmpty)
+    }
   }
 
   @Test("A mixed-placement owner cannot certify an unbound visible mirror")

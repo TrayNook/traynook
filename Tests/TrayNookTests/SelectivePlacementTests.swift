@@ -98,6 +98,156 @@ struct SelectivePlacementTests {
     #expect(system.manageability.status == .protected)
   }
 
+  @Test("A second process cannot share a singleton placement at posting",
+    arguments: [false, true], [false, true])
+  func conflictingDragWindow(recovered: Bool, visible: Bool) {
+    typealias Window = NativeMenuBarController.StatusWindow
+    let bundle = "example.source"
+    let source: Window = (.init(id: 10, pid: 100, bundle: bundle),
+      ItemFrame(x: 1180, y: 0, width: 24, height: 24), true)
+    func conflicts(_ pid: Int32, _ owner: String?, key: String = bundle) -> Bool {
+      let peer: Window = (.init(id: 11, pid: pid, bundle: owner),
+        ItemFrame(x: visible ? 1190 : -1740, y: -900, width: 24, height: 24), visible)
+      return NativeMenuBarController.hasConflictingDragWindow(source.binding, key: key,
+        live: [peer, source], requireSingleWindow: recovered)
+    }
+    #expect(conflicts(200, bundle))
+    #expect(conflicts(100, bundle) == recovered)
+    #expect(conflicts(100, nil) == recovered)
+    #expect(!conflicts(200, "example.other"))
+    #expect(!conflicts(200, nil))
+    #expect(!conflicts(200, bundle, key: "example.source#ax:timer"))
+    #expect(!conflicts(200, bundle, key: "example.source#w1"))
+  }
+
+  @Test("A promotion rechecks its AX binding and source windows across displays before pressing",
+    arguments: ["single", "stable", "unrelated", "new", "removed", "shift", "resize", "visible",
+      "reused", "replacement", "rival", "previousRival", "ambiguous", "unbound", "missing"])
+  func promotionSourceWindows(_ scenario: String) {
+    typealias Window = NativeMenuBarController.StatusWindow
+    let bundle = "example.source"
+    let source: Window = (.init(id: 10, pid: 100, bundle: bundle),
+      ItemFrame(x: -1600, y: 0, width: 24, height: 24), false)
+    let selected = item(bundle, x: -1600, onscreen: false,
+      window: scenario == "ambiguous" ? nil : (scenario == "unbound" ? 11 : 10))
+    func peer(_ id: UInt32 = 11, pid: Int32 = 100, owner: String = bundle) -> Window {
+      (.init(id: id, pid: pid, bundle: owner), ItemFrame(x: -1650, y: -900, width: 24, height: 24), false)
+    }
+    var before = [source, peer()]
+    var live = [peer(), source]
+    switch scenario {
+    case "single": before = [source]; live = [source]
+    case "unrelated": live.append(peer(12, pid: 200, owner: "example.other"))
+    case "new": before = [source]
+    case "removed": live = [source]
+    case "shift": live[0].frame = ItemFrame(x: -1620, y: -900, width: 24, height: 24)
+    case "resize": live[0].frame = ItemFrame(x: -1650, y: -900, width: 34, height: 24)
+    case "visible": live[0].isOnscreen = true
+    case "reused": live[0] = peer(pid: 200, owner: "example.other")
+    case "replacement": live[0] = peer(12)
+    case "rival": live.append(peer(12, pid: 200))
+    case "previousRival": before.append(peer(12, pid: 200))
+    case "missing": before = [peer()]; live = before
+    default: break
+    }
+    let allowed = NativeMenuBarController.promotionSourceStillMatches(source.binding, item: selected,
+      before: before, live: live)
+    #expect(allowed == ["single", "stable", "unrelated"].contains(scenario))
+  }
+
+  @Test("A promotion rebinds the selected AX frame and checks the row again before lifting",
+    arguments: ["stable", "otherWindow", "otherRow", "missing", "resized", "unbound", "ambiguous",
+      "replaced", "visible", "anchor", "cancelled"], [false, true])
+  func recheckPromotion(_ event: String, second: Bool) async throws {
+    typealias Window = NativeMenuBarController.StatusWindow
+    let bundle = "example.source"
+    let y: Double = second ? -1117 : 0
+    let source = item(bundle, x: -900, y: y + 6.5, onscreen: false, window: event == "unbound" ? nil : 10)
+    let original = try #require(source.observation.frame)
+    let selected: Window = (.init(id: 10, pid: 100, bundle: bundle),
+      ItemFrame(x: -900, y: y, width: 24, height: 37), false)
+    let peer: Window = (.init(id: 11, pid: 100, bundle: bundle),
+      ItemFrame(x: event == "ambiguous" ? -900 : -830, y: y, width: 24, height: 37), false)
+    let anchor: Window = (.init(id: 12, pid: 200, bundle: "example.peer"),
+      ItemFrame(x: 1200, y: y, width: 24, height: 37), true)
+    var live = [anchor, peer, selected]
+    var reads = [String]()
+    do {
+      let windows = try await NativeMenuBarController.recheckPromotion(source.observation, row: [selected, peer, anchor],
+        safeFrame: ItemFrame(x: 956, y: y, width: 772, height: 37),
+        readFrame: {
+          reads.append("AX")
+          await Task.yield()
+          switch event {
+          case "otherWindow": return ItemFrame(x: -830, y: original.y, width: 24, height: 24)
+          case "otherRow": return ItemFrame(x: -900, y: second ? 6.5 : -1110.5, width: 24, height: 24)
+          case "resized": return ItemFrame(x: -900, y: original.y, width: 26, height: 24)
+          case "missing": throw NativeMenuActionError.inventoryUnavailable
+          case "cancelled": throw CancellationError()
+          case "replaced": live[2].binding = .init(id: 10, pid: 201, bundle: bundle)
+          case "visible": live[2].isOnscreen = true
+          case "anchor": live[0].frame = ItemFrame(x: 1176, y: y, width: 24, height: 37)
+          default: break
+          }
+          return original
+        }, readWindows: { reads.append("row"); return live })
+      #expect(windows.map(\.binding) == live.map(\.binding))
+      #expect(event == "stable")
+    } catch is CancellationError {
+      #expect(event == "cancelled")
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(event != "stable" && event != "cancelled")
+    }
+    let checksRow = ["stable", "replaced", "visible", "anchor"].contains(event)
+    #expect(reads == (checksRow ? ["AX", "row"] : ["AX"]))
+  }
+
+  @Test("Hiding rechecks the verified visible source before taking a new drag origin",
+    arguments: [false, true])
+  func recheckHideSource(compact: Bool) {
+    typealias Window = NativeMenuBarController.StatusWindow
+    func window(_ id: UInt32, x: Double, visible: Bool = true, pid: Int32 = 100) -> Window {
+      (.init(id: id, pid: pid, bundle: "example.\(pid)"),
+        ItemFrame(x: x, y: 0, width: 24, height: 24), visible)
+    }
+    let source = window(10, x: 1180)
+    let peer = window(20, x: 1230, pid: 200)
+    let landed = window(10, x: compact ? 960 : -1700, visible: compact)
+    func matches(_ live: [Window]) -> Bool {
+      NativeMenuBarController.hideSourceStillMatches(source.binding, verifiedRow: [source, peer],
+        live: live, row: safe)
+    }
+    #expect(matches([peer, source]))
+    #expect(!matches([landed, peer]))
+    #expect(!matches([window(10, x: 1180, visible: false), peer]))
+    #expect(!matches([window(10, x: 1180, pid: 400), peer]))
+    #expect(!matches([source, peer, window(30, x: 1180, pid: 300)]))
+    #expect(!NativeMenuBarController.hideSourceStillMatches(source.binding, verifiedRow: [peer],
+      live: [peer], row: safe))
+  }
+
+  @Test("A return waits if the destination crosses the launcher or a neighbour enters the gap")
+  func recheckReturnDestination() {
+    typealias Window = NativeMenuBarController.StatusWindow
+    func window(_ id: UInt32, x: Double, y: Double = 0, visible: Bool = true, pid: Int32 = 200) -> Window {
+      (.init(id: id, pid: pid, bundle: "example.peer"),
+        ItemFrame(x: x, y: y, width: 24, height: 24), visible)
+    }
+    let anchor = window(20, x: 1180)
+    let launcher = window(30, x: 1250, pid: 300)
+    let previous = [window(10, x: -1600, visible: false), anchor, launcher]
+    func matches(_ live: [Window]) -> Bool {
+      NativeMenuBarController.returnDestinationStillMatches(previous, live: live, row: safe)
+    }
+    #expect(matches([launcher, anchor, window(40, x: 1140, y: -900), window(50, x: -1500, visible: false)]))
+    #expect(!matches([window(20, x: 1330), launcher]))
+    #expect(!matches([window(20, x: 1180, visible: false), launcher]))
+    #expect(!matches([window(20, x: 1180, pid: 400), launcher]))
+    #expect(!matches([anchor, window(30, x: 1140, pid: 300)]))
+    #expect(!matches([anchor, launcher, window(40, x: 1140)]))
+    #expect(!matches([anchor]))
+  }
+
   @Test("Clipped, hidden, unrelated-row, and source windows cannot become the visible anchor")
   func rejectsUnsafeAnchors() {
     let source = item("example.source", x: 1040)
@@ -108,6 +258,22 @@ struct SelectivePlacementTests {
       item("example.cutoff", x: 895), visible]
     #expect(anchor(candidates, excluding: source)?.observation.runtimeID == visible.observation.runtimeID)
     #expect(anchor([source], excluding: source) == nil)
+  }
+
+  @Test("A late clipped return follows landed peers but stops at a protected neighbour or the launcher")
+  func lateClippedAnchor() throws {
+    let source = item("example.middle", x: -1600, onscreen: false, window: 10)
+    let left = item("example.left", x: 1040, window: 20)
+    let right = item("example.right", x: 1180, window: 30)
+    let system = item("com.apple.controlcenter", x: 1110, window: 40)
+    let beyond = item("example.beyond", x: 1330, window: 50)
+    let placement = NativeMenuBarController.VisiblePlacement.afterClippedPeers(["example.left"])
+    let candidates = [right, source, left]
+    #expect(try explicitAnchor(placement, items: candidates, source: source) == right)
+    #expect(try explicitAnchor(placement, items: candidates + [system], source: source) == system)
+    #expect(try explicitAnchor(placement, items: [source, left, beyond], source: source) == nil)
+    #expect(try explicitAnchor(placement, items: [source, right], source: source) == right)
+    #expect(try explicitAnchor(.leftmost, items: candidates, source: source) == left)
   }
 
   @Test("Explicit preview destinations preserve the requested system or app anchor and terminal slot")
@@ -154,7 +320,8 @@ struct SelectivePlacementTests {
   private func explicitAnchor(_ placement: NativeMenuBarController.VisiblePlacement,
     items: [ClassifiedSourceItem], source: ClassifiedSourceItem) throws -> ClassifiedSourceItem? {
     try NativeMenuBarController.visiblePlacementAnchor(for: placement, in: items,
-      excluding: source.observation.runtimeID, boundary: boundary, safeFrame: safe, displayFrame: display)
+      excluding: source.observation.runtimeID, boundary: boundary,
+      launcher: ItemFrame(x: 1250, y: 0, width: 24, height: 24), safeFrame: safe, displayFrame: display)
   }
 
   private func item(_ bundle: String, x: Double, y: Double = 0, onscreen: Bool = true,

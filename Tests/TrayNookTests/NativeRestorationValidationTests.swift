@@ -144,7 +144,7 @@ struct NativeRestorationValidationTests {
             return frame
           }, onStateChanged: { stateChanges += 1 })
         return try #require(verified.state.first).frame
-      }, move: {
+      }, interruptedByDisplay: { false }, move: {
         returnPosts += 1
         pending = false
       })
@@ -157,6 +157,53 @@ struct NativeRestorationValidationTests {
 
     #expect(attempts == 2 && idleChecks == 2 && stateChanges == 1)
     #expect(returnPosts == 1 && activationCount == 1 && !pending)
+  }
+
+  @Test("A display change cancels only the relay and a settled emergency release needs no second drag",
+    arguments: [false, true])
+  func interruptedReturnRelay(releaseLanded: Bool) async throws {
+    var pending = true
+    var restored = false
+    var attempts = 0, drags = 0, delays = 0, confirmations = 0
+    try await NativeMenuBarController.retrySelectedReturn(isPending: { pending }, restore: {
+      attempts += 1
+      try await NativeMenuBarController.verifySelectedReturn(restored: {
+        if restored { confirmations += 1 }
+        return restored
+      }, move: {
+        try await NativeMenuBarController.moveSelectedReturn(from: frame,
+          waitForIdle: {}, revalidate: { frame }, interruptedByDisplay: { attempts == 1 }, move: {
+            drags += 1
+            if attempts == 1 {
+              _ = try await TargetedMenuBarEventRelay.waitForDelivery(
+                delivered: { false }, cancelled: { true }, postingRejected: { false })
+            }
+            restored = true
+          })
+      }, pause: { Issue.record("The second attempt should settle immediately.") })
+      pending = false
+    }, sleep: { delay in
+      try #require(attempts == 1 && pending)
+      #expect(delay == .seconds(3))
+      delays += 1
+      restored = releaseLanded
+    })
+    #expect(attempts == 2 && delays == 1 && !pending)
+    #expect(drags == (releaseLanded ? 1 : 2))
+    #expect(confirmations == 2)
+  }
+
+  @Test("Cancelling the task or clearing the pending return prevents a relay retry",
+    arguments: [false, true])
+  func cancelledReturnRelay(cancelTask: Bool) async {
+    let task = Task { @MainActor in
+      try await NativeMenuBarController.moveSelectedReturn(from: frame,
+        waitForIdle: {}, revalidate: { frame }, interruptedByDisplay: { cancelTask }, move: {
+          if cancelTask { withUnsafeCurrentTask { $0?.cancel() } }
+          throw CancellationError()
+        })
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
   }
 
   @Test("Selected AX frames must overlap the exact current native source window")
