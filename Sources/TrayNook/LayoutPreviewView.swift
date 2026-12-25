@@ -43,18 +43,24 @@ struct LayoutPreviewView: View {
   }
 
   /// Keep one list in saved order. Revealing system and offline rows never duplicates an app.
-  func rows(in placement: Placement) -> [SavedItem] {
-    layout.items.filter { item in
-      guard let destination = displayedPlacement(item) else { return showAll && item.placement == placement }
-      return destination == placement && (showAll || !item.id.hasPrefix("com.apple."))
+  private var sections: [Placement: [SavedItem]] {
+    var result: [Placement: [SavedItem]] = [:]
+    for item in layout.items {
+      let destination = displayedPlacement(item)
+      guard showAll || (destination != nil && !item.id.hasPrefix("com.apple.")) else { continue }
+      result[destination ?? item.placement, default: []].append(item)
     }
+    return result
   }
 
+  func rows(in placement: Placement) -> [SavedItem] { sections[placement] ?? [] }
+
   var body: some View {
+    let rows = sections
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Placement.allCases) { zone in
         if zone != .menuBar { Divider() }
-        section(zone, rows: rows(in: zone))
+        section(zone, rows: rows[zone] ?? [])
       }
     }
     .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
@@ -77,8 +83,8 @@ struct LayoutPreviewView: View {
     .accessibilityIdentifier("layout-preview")
     .preference(key: SettingsHeight.self, value: SettingsHeight(dragging: dragging))
     .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.85), value: drag.draft)
-    .onPreferenceChange(PreviewIconFrames.self) { iconFrames = $0 }
-    .onPreferenceChange(PreviewZoneFrames.self) { zoneFrames = $0 }
+    .onPreferenceChange(PreviewFrames<String>.self) { iconFrames = $0 }
+    .onPreferenceChange(PreviewFrames<Placement>.self) { zoneFrames = $0 }
     .onChange(of: model.layout) { layout in
       cancelDrag()
       if let selection, !layout.items.contains(where: { $0.id == selection }) { self.selection = nil }
@@ -95,8 +101,7 @@ struct LayoutPreviewView: View {
   }
 
   private func section(_ zone: Placement, rows: [SavedItem]) -> some View {
-    let launcher = model.menuBarPreviewOrder?.launcherIndex(in: rows.map(\.id)) ?? rows.endIndex
-    return VStack(alignment: .leading, spacing: 0) {
+    VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 7) {
         Image(systemName: zone == .menuBar ? "menubar.rectangle" : zone == .dropdown ? "tray" : "eye.slash")
           .foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
@@ -113,6 +118,7 @@ struct LayoutPreviewView: View {
           .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 8).frame(minHeight: 34)
       }
       if showAll && zone == .menuBar {
+        let launcher = model.menuBarPreviewOrder?.launcherIndex(in: rows.map(\.id)) ?? rows.endIndex
         ForEach(rows[..<launcher]) { row($0, in: zone) }
         HStack(spacing: 10) {
           Image(systemName: "lock").frame(width: 14)
@@ -155,8 +161,9 @@ struct LayoutPreviewView: View {
   }
 
   private func insertionKey(at point: CGPoint, in placement: Placement) -> String? {
-    let candidates = items(in: placement).filter { $0.id != drag.key && $0.placement == placement }
-      .compactMap { item in iconFrames[item.id].map { (key: item.id, frame: $0) } }
+    let candidates = layout.items.lazy.filter {
+      $0.placement == placement && $0.id != drag.key && displayedPlacement($0) == placement
+    }.compactMap { item in iconFrames[item.id].map { (key: item.id, frame: $0) } }
     return PreviewDropTarget.insertionKey(at: point, items: candidates)
   }
 
@@ -166,7 +173,7 @@ struct LayoutPreviewView: View {
     let name = model.name(for: item.id)
     let title = PreviewLabel.title(for: item.id, name: name)
     let selected = selection == item.id && !dragging
-    let pending = model.pendingPlacementKeys.contains(item.id)
+    let pending = model.placementIsPending(item.id)
     let deferred = model.deferredPlacements.requests[item.id] != nil
     let mismatch = model.placementMismatch(item)
     let status = model.status(for: item)
@@ -237,7 +244,7 @@ struct LayoutPreviewView: View {
       if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
     }
     .background(GeometryReader { geometry in
-      Color.clear.preference(key: PreviewIconFrames.self,
+      Color.clear.preference(key: PreviewFrames<String>.self,
         value: [item.id: geometry.frame(in: .named("preview-drag"))])
     })
     .modifier(DetailReorderRow(pointer: savedReorder.pointer, dragged: savedReorder.key == item.id))
@@ -303,16 +310,9 @@ private struct RowPlacementPicker: View, Equatable {
   }
 }
 
-private struct PreviewIconFrames: PreferenceKey {
-  static let defaultValue: [String: CGRect] = [:]
-  static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-    value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-  }
-}
-
-private struct PreviewZoneFrames: PreferenceKey {
-  static let defaultValue: [Placement: CGRect] = [:]
-  static func reduce(value: inout [Placement: CGRect], nextValue: () -> [Placement: CGRect]) {
+private struct PreviewFrames<Key: Hashable>: PreferenceKey {
+  static var defaultValue: [Key: CGRect] { [:] }
+  static func reduce(value: inout [Key: CGRect], nextValue: () -> [Key: CGRect]) {
     value.merge(nextValue(), uniquingKeysWith: { _, new in new })
   }
 }
@@ -328,7 +328,7 @@ private struct PreviewDropZone: ViewModifier {
           : .clear,
         lineWidth: drag.key != nil && drag.hoveredZone == placement ? 2 : 1).allowsHitTesting(false))
       .background(GeometryReader { geometry in
-        Color.clear.preference(key: PreviewZoneFrames.self,
+        Color.clear.preference(key: PreviewFrames<Placement>.self,
           value: [placement: geometry.frame(in: .named("preview-drag"))])
       })
   }

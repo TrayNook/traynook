@@ -69,7 +69,8 @@ final class PreviewDragSession: NSObject, ObservableObject {
 
   func begin(_ key: String, layout: SavedLayout,
     commit: @escaping (String, Placement, String?) -> Bool) -> Bool {
-    guard self.key == nil, let item = layout.items.first(where: { $0.id == key }) else { return false }
+    guard self.key == nil, (try? layout.validated()) != nil,
+      let item = layout.items.first(where: { $0.id == key }) else { return false }
     original = layout
     draft = layout
     self.key = key
@@ -80,7 +81,7 @@ final class PreviewDragSession: NSObject, ObservableObject {
 
   func move(to placement: Placement, before anchor: String?) {
     guard hoveredZone != placement || destination != placement || beforeKey != anchor else { return }
-    guard let key, let next = draft?.moving(key, to: placement, before: anchor) else { return }
+    guard let key, let next = draft?.previewingMove(key, to: placement, before: anchor) else { return }
     if destination != placement { destination = placement }
     if hoveredZone != placement { hoveredZone = placement }
     beforeKey = anchor

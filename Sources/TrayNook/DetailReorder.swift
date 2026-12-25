@@ -11,30 +11,26 @@ final class DetailReorderPointer: ObservableObject {
 final class DetailReorderSession: ObservableObject {
   @Published private(set) var key: String?
   @Published private(set) var order: [String]?
-  private(set) var zone: Placement?
   let pointer = DetailReorderPointer()
   private let edgeScroll = PreviewEdgeScroll()
   private var initialY: CGFloat?
   private var original: SavedLayout?
-  private var startLane: [SavedItem] = []
+  private var startLane: [String] = []
   private var startIndex = 0
   private var currentIndex = 0
-  private var rowHeights: [String: CGFloat] = [:]
-  private var rowSpacing: CGFloat = 0
+  private var heights: [CGFloat] = []
   private var commit: (([String]) -> Void)?
 
   func begin(_ key: String, layout: SavedLayout, lane: [SavedItem], rowHeights: [String: CGFloat],
     rowSpacing: CGFloat, commit: @escaping ([String]) -> Void) -> Bool {
     guard self.key == nil, let index = lane.firstIndex(where: { $0.id == key }) else { return false }
     original = layout
-    startLane = lane
+    startLane = lane.map(\.id)
     startIndex = index
     currentIndex = index
-    self.rowHeights = rowHeights
-    self.rowSpacing = rowSpacing
+    heights = lane.map { (rowHeights[$0.id] ?? 44) + rowSpacing }
     self.commit = commit
-    zone = lane[index].placement
-    order = lane.map(\.id)
+    order = startLane
     self.key = key
     return true
   }
@@ -52,29 +48,20 @@ final class DetailReorderSession: ObservableObject {
 
   func update(translation: CGFloat) {
     guard let key else { return }
-    func height(_ item: SavedItem) -> CGFloat { (rowHeights[item.id] ?? 44) + rowSpacing }
+    let step = translation > 0 ? 1 : -1
     var desired = startIndex
     var passed: CGFloat = 0
-    if translation > 0 {
-      for index in startLane.indices where index > startIndex {
-        let height = height(startLane[index])
-        guard translation > passed + height / 2 else { break }
-        passed += height
-        desired = index
-      }
-    } else {
-      for index in startLane.indices.reversed() where index < startIndex {
-        let height = height(startLane[index])
-        guard -translation > passed + height / 2 else { break }
-        passed += height
-        desired = index
-      }
+    while heights.indices.contains(desired + step) {
+      let height = heights[desired + step]
+      guard abs(translation) > passed + height / 2 else { break }
+      passed += height
+      desired += step
     }
-    let offset = translation - (translation > 0 ? passed : -passed)
+    let offset = translation - CGFloat(step) * passed
     if pointer.offset != offset { pointer.offset = offset }
     guard desired != currentIndex else { return }
     currentIndex = desired
-    var keys = startLane.map(\.id)
+    var keys = startLane
     keys.remove(at: startIndex)
     keys.insert(key, at: desired)
     order = keys
@@ -83,7 +70,7 @@ final class DetailReorderSession: ObservableObject {
   func finish(currentLayout: SavedLayout) {
     let keys = order
     let commit = self.commit
-    let changed = currentLayout == original && keys != startLane.map(\.id)
+    let changed = currentLayout == original && keys != startLane
     cancel()
     if changed, let keys { commit?(keys) }
   }
@@ -94,7 +81,7 @@ final class DetailReorderSession: ObservableObject {
     guard key != nil else { return }
     key = nil
     order = nil
-    zone = nil
+    heights = []
     original = nil
     startLane = []
     commit = nil

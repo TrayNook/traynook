@@ -12,6 +12,20 @@ struct PreviewDragSessionTests {
     SavedItem(id: "example.hidden", placement: .alwaysHidden),
   ])
 
+  @Test("An invalid layout cannot start a draft, and stale anchors leave it untouched")
+  func validatesDrag() {
+    let session = PreviewDragSession()
+    var invalid = layout
+    invalid.items.append(layout.items[0])
+    #expect(!session.begin("example.first", layout: invalid) { _, _, _ in true })
+    #expect(session.draft == nil)
+    #expect(session.begin("example.first", layout: layout) { _, _, _ in false })
+    session.move(to: .alwaysHidden, before: "example.second")
+    #expect(session.draft == layout)
+    #expect(session.hoveredZone == nil)
+    #expect(session.drop())
+  }
+
   @Test("Repeated pointer movement within a slot does not rebuild the preview")
   func repeatedHover() {
     let session = PreviewDragSession()

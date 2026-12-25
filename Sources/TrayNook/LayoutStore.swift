@@ -43,25 +43,29 @@ struct SavedLayout: Codable, Equatable {
     items.insert(SavedItem(id: id, placement: placement), at: index ?? items.endIndex)
   }
 
-  /// A preview draft changes only the dragged item; unrelated saved items,
-  /// including ones that are not running, keep their relative order.
   func moving(_ key: String, to placement: Placement, before anchor: String? = nil) -> Self? {
-    guard (try? validated()) != nil, let source = items.first(where: { $0.id == key }) else { return nil }
-    if anchor == key { return source.placement == placement ? self : nil }
-    if let anchor, !items.contains(where: { $0.id == anchor && $0.placement == placement }) { return nil }
+    guard (try? validated()) != nil else { return nil }
+    return previewingMove(key, to: placement, before: anchor)
+  }
 
-    let originalLane = items.filter { $0.placement == placement }.map(\.id)
-    var destinationLane = originalLane.filter { $0 != key }
-    let position = anchor.flatMap { destinationLane.firstIndex(of: $0) } ?? destinationLane.endIndex
-    destinationLane.insert(key, at: position)
-    if source.placement == placement && destinationLane == originalLane { return self }
+  /// A drag starts with a validated layout and only moves existing IDs.
+  /// Compare the next row in this lane so a no-op preserves interleaved rows.
+  func previewingMove(_ key: String, to placement: Placement, before anchor: String?) -> Self? {
+    guard let source = items.firstIndex(where: { $0.id == key }) else { return nil }
+    if anchor == key { return items[source].placement == placement ? self : nil }
+    if items[source].placement == placement,
+      items[(source + 1)...].first(where: { $0.placement == placement })?.id == anchor { return self }
 
     var next = self
-    next.items.removeAll { $0.id == key }
-    let index = anchor.flatMap { target in next.items.firstIndex { $0.id == target } }
-      ?? next.items.lastIndex(where: { $0.placement == placement }).map { $0 + 1 }
-      ?? next.items.endIndex
-    next.items.insert(SavedItem(id: key, placement: placement), at: index)
+    next.items.remove(at: source)
+    let destination: Int
+    if let anchor {
+      guard let index = next.items.firstIndex(where: { $0.id == anchor && $0.placement == placement }) else { return nil }
+      destination = index
+    } else {
+      destination = next.items.lastIndex { $0.placement == placement }.map { $0 + 1 } ?? next.items.endIndex
+    }
+    next.items.insert(SavedItem(id: key, placement: placement), at: destination)
     return next
   }
 

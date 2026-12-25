@@ -48,6 +48,7 @@ final class AppModel: ObservableObject {
   }
   @Published private var pendingPlacements: [String: PlacementBacklog.Request] = [:]
   var pendingPlacementKeys: Set<String> { Set(pendingPlacements.keys) }
+  func placementIsPending(_ key: String) -> Bool { pendingPlacements[key] != nil }
   @Published private(set) var deferredPlacements = PlacementBacklog()
   private var placementOperationRunning = false
   private var placementStatuses: [String: String] = [:]
@@ -346,14 +347,13 @@ final class AppModel: ObservableObject {
   func canActivate(_ item: ClassifiedSourceItem) -> Bool {
     guard permissionGranted, !recoveryRequired, !sessionSuspended, !busy, !observingMenu,
       isManageable(item), let key = item.identity.persistentKey,
-      layout.items.contains(where: { $0.id == key && $0.placement == .dropdown }),
-      let current = liveItem(key) else { return false }
+      let current = dropdownBindings[key]?.item else { return false }
     return NativeMenuBarController.preservesProxySelection(original: item, current: current)
   }
   func canEditPlacement(_ key: String) -> Bool {
     layoutAvailable && scanComplete && !observingMenu
       && (!busy || (placementOperationRunning && operationTask?.isCancelled == false))
-      && !pendingPlacementKeys.contains(key)
+      && !placementIsPending(key)
   }
 
   func canChoosePlacement(for saved: SavedItem) -> Bool {
@@ -370,7 +370,8 @@ final class AppModel: ObservableObject {
 
   /// Saved identities are `bundle` or `bundle#discriminator`; see IdentityAssessor.
   nonisolated static func bundle(ofKey key: String) -> String {
-    String(key.prefix { $0 != "#" })
+    guard let separator = key.firstIndex(of: "#") else { return key }
+    return String(key[..<separator])
   }
 
   func liveItem(_ key: String) -> ClassifiedSourceItem? {
@@ -459,12 +460,11 @@ final class AppModel: ObservableObject {
   }
 
   func status(for saved: SavedItem) -> String {
-    if pendingPlacementKeys.contains(saved.id) { return L("Saved · Moving…") }
+    if placementIsPending(saved.id) { return L("Saved · Moving…") }
     if deferredPlacements.requests[saved.id] != nil {
       return deferredPlacements.paused ? L("Saved · Paused") : L("Saved · Waiting for idle input")
     }
-    if placementOperationRunning, !pendingPlacementKeys.contains(saved.id),
-      let status = placementStatuses[saved.id] { return status }
+    if placementOperationRunning, let status = placementStatuses[saved.id] { return status }
     guard let item = liveItem(saved.id) else {
       let bundle = Self.bundle(ofKey: saved.id)
       if inventory.windowOnlyBundles.contains(bundle) { return L("Protected — kept visible") }
@@ -2377,7 +2377,7 @@ final class AppModel: ObservableObject {
       self.automaticPlacementKeys.removeAll()
     }) {
       var warnings: [String] = []
-      while !self.pendingPlacementKeys.isEmpty {
+      while !self.pendingPlacements.isEmpty {
         try Task.checkCancellation()
         let keys = self.pendingPlacementKeys
         let automatic = self.automaticPlacementKeys
@@ -2441,7 +2441,7 @@ final class AppModel: ObservableObject {
                     dragStarted: dragRevision != self.native.targetedDragRevision)
                 }
                 throw CancellationError()
-              } catch let error as NativeMenuActionError {
+              } catch {
                 self.recordOperationFailure(error, context: "placement",
                   affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
                 if automatic.contains(saved.id),
@@ -2451,11 +2451,7 @@ final class AppModel: ObservableObject {
                   failedSource = nil
                   return false
                 }
-                throw error
-              }
-              catch {
-                self.recordOperationFailure(error, context: "placement",
-                  affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
+                if error is NativeMenuActionError { throw error }
                 throw AppError.message("\(self.name(for: saved.id)): \(error.localizedDescription)")
               }
               if let index = self.items.firstIndex(where: { $0.identity.persistentKey == saved.id }) {
@@ -2525,9 +2521,7 @@ final class AppModel: ObservableObject {
   static func canApplyPlacementsIndividually(keys: Set<String>, layout: SavedLayout,
     concealed: Bool, hasPendingActivation: Bool) -> Bool {
     guard concealed, !hasPendingActivation, !keys.isEmpty else { return false }
-    return keys.allSatisfy { key in
-      layout.items.contains { $0.id == key }
-    }
+    return keys.isSubset(of: layout.items.lazy.map(\.id))
   }
 
   static func shouldRetryPlacement(after error: Error) -> Bool {
@@ -2712,14 +2706,10 @@ final class AppModel: ObservableObject {
         markFailure(.init(.sourcePlacement))
         do { try await self.native.move(item, toHidden: hidden) }
         catch is CancellationError { throw CancellationError() }
-        catch let error as NativeMenuActionError {
-          self.recordOperationFailure(error, context: "placement",
-            affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
-          throw error
-        }
         catch {
           self.recordOperationFailure(error, context: "placement",
             affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
+          if error is NativeMenuActionError { throw error }
           failedSource = item
           throw AppError.message("\(self.name(for: saved.id)): \(error.localizedDescription)")
         }
@@ -3511,7 +3501,7 @@ final class AppModel: ObservableObject {
       pendingActivationBundle: native.pendingActivationBundleIdentifier,
       panelWatch: panelWatch != nil, dropdownShown: dropdownShown,
       diagnosticHistoryEnabled: diagnosticHistory.url != nil,
-      pendingPlacementCount: pendingPlacementKeys.count + deferredPlacements.requests.count,
+      pendingPlacementCount: pendingPlacements.count + deferredPlacements.requests.count,
       automaticPlacementCount: automaticPlacementKeys.count,
       pendingPlacementBundles: pendingPlacementKeys.union(deferredPlacements.requests.keys).map(Self.bundle(ofKey:)),
       automaticPlacementBundles: automaticPlacementKeys.map(Self.bundle(ofKey:)),
