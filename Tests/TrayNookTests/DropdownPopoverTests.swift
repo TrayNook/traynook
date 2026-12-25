@@ -44,6 +44,22 @@ struct DropdownPopoverTests {
     #expect(elapsed == (reason == "expired" ? .seconds(1) : .milliseconds(10)))
   }
 
+  @Test("A replaced Dropdown request stops at the next presentation step",
+    arguments: ["before", "size", "show", "focus", "failedFocus", "current"])
+  func interruptedPresentation(_ event: String) {
+    var current = event != "before"
+    var steps: [String] = []
+    func step(_ name: String) {
+      steps.append(name)
+      if event == name { current = false }
+    }
+    let presented = NSPopover.presentDropdown(shouldPresent: { current }, size: { step("size") },
+      show: { step("show") }, focus: { step("focus"); return event != "failedFocus" })
+    let expected = ["before": 0, "size": 1, "show": 2][event] ?? 3
+    #expect(steps == Array(["size", "show", "focus"].prefix(expected)))
+    #expect(presented == (event == "current"))
+  }
+
   @Test("Escape down and repeats stay local until release dismisses the dropdown")
   func escapeRelease() throws {
     var session = DropdownEscapeSession()

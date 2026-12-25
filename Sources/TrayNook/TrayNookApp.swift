@@ -182,7 +182,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       addMenuItem(menu, updates.hasReminder ? L("Update Available…") : L("Check for Updates…"), #selector(checkForUpdates))
       menu.items.last?.isEnabled = updates.canCheckForUpdates
       if let action = model.visibilityAction {
-        addMenuItem(menu, action.title, action == .resume ? #selector(resumeLayout) : #selector(revealItems))
+        addMenuItem(menu, action.title, #selector(performVisibilityAction(_:)))
+        menu.items.last?.representedObject = action
         menu.items.last?.isEnabled = action != .resume || model.canApplyLayout
       }
       menu.addItem(.separator())
@@ -211,7 +212,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       let width = min(700, (button.window?.screen?.visibleFrame.width ?? 700) - 40)
       let ownsKeyboard = await self.popover.showDropdown(content: DropdownView(model: self.model, maximumWidth: width,
         focusesSettings: keyboardEntry, onDismiss: { [weak self] in self?.dismissDropdown(restoringFocus: true) }),
-        relativeTo: button, activating: true, shouldPresent: shouldPresent)
+        relativeTo: button, activating: true, shouldPresent: shouldPresent,
+        onAbandon: { [presentation = self.model.dropdownPresentation] in
+          self.model.invalidateDropdownPresentation(presentation)
+        })
       guard self.dropdownRequest == request else { return }
       guard ownsKeyboard, self.popover.isShown else {
         self.dismissDropdown(restoringFocus: shouldPresent())
@@ -294,8 +298,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  @objc private func resumeLayout() { model.performVisibilityAction(.resume) }
-  @objc private func revealItems() { model.reveal() }
+  @objc private func performVisibilityAction(_ sender: NSMenuItem) {
+    if let action = sender.representedObject as? VisibilityAction { model.performVisibilityAction(action) }
+  }
   @objc private func quit() { NSApp.terminate(nil) }
   @objc private func checkForUpdates() { updates.checkNow() }
 
@@ -353,7 +358,7 @@ extension NSPopover {
 
   @discardableResult
   func showDropdown<Content: View>(content: Content, relativeTo view: NSView, activating: Bool = false,
-    shouldPresent: () -> Bool = { true }) async -> Bool {
+    shouldPresent: () -> Bool = { true }, onAbandon: () -> Void = {}) async -> Bool {
     if activating {
       NSApp.activate(ignoringOtherApps: true)
       guard await Self.waitForDropdownActivation(isActive: { NSApp.isActive }, shouldPresent: shouldPresent)
@@ -362,11 +367,34 @@ extension NSPopover {
     guard shouldPresent(), !Task.isCancelled else { return false }
     let host = NSHostingController(rootView: content)
     contentViewController = host
-    // AppKit must position the final size before SwiftUI can grow it offscreen.
-    contentSize = host.view.fittingSize
-    show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
-    guard let window = contentViewController?.view.window else { return false }
-    window.makeKey()
-    return window.isKeyWindow
+    let presented = Self.presentDropdown(shouldPresent: {
+      shouldPresent() && !Task.isCancelled && contentViewController === host
+    }, size: {
+      // AppKit must position the final size before SwiftUI can grow it offscreen.
+      contentSize = host.view.fittingSize
+    }, show: {
+      show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+    }, focus: {
+      guard isShown, let window = host.view.window else { return false }
+      window.makeKey()
+      return isShown && window.isKeyWindow
+    })
+    if !presented, contentViewController === host {
+      // A host discarded before show has no popoverDidClose notification.
+      // An obsolete request must also clean up its own visible popover.
+      if !isShown { onAbandon() }
+      else if !shouldPresent() { performClose(nil) }
+    }
+    return presented
+  }
+
+  // Sizing, showing and making the window key can each run delegate callbacks.
+  @MainActor static func presentDropdown(shouldPresent: () -> Bool, size: () -> Void,
+    show: () -> Void, focus: () -> Bool) -> Bool {
+    guard shouldPresent() else { return false }
+    size()
+    guard shouldPresent() else { return false }
+    show()
+    return shouldPresent() && focus() && shouldPresent()
   }
 }
