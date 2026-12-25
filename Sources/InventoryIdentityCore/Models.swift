@@ -59,13 +59,13 @@ public struct RawSourceItemObservation: Codable, Equatable, Sendable {
   public let frame: ItemFrame?
   public let actions: [String]
   public let metadata: LiveAccessibilityMetadata
-  public let observedOrder: Int
+  public internal(set) var observedOrder: Int
   /// Runtime window visibility. AX geometry alone can describe an offscreen item.
-  public let isOnscreen: Bool?
+  public internal(set) var isOnscreen: Bool?
   /// Runtime window-server identity of the item's status window, when exactly
   /// one window matches. Never persisted; its creation order discriminates
   /// sibling items of one application.
-  public let statusWindowIdentifier: UInt32?
+  public internal(set) var statusWindowIdentifier: UInt32?
 
   public init(
     runtimeID: String,
@@ -96,7 +96,7 @@ public struct RawSourceItemObservation: Codable, Equatable, Sendable {
   }
 }
 
-public struct ProvisionalIdentityKey: Codable, Equatable, Hashable, Sendable {
+public struct ProvisionalIdentityKey: Equatable, Hashable, Sendable {
   public let bundleIdentifier: String
   public let discriminatorCandidate: String?
 
@@ -113,19 +113,18 @@ public struct ProvisionalIdentityKey: Codable, Equatable, Hashable, Sendable {
   }
 }
 
-public enum IdentityStatus: String, Codable, Sendable {
+public enum IdentityStatus: String, Sendable {
   case provisionalBundleIdentity
   case provisionalDiscriminator
   case ambiguous
 }
 
-public struct IdentityAssessment: Codable, Equatable, Sendable {
+public struct IdentityAssessment: Equatable, Sendable {
   public let status: IdentityStatus
   public let provisionalKey: ProvisionalIdentityKey?
   public let reason: String
-  /// The string a layout may persist for this item: the bundle identifier for
-  /// an application's only (or first) item, `bundle#discriminator` for later
-  /// siblings, nil while the item is Ambiguous. Never content-bearing.
+  /// Layouts persist only this key. Singletons use the bundle ID and siblings
+  /// use a unique AX identifier or window rank. Ambiguous items have no key.
   public let persistentKey: String?
 
   public init(
@@ -141,13 +140,13 @@ public struct IdentityAssessment: Codable, Equatable, Sendable {
   }
 }
 
-public enum ManageabilityStatus: String, Codable, Sendable {
+public enum ManageabilityStatus: String, Sendable {
   case candidate
   case requiresValidation
   case protected
 }
 
-public struct ManageabilityAssessment: Codable, Equatable, Sendable {
+public struct ManageabilityAssessment: Equatable, Sendable {
   public let status: ManageabilityStatus
   public let reason: String
 
@@ -157,7 +156,7 @@ public struct ManageabilityAssessment: Codable, Equatable, Sendable {
   }
 }
 
-public struct ClassifiedSourceItem: Codable, Equatable, Sendable {
+public struct ClassifiedSourceItem: Equatable, Sendable {
   public let observation: RawSourceItemObservation
   public let identity: IdentityAssessment
   public let manageability: ManageabilityAssessment
@@ -173,12 +172,12 @@ public struct ClassifiedSourceItem: Codable, Equatable, Sendable {
   }
 }
 
-public enum AccessibilityPermissionStatus: String, Codable, Sendable {
+public enum AccessibilityPermissionStatus: String, Sendable {
   case granted
   case denied
 }
 
-public enum InventoryScanCompleteness: String, Codable, Sendable {
+public enum InventoryScanCompleteness: String, Sendable {
   case complete
   case incomplete
 }
@@ -262,13 +261,13 @@ public struct ScanMetrics: Codable, Equatable, Sendable {
   }
 }
 
-public struct StatusWindowState: Codable, Equatable, Sendable {
+public struct StatusWindowState: Equatable, Sendable {
   public let processIdentifier: Int32
   public let windowIdentifier: UInt32
   public let frame: ItemFrame
   public let isOnscreen: Bool
   /// Present only for windows fully bound to a menu-bar row measured from our controls.
-  public let menuBarRow: ItemFrame?
+  public internal(set) var menuBarRow: ItemFrame?
 
   public init(processIdentifier: Int32, windowIdentifier: UInt32, frame: ItemFrame, isOnscreen: Bool,
     menuBarRow: ItemFrame? = nil) {
@@ -280,7 +279,7 @@ public struct StatusWindowState: Codable, Equatable, Sendable {
   }
 }
 
-public struct InventorySnapshot: Codable, Equatable, Sendable {
+public struct InventorySnapshot: Equatable, Sendable {
   public let capturedAt: Date
   public let permission: AccessibilityPermissionStatus
   public let completeness: InventoryScanCompleteness
@@ -325,7 +324,7 @@ public enum SnapshotChangeKind: String, Codable, Sendable {
 /// Runtime-only grouping for inventory changes that cannot be attributed to a
 /// stable item identity. A bundle identifier is preferred; PID is only a
 /// fallback for processes that do not expose one.
-public struct RuntimeInventoryGroupKey: Codable, Equatable, Hashable, Sendable {
+public struct RuntimeInventoryGroupKey: Equatable, Hashable, Sendable {
   public let bundleIdentifier: String?
   public let processIdentifierFallback: Int32?
 
@@ -348,7 +347,7 @@ public struct RuntimeInventoryGroupKey: Codable, Equatable, Hashable, Sendable {
   }
 }
 
-public struct SnapshotChange: Codable, Equatable, Sendable {
+public struct SnapshotChange: Equatable, Sendable {
   public let kind: SnapshotChangeKind
   public let identity: ProvisionalIdentityKey?
   public let runtimeGroup: RuntimeInventoryGroupKey?

@@ -6,6 +6,68 @@ import Testing
 
 @Suite("Accessibility scan error classification")
 struct AccessibilityErrorClassificationTests {
+  @Test("Batch reads keep attribute positions across unsupported and empty values")
+  func batchValues() throws {
+    let tracker = AccessibilityScanIssueTracker()
+    tracker.beginApplication(100)
+    var point = CGPoint(x: 100, y: 1)
+    var size = CGSize(width: 20, height: 22)
+    var unsupported = AXError.attributeUnsupported
+    let values: [String: AnyObject] = [
+      kAXRoleAttribute: kAXMenuBarItemRole as NSString,
+      kAXPositionAttribute: try #require(AXValueCreate(.cgPoint, &point)),
+      kAXSizeAttribute: try #require(AXValueCreate(.cgSize, &size)),
+      kAXIdentifierAttribute: "item" as NSString,
+      kAXTitleAttribute: try #require(AXValueCreate(.axError, &unsupported)),
+      kAXDescriptionAttribute: "label" as NSString,
+    ]
+    let slots = MenuItemAttributes.names.map { values[$0] ?? NSNull() } as CFArray
+    let batch = MenuItemAttributes(result: .success, values: slots, issues: tracker) { _ in
+      Issue.record("A partial batch must not trigger extra reads")
+      return nil
+    }
+    let item = try #require(batch)
+    #expect(item.frame == ItemFrame(x: 100, y: 1, width: 20, height: 22))
+    #expect(item.role == kAXMenuBarItemRole && item.subrole == nil)
+    #expect(item.metadata == LiveAccessibilityMetadata(identifierCandidate: "item", label: "label"))
+    #expect(tracker.snapshotIsComplete)
+  }
+
+  @Test("Malformed and timed-out batches invalidate the scan without retries")
+  func failedBatch() throws {
+    var timeout = AXError.cannotComplete
+    let failure = try #require(AXValueCreate(.axError, &timeout))
+    var slots = [AnyObject](repeating: NSNull(), count: MenuItemAttributes.names.count)
+    slots[slots.count - 1] = failure
+    let cases: [(AXError, CFArray?)] = [(.success, slots as CFArray), (.cannotComplete, nil), (.success, [] as CFArray)]
+    for (result, values) in cases {
+      let tracker = AccessibilityScanIssueTracker()
+      tracker.beginApplication(100)
+      let item = MenuItemAttributes(result: result, values: values, issues: tracker) { _ in
+        Issue.record("A failed read must not retry")
+        return nil
+      }
+      #expect(item == nil)
+      #expect(!tracker.snapshotIsComplete)
+      #expect(tracker.cannotCompleteApplicationCount == (values.map { CFArrayGetCount($0) } == 0 ? 0 : 1))
+    }
+  }
+
+  @Test("Apps without batch support fall back to bounded individual reads")
+  func unsupportedBatch() {
+    let tracker = AccessibilityScanIssueTracker()
+    tracker.beginApplication(100)
+    var reads = 0
+    let item = MenuItemAttributes(result: .notImplemented, values: nil, issues: tracker) { _ in
+      reads += 1
+      if reads == 2 { tracker.record(.cannotComplete) }
+      return nil
+    }
+    #expect(item == nil)
+    #expect(reads == 2)
+    #expect(!tracker.snapshotIsComplete)
+  }
+
   @Test("Every timeout-configuration failure invalidates the snapshot")
   func configurationFailuresAreStrict() {
     let failures: [AXError] = [
@@ -176,9 +238,8 @@ struct AccessibilityErrorClassificationTests {
       window(400, 5, CGRect(x: -2000, y: 0, width: 24, height: 37), visible: false),
       window(500, 6, CGRect(x: 1200, y: -1440, width: 24, height: 24)),
     ]
-    let windows = try #require(statusWindowObservations(in: metadata))
-    let candidates = statusWindowSourceCandidates(in: windows, windowMetadata: metadata,
-      displays: [main, external, external], ownProcessIdentifier: own)
+    let candidates = try #require(StatusWindowInventory(metadata: metadata,
+      displays: [main, external, external])).sources
     #expect(candidates.map(\.windowIdentifier) == [1, 5, 6])
     #expect(Set(candidates.map(\.processIdentifier)) == [100, 400, 500])
     #expect(unrepresentedStatusWindows(candidates, comparedTo: []).map(\.windowIdentifier) == [1, 6])
@@ -194,18 +255,18 @@ struct AccessibilityErrorClassificationTests {
     ownPopover[kCGWindowBounds as String] = CGRect(x: 1000, y: 37, width: 300, height: 200).dictionaryRepresentation
     let metadata = [windowMetadata(owner: 100, identifier: 1), panel, ownPopover]
     let windows = try #require(statusWindowObservations(in: metadata))
-    #expect(statusWindowSourceCandidates(in: windows, windowMetadata: metadata,
-      displays: [display], ownProcessIdentifier: own) == windows)
-    #expect(statusWindowSourceCandidates(in: windows, windowMetadata: metadata,
-      displays: [], ownProcessIdentifier: own) == windows)
+    #expect(StatusWindowInventory(metadata: metadata,
+      displays: [display])?.sources == windows)
+    #expect(StatusWindowInventory(metadata: metadata,
+      displays: [])?.sources == windows)
     var malformedOwnWindow = ownPopover
     malformedOwnWindow[kCGWindowBounds as String] = CGRect(x: Double.nan, y: 0, width: 24, height: 37).dictionaryRepresentation
-    #expect(statusWindowSourceCandidates(in: windows, windowMetadata: metadata + [malformedOwnWindow],
-      displays: [display], ownProcessIdentifier: own) == windows)
+    #expect(StatusWindowInventory(metadata: metadata + [malformedOwnWindow],
+      displays: [display])?.sources == windows)
     var clippedControl = ownPopover
     clippedControl[kCGWindowBounds as String] = CGRect(x: 1710, y: 0, width: 36, height: 24).dictionaryRepresentation
-    #expect(statusWindowSourceCandidates(in: windows, windowMetadata: metadata + [clippedControl],
-      displays: [display], ownProcessIdentifier: own) == windows)
+    #expect(StatusWindowInventory(metadata: metadata + [clippedControl],
+      displays: [display])?.sources == windows)
   }
 
   @Test("A lower display's concealed item remains trackable over a neighboring desktop")
@@ -230,8 +291,7 @@ struct AccessibilityErrorClassificationTests {
       window(200, 4, x: 1080, height: 25),
       window(200, 5, x: 3800), // Right of the lower display, outside its concealment path.
     ]
-    let inventory = StatusWindowInventory(windows: try #require(statusWindowObservations(in: metadata)),
-      metadata: metadata, displays: [main, lower, right])
+    let inventory = try #require(StatusWindowInventory(metadata: metadata, displays: [main, lower, right]))
     let states = inventory.concealmentStates
     #expect(states.map(\.windowIdentifier) == [1])
     let concealed = try #require(states.first)
@@ -257,8 +317,7 @@ struct AccessibilityErrorClassificationTests {
       return result
     }
     func inventory(_ metadata: [[String: Any]], displays: [CGRect] = [display]) throws -> StatusWindowInventory {
-      StatusWindowInventory(windows: try #require(statusWindowObservations(in: metadata)),
-        metadata: metadata, displays: displays)
+      try #require(StatusWindowInventory(metadata: metadata, displays: displays))
     }
     let baseline = try inventory(metadata()).concealmentStates
     for panel in [CGRect(x: 24, y: 19, width: 1680, height: 1079),
@@ -318,8 +377,7 @@ struct AccessibilityErrorClassificationTests {
       window(100, 1, x: 1300, on: main), window(100, 2, x: 2578, on: other),
       window(102, 3, x: 1196, on: main), window(102, 4, x: 2474, on: other),
     ]
-    let inventory = StatusWindowInventory(windows: try #require(statusWindowObservations(in: metadata)),
-      metadata: metadata, displays: [main, other])
+    let inventory = try #require(StatusWindowInventory(metadata: metadata, displays: [main, other]))
     let states = inventory.concealmentStates
     #expect(states.map(\.windowIdentifier) == [1, 2, 3, 4])
     #expect(states.compactMap(\.menuBarRow).count == 4)
@@ -336,12 +394,12 @@ struct AccessibilityErrorClassificationTests {
   func alignedClippedMirror() {
     let main = ItemFrame(x: 0, y: 0, width: 1728, height: 37)
     let other = ItemFrame(x: 1728, y: 0, width: 1920, height: 24)
-    func window(_ id: UInt32, _ x: Double, row: ItemFrame?, width: Double = 32) -> StatusWindowObservation {
-      StatusWindowObservation(processIdentifier: id == 1 ? 100 : 200, windowIdentifier: id,
+    func window(_ id: UInt32, _ x: Double, row: ItemFrame?, width: Double = 32) -> StatusWindowState {
+      StatusWindowState(processIdentifier: id == 1 ? 100 : 200, windowIdentifier: id,
         frame: ItemFrame(x: x, y: 0, width: width, height: row?.height ?? 37),
         isOnscreen: row != nil, menuBarRow: row)
     }
-    func raw(_ window: StatusWindowObservation) -> RawSourceItemObservation {
+    func raw(_ window: StatusWindowState) -> RawSourceItemObservation {
       RawSourceItemObservation(runtimeID: String(window.windowIdentifier), processIdentifier: window.processIdentifier,
         bundleIdentifier: "example.\(window.processIdentifier)", applicationName: nil, role: "AXMenuBarItem",
         frame: window.frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 0)
@@ -476,12 +534,15 @@ struct AccessibilityErrorClassificationTests {
     ]
     let offscreen = try #require(statusWindowObservations(in:
       [windowMetadata(owner: 100, identifier: 1, onscreen: false)] + unrelated))
-    #expect(statusWindowVisibility(of: item, in: offscreen) == false)
+    #expect(statusWindowMatch(of: item, in: offscreen) == (false, 1))
     let visible = try #require(statusWindowObservations(in:
       [windowMetadata(owner: 100, identifier: 4)]))
-    #expect(statusWindowVisibility(of: item, in: offscreen + visible) == true)
-    #expect(statusWindowVisibility(of: item,
-      in: try #require(statusWindowObservations(in: unrelated))) == nil)
+    #expect(statusWindowMatch(of: item, in: offscreen + visible) == (true, 4))
+    #expect(statusWindowMatch(of: item, in: visible + offscreen) == (true, 4))
+    #expect(statusWindowMatch(of: item, in: visible + visible) == (true, nil))
+    #expect(statusWindowMatch(of: item, in: offscreen + offscreen) == (false, nil))
+    #expect(statusWindowMatch(of: item,
+      in: try #require(statusWindowObservations(in: unrelated))) == (nil, nil))
   }
 
   @Test("Legacy observations decode with unknown runtime visibility")
@@ -489,6 +550,10 @@ struct AccessibilityErrorClassificationTests {
     let legacy = Data(#"{"runtimeID":"100:0","processIdentifier":100,"role":"AXMenuBarItem","actions":[],"metadata":{},"observedOrder":0}"#.utf8)
     let observation = try JSONDecoder().decode(RawSourceItemObservation.self, from: legacy)
     #expect(observation.isOnscreen == nil)
+  }
+
+  private func statusWindowObservations(in metadata: [[String: Any]]?) -> [StatusWindowState]? {
+    metadata.flatMap { StatusWindowInventory(metadata: $0, displays: [])?.windows }
   }
 
   private func windowMetadata(owner: Int, identifier: Int, x: Double = 1000, onscreen: Bool = true) -> [String: Any] {

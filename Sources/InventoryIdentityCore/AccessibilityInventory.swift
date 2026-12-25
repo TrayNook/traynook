@@ -47,88 +47,61 @@ public func accessibilityTraversalVisitsChildren(role: String?) -> Bool {
   role != (kAXMenuBarItemRole as String)
 }
 
-struct StatusWindowObservation: Equatable {
-  let processIdentifier: Int32
-  let windowIdentifier: UInt32
-  let frame: ItemFrame
-  let isOnscreen: Bool
-  var menuBarRow: ItemFrame?
-}
-
 struct StatusWindowInventory {
-  let windows: [StatusWindowObservation]
-  let sources: [StatusWindowObservation]
+  let windows: [StatusWindowState]
+  let sources: [StatusWindowState]
 
-  init(windows: [StatusWindowObservation], metadata: [[String: Any]], displays: [CGRect]) {
+  static func read() -> Self? {
+    guard let metadata = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return nil }
+    return Self(metadata: metadata, displays: activeDisplayFrames())
+  }
+
+  init?(metadata: [[String: Any]], displays: [CGRect]) {
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
+    var ownFrames: [CGRect] = []
+    var windows: [StatusWindowState] = []
+    for window in metadata {
+      guard let layer = window[kCGWindowLayer as String] as? Int else { return nil }
+      guard layer == statusLevel else { continue }
+      guard let rawOwner = window[kCGWindowOwnerPID as String] as? Int,
+        let owner = Int32(exactly: rawOwner), owner > 0 else { return nil }
+      let rect = (window[kCGWindowBounds as String] as? [String: Any]).flatMap {
+        CGRect(dictionaryRepresentation: $0 as CFDictionary)
+      }
+      // Our controls measure row height but never become inventory sources.
+      if owner == ownPID {
+        if let rect, ItemFrame(rect).isUsable { ownFrames.append(rect) }
+        continue
+      }
+      guard let rawID = window[kCGWindowNumber as String] as? Int,
+        let id = UInt32(exactly: rawID), id > 0, let rect,
+        rect.origin.x.isFinite, rect.origin.y.isFinite, rect.size.width.isFinite, rect.size.height.isFinite,
+        rect.size.width >= 0, rect.size.height >= 0, rect.maxX.isFinite, rect.maxY.isFinite else { return nil }
+      // CGWindow.h defines an absent visibility key as offscreen. A present
+      // value must be a Boolean, including for empty offscreen placeholders.
+      var visible = false
+      if let value = window[kCGWindowIsOnscreen as String] {
+        guard CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(), let flag = value as? Bool else { return nil }
+        visible = flag
+      }
+      if !visible, rect.isEmpty { continue }
+      let frame = ItemFrame(rect)
+      guard frame.isUsable else { return nil }
+      windows.append(.init(processIdentifier: owner, windowIdentifier: id, frame: frame, isOnscreen: visible))
+    }
     self.windows = windows
-    sources = statusWindowSourceCandidates(in: windows, windowMetadata: metadata, displays: displays)
+    sources = statusWindowSourceCandidates(in: windows, ownFrames: ownFrames, displays: displays)
   }
 
   var concealmentStates: [StatusWindowState] {
-    sources.sorted { $0.windowIdentifier < $1.windowIdentifier }.map {
-      StatusWindowState(processIdentifier: $0.processIdentifier, windowIdentifier: $0.windowIdentifier,
-        frame: $0.frame, isOnscreen: $0.isOnscreen, menuBarRow: $0.menuBarRow)
-    }
+    sources.sorted { $0.windowIdentifier < $1.windowIdentifier }
   }
 }
 
-func statusWindowObservations(in windows: [[String: Any]]?) -> [StatusWindowObservation]? {
-  guard let windows else { return nil }
-  var result: [StatusWindowObservation] = []
-  for window in windows {
-    guard let level = window[kCGWindowLayer as String] as? Int else { return nil }
-    guard level == Int(CGWindowLevelForKey(.statusWindow)) else { continue }
-    guard let rawOwner = window[kCGWindowOwnerPID as String] as? Int,
-      let owner = Int32(exactly: rawOwner), owner > 0 else { return nil }
-    // Our own controls and popover also use the status-window level. They are
-    // managed directly and must not become sources or invalidate concealment.
-    guard owner != ProcessInfo.processInfo.processIdentifier else { continue }
-    guard let rawIdentifier = window[kCGWindowNumber as String] as? Int,
-      let identifier = UInt32(exactly: rawIdentifier), identifier > 0,
-      let bounds = window[kCGWindowBounds as String] as? [String: Any],
-      let rectangle = CGRect(dictionaryRepresentation: bounds as CFDictionary)
-    else { return nil }
-    // CGWindow.h explicitly defines an absent visibility key as offscreen.
-    // A present value must be a real Boolean, not malformed metadata.
-    var isOnscreen = false
-    if let value = window[kCGWindowIsOnscreen as String] {
-      guard CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(),
-        let visibility = value as? Bool else { return nil }
-      isOnscreen = visibility
-    }
-    guard rectangle.origin.x.isFinite, rectangle.origin.y.isFinite,
-      rectangle.size.width.isFinite, rectangle.size.height.isFinite,
-      rectangle.size.width >= 0, rectangle.size.height >= 0,
-      rectangle.maxX.isFinite, rectangle.maxY.isFinite else { return nil }
-    // DockDoor keeps an empty offscreen panel at status level; it is not a Source Item.
-    if !isOnscreen, rectangle.isEmpty { continue }
-    let frame = ItemFrame(x: rectangle.minX, y: rectangle.minY,
-      width: rectangle.width, height: rectangle.height)
-    guard frame.isUsable else { return nil }
-    result.append(StatusWindowObservation(
-      processIdentifier: owner, windowIdentifier: identifier,
-      frame: frame, isOnscreen: isOnscreen))
-  }
-  return result
-}
-
-func statusWindowSourceCandidates(
-  in windows: [StatusWindowObservation], windowMetadata: [[String: Any]],
-  displays: [CGRect], ownProcessIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
-) -> [StatusWindowObservation] {
-  let ownFrames = windowMetadata.compactMap { window -> CGRect? in
-    guard (window[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.statusWindow)),
-      let owner = window[kCGWindowOwnerPID as String] as? Int,
-      Int32(exactly: owner) == ownProcessIdentifier,
-      let bounds = window[kCGWindowBounds as String] as? [String: Any],
-      let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-      ItemFrame(x: frame.origin.x, y: frame.origin.y,
-        width: frame.size.width, height: frame.size.height).isUsable else { return nil }
-    return frame
-  }
-  let geometry = displays.filter {
-    ItemFrame(x: $0.origin.x, y: $0.origin.y, width: $0.size.width, height: $0.size.height).isUsable
-  }.map { display in
+private func statusWindowSourceCandidates(in windows: [StatusWindowState],
+  ownFrames: [CGRect], displays: [CGRect]) -> [StatusWindowState] {
+  let geometry = displays.filter { ItemFrame($0).isUsable }.map { display in
     // An expanded boundary can stretch onto another display. Its right edge
     // stays on the menu bar whose thickness it measures.
     let height = ownFrames.filter {
@@ -172,7 +145,7 @@ private func activeDisplayFrames() -> [CGRect] {
   return displays.prefix(Int(count)).compactMap { DisplayGeometry.bounds(of: $0) }
 }
 
-private func statusWindow(_ window: StatusWindowObservation, overlaps item: RawSourceItemObservation) -> Bool {
+private func statusWindow(_ window: StatusWindowState, overlaps item: RawSourceItemObservation) -> Bool {
   guard item.processIdentifier == window.processIdentifier,
     let frame = item.frame, frame.isUsable, window.frame.isUsable,
     // Apps also open panels at the status level (DockDoor's preview spans the
@@ -182,25 +155,28 @@ private func statusWindow(_ window: StatusWindowObservation, overlaps item: RawS
     && frame.y < window.frame.maxY && frame.maxY > window.frame.y
 }
 
-func statusWindowVisibility(
-  of item: RawSourceItemObservation, in windows: [StatusWindowObservation]
-) -> Bool? {
-  let matching = windows.filter { statusWindow($0, overlaps: item) }
-  guard !matching.isEmpty else { return nil }
-  return matching.contains(where: \.isOnscreen)
-}
-
-func statusWindowIdentifier(
-  of item: RawSourceItemObservation, in windows: [StatusWindowObservation]
-) -> UInt32? {
-  var matching = windows.filter { statusWindow($0, overlaps: item) }
-  if matching.count > 1 { matching = matching.filter(\.isOnscreen) } // stale offscreen duplicates
-  return matching.count == 1 ? matching[0].windowIdentifier : nil
+/// Visibility can be known even when a window ID is ambiguous. A unique
+/// visible match takes precedence over any stale offscreen copies.
+func statusWindowMatch(of item: RawSourceItemObservation, in windows: [StatusWindowState])
+  -> (isOnscreen: Bool?, id: UInt32?) {
+  var visible: Bool?
+  var id: UInt32?
+  for window in windows where statusWindow(window, overlaps: item) {
+    if window.isOnscreen {
+      if visible == true { return (true, nil) }
+      visible = true
+      id = window.windowIdentifier
+    } else if visible != true {
+      id = visible == nil ? window.windowIdentifier : nil
+      visible = false
+    }
+  }
+  return (visible, id)
 }
 
 func unrepresentedStatusWindows(
-  _ windows: [StatusWindowObservation], comparedTo items: [RawSourceItemObservation]
-) -> [StatusWindowObservation] {
+  _ windows: [StatusWindowState], comparedTo items: [RawSourceItemObservation]
+) -> [StatusWindowState] {
   let rows = items.compactMap(\.frame).filter(\.isUsable)
   // Side-by-side displays can share a Y coordinate. Use visible AX bindings
   // to distinguish their menu bars, retaining unknown or conflicting rows.
@@ -212,12 +188,12 @@ func unrepresentedStatusWindows(
   let activeRow = boundRows.first.flatMap { first in boundRows.allSatisfy { $0 == first } ? first : nil }
   // A clipped primary has no measured row of its own. At this point raw AX
   // observations don't yet carry window IDs, so establish the binding here.
-  func mirrorsClippedPrimary(_ mirror: StatusWindowObservation, on activeRow: ItemFrame) -> Bool {
+  func mirrorsClippedPrimary(_ mirror: StatusWindowState, on activeRow: ItemFrame) -> Bool {
     let owner = mirror.processIdentifier
     let sources = items.filter { $0.processIdentifier == owner }
     let owned = windows.filter { $0.processIdentifier == owner }
     guard sources.count == 1, let source = sources.first, source.role == "AXMenuBarItem",
-      let id = statusWindowIdentifier(of: source, in: owned),
+      let id = statusWindowMatch(of: source, in: owned).id,
       source.statusWindowIdentifier.map({ $0 == id }) ?? true,
       let primary = owned.first(where: { $0.windowIdentifier == id }),
       !primary.isOnscreen, activeRow.contains(primary.frame),
@@ -244,12 +220,12 @@ func unrepresentedStatusWindows(
   }.map { window in
     // Status-window bounds include vertical padding outside the AX menu row.
     // Retain horizontal extent; unknown rows keep their full protected frame.
-    let row = items.compactMap(\.frame).first {
-      $0.isUsable && $0.y < window.frame.maxY && $0.maxY > window.frame.y
+    let row = rows.first {
+      $0.y < window.frame.maxY && $0.maxY > window.frame.y
     }
     let y = max(window.frame.y, row?.y ?? window.frame.y)
     let maxY = min(window.frame.maxY, row?.maxY ?? window.frame.maxY)
-    return StatusWindowObservation(processIdentifier: window.processIdentifier,
+    return StatusWindowState(processIdentifier: window.processIdentifier,
       windowIdentifier: window.windowIdentifier,
       frame: ItemFrame(x: window.frame.x, y: y, width: window.frame.width, height: maxY - y),
       isOnscreen: true)
@@ -280,25 +256,16 @@ final class AccessibilityScanIssueTracker {
 
   var snapshotIsComplete: Bool { !scanBudgetExceeded && incompleteApplicationCount == 0 }
 
-  var incompleteApplicationCount: Int {
-    incompleteProcessIdentifiers.count
-  }
-
-  var cannotCompleteApplicationCount: Int {
-    cannotCompleteProcessIdentifiers.count
-  }
+  var incompleteApplicationCount: Int { incompleteProcessIdentifiers.count }
+  var cannotCompleteApplicationCount: Int { cannotCompleteProcessIdentifiers.count }
 
   var currentApplicationIsComplete: Bool {
     guard !scanBudgetExceeded else {
       markCurrentApplicationIncomplete(operation: .budget)
       return false
     }
-    guard let currentProcessIdentifier else {
-      return false
-    }
-    return !incompleteProcessIdentifiers.contains(
-      currentProcessIdentifier
-    )
+    guard let currentProcessIdentifier else { return false }
+    return !incompleteProcessIdentifiers.contains(currentProcessIdentifier)
   }
 
   func beginApplication(_ processIdentifier: Int32, bundleIdentifier: String? = nil) {
@@ -308,49 +275,23 @@ final class AccessibilityScanIssueTracker {
   }
 
   func finishApplication(durationMilliseconds: Double) {
-    maximumApplicationScanMilliseconds = max(
-      maximumApplicationScanMilliseconds,
-      durationMilliseconds
-    )
+    maximumApplicationScanMilliseconds = max(maximumApplicationScanMilliseconds, durationMilliseconds)
     currentProcessIdentifier = nil
   }
 
-  func record(
-    _ error: AXError,
-    operation: AccessibilityScanOperation = .message
-  ) {
-    guard
-      accessibilityErrorRequiresIncompleteSnapshot(
-        error,
-        for: operation
-      ),
-      let currentProcessIdentifier
-    else {
-      return
-    }
-
-    recordFirstFailure(processIdentifier: currentProcessIdentifier, operation: operation, errorCode: error.rawValue)
-    incompleteProcessIdentifiers.insert(currentProcessIdentifier)
-    if error == .cannotComplete {
-      cannotCompleteProcessIdentifiers.insert(currentProcessIdentifier)
-    }
+  func record(_ error: AXError, operation: AccessibilityScanOperation = .message) {
+    guard accessibilityErrorRequiresIncompleteSnapshot(error, for: operation) else { return }
+    markCurrentApplicationIncomplete(operation: operation, error: error)
   }
 
-  func markCurrentApplicationIncomplete(operation: AccessibilityScanOperation = .validation) {
-    guard let currentProcessIdentifier else {
-      return
-    }
-    recordFirstFailure(processIdentifier: currentProcessIdentifier, operation: operation)
-    incompleteProcessIdentifiers.insert(currentProcessIdentifier)
-  }
-
-  private func recordFirstFailure(processIdentifier: Int32,
-    operation: AccessibilityScanOperation, errorCode: Int32? = nil) {
-    guard !incompleteProcessIdentifiers.contains(processIdentifier),
+  func markCurrentApplicationIncomplete(operation: AccessibilityScanOperation = .validation, error: AXError? = nil) {
+    guard let processIdentifier = currentProcessIdentifier else { return }
+    if error == .cannotComplete { cannotCompleteProcessIdentifiers.insert(processIdentifier) }
+    guard incompleteProcessIdentifiers.insert(processIdentifier).inserted,
       firstFailures.count < AccessibilityInventoryTuning.maximumDiagnosticFailures else { return }
     let now = uptimeNanoseconds()
     firstFailures.append(AccessibilityScanFailure(processIdentifier: processIdentifier,
-      bundleIdentifier: currentBundleIdentifier, operation: operation, errorCode: errorCode,
+      bundleIdentifier: currentBundleIdentifier, operation: operation, errorCode: error?.rawValue,
       elapsedMilliseconds: Double(now >= applicationStartedAt ? now - applicationStartedAt : 0) / 1_000_000,
       budgetExceeded: now >= deadline))
   }
@@ -367,24 +308,16 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
 
   /// Full source-window metadata without querying any application's Accessibility tree.
   public static func sourceStatusSnapshot() -> [StatusWindowState]? {
-    guard let metadata = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
-      let windows = statusWindowObservations(in: metadata) else { return nil }
-    return StatusWindowInventory(windows: windows, metadata: metadata,
-      displays: activeDisplayFrames()).concealmentStates
+    StatusWindowInventory.read()?.concealmentStates
   }
 
   public init(
     assessor: IdentityAssessor = IdentityAssessor(),
-    messagingTimeoutSeconds: Double =
-      AccessibilityInventoryTuning.defaultMessagingTimeoutSeconds,
+    messagingTimeoutSeconds: Double = AccessibilityInventoryTuning.defaultMessagingTimeoutSeconds,
     scanBudgetSeconds: Double = AccessibilityInventoryTuning.defaultScanBudgetSeconds
   ) {
-    precondition(
-      messagingTimeoutSeconds
-        >= AccessibilityInventoryTuning.minimumMessagingTimeoutSeconds
-        && messagingTimeoutSeconds
-          <= AccessibilityInventoryTuning.maximumMessagingTimeoutSeconds
-    )
+    precondition(messagingTimeoutSeconds >= AccessibilityInventoryTuning.minimumMessagingTimeoutSeconds
+      && messagingTimeoutSeconds <= AccessibilityInventoryTuning.maximumMessagingTimeoutSeconds)
     precondition(AccessibilityInventoryTuning.allowedScanBudgetSeconds.contains(scanBudgetSeconds))
     self.assessor = assessor
     self.messagingTimeoutSeconds = messagingTimeoutSeconds
@@ -393,33 +326,19 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
 
   public func scan(promptForPermission: Bool = false) -> InventorySnapshot {
     let startedAt = DispatchTime.now().uptimeNanoseconds
-    let trusted = accessibilityIsTrusted(prompt: promptForPermission)
+    // Swift 6 imports kAXTrustedCheckOptionPrompt as mutable global state.
+    let trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": promptForPermission] as CFDictionary)
     let capturedAt = Date()
     // All windows includes concealed/offscreen status items. Only metadata is
     // read; there is no window capture and no Screen Recording requirement.
-    let windowMetadata = trusted
-      ? CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] : nil
-    let statusWindows = statusWindowObservations(in: windowMetadata)
-
-    guard trusted, let statusWindows else {
-      return InventorySnapshot(
-        capturedAt: capturedAt,
-        permission: trusted ? .granted : .denied,
-        completeness: .incomplete,
-        items: [],
-        warnings: [
-          trusted
-            ? "Status-window ownership is unavailable. This snapshot must not drive changes."
-            : "Accessibility is not granted. No Source Items were inspected."
-        ],
-        metrics: ScanMetrics(
-          durationMilliseconds: elapsedMilliseconds(since: startedAt),
-          inspectedApplicationCount: 0,
-          sourceItemCount: 0,
-          messagingTimeoutMilliseconds:
-            messagingTimeoutSeconds * 1_000
-        )
-      )
+    guard trusted, let windowInventory = StatusWindowInventory.read() else {
+      let warning = trusted
+        ? "Status-window ownership is unavailable. This snapshot must not drive changes."
+        : "Accessibility is not granted. No Source Items were inspected."
+      return InventorySnapshot(capturedAt: capturedAt, permission: trusted ? .granted : .denied,
+        completeness: .incomplete, items: [], warnings: [warning],
+        metrics: ScanMetrics(durationMilliseconds: elapsedMilliseconds(since: startedAt),
+          inspectedApplicationCount: 0, sourceItemCount: 0, messagingTimeoutMilliseconds: messagingTimeoutSeconds * 1_000))
     }
 
     var rawItems: [RawSourceItemObservation] = []
@@ -428,8 +347,6 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
     let issueTracker = AccessibilityScanIssueTracker(
       deadline: startedAt + UInt64(scanBudgetSeconds * 1_000_000_000)
     )
-    let windowInventory = StatusWindowInventory(windows: statusWindows,
-      metadata: windowMetadata ?? [], displays: activeDisplayFrames())
     let sourceCandidates = windowInventory.sources
 
     for processIdentifier in Set(sourceCandidates.map(\.processIdentifier)).sorted() {
@@ -438,24 +355,14 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
       let applicationStartedAt = DispatchTime.now().uptimeNanoseconds
       let application = NSRunningApplication(processIdentifier: processIdentifier)
       issueTracker.beginApplication(processIdentifier, bundleIdentifier: application?.bundleIdentifier)
+      defer { issueTracker.finishApplication(durationMilliseconds: elapsedMilliseconds(since: applicationStartedAt)) }
       guard let application else {
         issueTracker.markCurrentApplicationIncomplete(operation: .ownerUnavailable)
-        issueTracker.finishApplication(durationMilliseconds: elapsedMilliseconds(since: applicationStartedAt))
         continue
       }
-      let result = observations(
-        for: application,
-        issueTracker: issueTracker
-      )
-      issueTracker.finishApplication(
-        durationMilliseconds: elapsedMilliseconds(
-          since: applicationStartedAt
-        )
-      )
+      let result = observations(for: application, issueTracker: issueTracker)
       rawItems.append(contentsOf: result.items)
-      if let warning = result.warning {
-        warnings.append(warning)
-      }
+      if let warning = result.warning { warnings.append(warning) }
     }
 
     for window in unrepresentedStatusWindows(sourceCandidates, comparedTo: rawItems) {
@@ -480,484 +387,107 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
       )
     }
 
-    let orderedItems =
-      physicallyOrdered(rawItems)
-      .enumerated()
-      .map { index, item in
-        RawSourceItemObservation(
-          runtimeID: item.runtimeID,
-          processIdentifier: item.processIdentifier,
-          bundleIdentifier: item.bundleIdentifier,
-          applicationName: item.applicationName,
-          role: item.role,
-          subrole: item.subrole,
-          frame: item.frame,
-          actions: item.actions,
-          metadata: item.metadata,
-          observedOrder: index,
-          isOnscreen: statusWindowVisibility(of: item, in: statusWindows),
-          statusWindowIdentifier: statusWindowIdentifier(of: item, in: statusWindows)
-        )
-      }
+    var orderedItems = physicallyOrdered(rawItems)
+    for index in orderedItems.indices {
+      let match = statusWindowMatch(of: orderedItems[index], in: windowInventory.windows)
+      orderedItems[index].observedOrder = index
+      orderedItems[index].isOnscreen = match.isOnscreen
+      orderedItems[index].statusWindowIdentifier = match.id
+    }
     let classifiedItems = assessor.classify(orderedItems)
     if issueTracker.scanBudgetExceeded {
       warnings.append("The inventory scan exceeded its time budget; this snapshot must not drive changes.")
     }
 
-    return InventorySnapshot(
-      capturedAt: capturedAt,
-      permission: .granted,
-      completeness:
-        issueTracker.snapshotIsComplete
-        ? .complete
-        : .incomplete,
-      items: classifiedItems,
-      statusWindowRuntimeIDs: Set(windowInventory.windows.map(\.windowIdentifier)),
-      statusWindows: windowInventory.concealmentStates,
-      warnings: warnings,
-      metrics: ScanMetrics(
-        durationMilliseconds: elapsedMilliseconds(since: startedAt),
-        inspectedApplicationCount: inspectedApplicationCount,
-        sourceItemCount: classifiedItems.count,
-        incompleteApplicationCount:
-          issueTracker.incompleteApplicationCount,
-        cannotCompleteApplicationCount:
-          issueTracker.cannotCompleteApplicationCount,
-        maximumApplicationScanMilliseconds:
-          issueTracker.maximumApplicationScanMilliseconds,
-        messagingTimeoutMilliseconds:
-          messagingTimeoutSeconds * 1_000,
-        firstFailures: issueTracker.firstFailures,
-        budgetExceeded: issueTracker.scanBudgetExceeded
-      )
-    )
+    let runtimeIDs = Set(windowInventory.windows.map(\.windowIdentifier))
+    let windows = windowInventory.concealmentStates
+    let metrics = ScanMetrics(durationMilliseconds: elapsedMilliseconds(since: startedAt),
+      inspectedApplicationCount: inspectedApplicationCount, sourceItemCount: classifiedItems.count,
+      incompleteApplicationCount: issueTracker.incompleteApplicationCount,
+      cannotCompleteApplicationCount: issueTracker.cannotCompleteApplicationCount,
+      maximumApplicationScanMilliseconds: issueTracker.maximumApplicationScanMilliseconds,
+      messagingTimeoutMilliseconds: messagingTimeoutSeconds * 1_000,
+      firstFailures: issueTracker.firstFailures, budgetExceeded: issueTracker.scanBudgetExceeded)
+    return InventorySnapshot(capturedAt: capturedAt, permission: .granted,
+      completeness: issueTracker.snapshotIsComplete ? .complete : .incomplete, items: classifiedItems,
+      statusWindowRuntimeIDs: runtimeIDs, statusWindows: windows, warnings: warnings, metrics: metrics)
   }
 
-  private func accessibilityIsTrusted(prompt: Bool) -> Bool {
-    // The SDK imports kAXTrustedCheckOptionPrompt as mutable global state,
-    // which Swift 6 rejects under strict concurrency checking. Its public
-    // dictionary key is stable and documented by the same API.
-    let options =
-      [
-        "AXTrustedCheckOptionPrompt": prompt
-      ] as CFDictionary
-    return AXIsProcessTrustedWithOptions(options)
-  }
+  private func observations(for application: NSRunningApplication, issueTracker issues: AccessibilityScanIssueTracker)
+    -> (items: [RawSourceItemObservation], warning: String?) {
+    func configure(_ element: AXUIElement) -> Bool {
+      guard issues.currentApplicationIsComplete else { return false }
+      let error = AXUIElementSetMessagingTimeout(element, Float(messagingTimeoutSeconds))
+      issues.record(error, operation: .timeoutConfiguration)
+      return error == .success
+    }
 
-  private func observations(
-    for application: NSRunningApplication,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> (items: [RawSourceItemObservation], warning: String?) {
-    let processIdentifier = application.processIdentifier
-    let applicationElement = AXUIElementCreateApplication(processIdentifier)
-    guard configure(applicationElement, issueTracker: issueTracker) else {
+    func read(_ attribute: String, of element: AXUIElement) -> CFTypeRef? {
+      guard issues.currentApplicationIsComplete else { return nil }
+      var value: CFTypeRef?
+      let error = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+      issues.record(error)
+      return error == .success ? value : nil
+    }
+
+    let pid = application.processIdentifier
+    let app = AXUIElementCreateApplication(pid)
+    guard configure(app), let extras = read(kAXExtrasMenuBarAttribute, of: app) else { return ([], nil) }
+    guard CFGetTypeID(extras) == AXUIElementGetTypeID() else {
+      issues.markCurrentApplicationIncomplete()
       return ([], nil)
     }
 
-    guard
-      let extrasMenuBar = axElement(
-        attribute: kAXExtrasMenuBarAttribute as CFString,
-        from: applicationElement,
-        issueTracker: issueTracker
-      )
-    else {
-      return ([], nil)
-    }
-
-    let descendants = descendants(
-      of: extrasMenuBar,
-      maximumDepth: 5,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return ([], nil)
-    }
-
-    var menuItems: [AXUIElement] = []
-    for element in descendants {
-      guard issueTracker.currentApplicationIsComplete else {
-        return ([], nil)
-      }
-      let role = string(
-        attribute: kAXRoleAttribute as CFString,
-        from: element,
-        issueTracker: issueTracker
-      )
-      guard issueTracker.currentApplicationIsComplete else {
-        return ([], nil)
-      }
-      if role == (kAXMenuBarItemRole as String) {
-        menuItems.append(element)
-      }
-    }
-
-    var observations: [RawSourceItemObservation] = []
-    for (index, element) in menuItems.enumerated() {
-      guard
-        let item = observation(
-          for: element,
-          application: application,
-          traversalIndex: index,
-          issueTracker: issueTracker
-        )
-      else {
-        return ([], nil)
-      }
-      observations.append(item)
-    }
-
-    guard observations.isEmpty else {
-      return (observations, nil)
-    }
-
-    let bundle = application.bundleIdentifier ?? "pid \(processIdentifier)"
-    return (
-      [],
-      "\(bundle) exposes AXExtrasMenuBar but no AXMenuBarItem descendants."
-    )
-  }
-
-  private func observation(
-    for element: AXUIElement,
-    application: NSRunningApplication,
-    traversalIndex: Int,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> RawSourceItemObservation? {
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-
-    let processIdentifier = application.processIdentifier
-    var actionValues: CFArray?
-    let actionError = AXUIElementCopyActionNames(element, &actionValues)
-    issueTracker.record(actionError, operation: .actions)
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let actions =
-      actionError == .success
-      ? (actionValues as? [String] ?? [])
-      : []
-
-    let role =
-      string(
-        attribute: kAXRoleAttribute as CFString,
-        from: element,
-        issueTracker: issueTracker
-      ) ?? "AXUnknown"
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let subrole = string(
-      attribute: kAXSubroleAttribute as CFString,
-      from: element,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let frame = frame(of: element, issueTracker: issueTracker)
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let identifierCandidate = string(
-      attribute: kAXIdentifierAttribute as CFString,
-      from: element,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let title = string(
-      attribute: kAXTitleAttribute as CFString,
-      from: element,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let label = string(
-      attribute: kAXDescriptionAttribute as CFString,
-      from: element,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let help = string(
-      attribute: kAXHelpAttribute as CFString,
-      from: element,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    let roleDescription = string(
-      attribute: kAXRoleDescriptionAttribute as CFString,
-      from: element,
-      issueTracker: issueTracker
-    )
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-
-    return RawSourceItemObservation(
-      runtimeID: "\(processIdentifier):\(traversalIndex)",
-      processIdentifier: processIdentifier,
-      bundleIdentifier: application.bundleIdentifier,
-      applicationName: application.localizedName,
-      role: role,
-      subrole: subrole,
-      frame: frame,
-      actions: actions.sorted(),
-      metadata: LiveAccessibilityMetadata(
-        identifierCandidate: identifierCandidate,
-        title: title,
-        label: label,
-        help: help,
-        roleDescription: roleDescription
-      ),
-      observedOrder: traversalIndex
-    )
-  }
-
-  private func descendants(
-    of root: AXUIElement,
-    maximumDepth: Int,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> [AXUIElement] {
-    var result: [AXUIElement] = []
-    var queue: [(element: AXUIElement, depth: Int)] = [(root, 0)]
-    var visited: [AXUIElement] = [root]
-    var nextIndex = 0
-
-    while nextIndex < queue.count {
-      guard issueTracker.currentApplicationIsComplete else {
-        return []
-      }
-      guard
-        accessibilityTraversalCanAppend(
-          currentCount: result.count,
-          additionalCount: 1
-        )
-      else {
-        issueTracker.markCurrentApplicationIncomplete(operation: .traversal)
-        return []
-      }
-
-      let next = queue[nextIndex]
-      nextIndex += 1
-      result.append(next.element)
-
-      guard next.depth < maximumDepth else {
+    // Breadth-first order is part of the runtime ID. A menu item is a leaf:
+    // never request its children, which could include an open menu.
+    let root = unsafeDowncast(extras, to: AXUIElement.self)
+    var queue = [(root, 0)]
+    var visited: Set<AXUIElement> = [root]
+    var cursor = 0
+    var items: [RawSourceItemObservation] = []
+    while cursor < queue.count {
+      let (element, depth) = queue[cursor]
+      cursor += 1
+      guard configure(element) else { return ([], nil) }
+      let role = read(kAXRoleAttribute, of: element) as? String
+      guard issues.currentApplicationIsComplete else { return ([], nil) }
+      if accessibilityTraversalVisitsChildren(role: role) {
+        guard depth < 5, let value = read(kAXChildrenAttribute, of: element) else { continue }
+        guard CFGetTypeID(value) == CFArrayGetTypeID(),
+          accessibilityTraversalCanAppend(currentCount: 0,
+            additionalCount: CFArrayGetCount(unsafeDowncast(value, to: CFArray.self))),
+          let children = value as? [AXUIElement] else {
+          issues.markCurrentApplicationIncomplete()
+          return ([], nil)
+        }
+        for child in children where visited.insert(child).inserted {
+          guard accessibilityTraversalCanAppend(currentCount: queue.count, additionalCount: 1) else {
+            issues.markCurrentApplicationIncomplete(operation: .traversal)
+            return ([], nil)
+          }
+          queue.append((child, depth + 1))
+        }
         continue
       }
 
-      let role = string(attribute: kAXRoleAttribute as CFString,
-        from: next.element, issueTracker: issueTracker)
-      guard issueTracker.currentApplicationIsComplete else { return [] }
-      guard accessibilityTraversalVisitsChildren(role: role) else { continue }
-
-      for child in axElements(
-        attribute: kAXChildrenAttribute as CFString,
-        from: next.element,
-        issueTracker: issueTracker
-      ) {
-        guard issueTracker.currentApplicationIsComplete else {
-          return []
-        }
-        if visited.contains(where: { CFEqual($0, child) }) {
-          continue
-        }
-        guard
-          accessibilityTraversalCanAppend(
-            currentCount: visited.count,
-            additionalCount: 1
-          )
-        else {
-          issueTracker.markCurrentApplicationIncomplete(operation: .traversal)
-          return []
-        }
-        visited.append(child)
-        queue.append((child, next.depth + 1))
-      }
+      var actions: CFArray?
+      let actionError = AXUIElementCopyActionNames(element, &actions)
+      issues.record(actionError, operation: .actions)
+      guard issues.currentApplicationIsComplete else { return ([], nil) }
+      var values: CFArray?
+      let error = AXUIElementCopyMultipleAttributeValues(element, MenuItemAttributes.names as CFArray, [], &values)
+      guard let attributes = MenuItemAttributes(result: error, values: values, issues: issues,
+        fallback: { read($0, of: element) }) else { return ([], nil) }
+      items.append(RawSourceItemObservation(
+        runtimeID: "\(pid):\(items.count)", processIdentifier: pid, bundleIdentifier: application.bundleIdentifier,
+        applicationName: application.localizedName, role: attributes.role, subrole: attributes.subrole,
+        frame: attributes.frame, actions: actionError == .success ? (actions as? [String] ?? []).sorted() : [],
+        metadata: attributes.metadata, observedOrder: items.count))
     }
-
-    return result
-  }
-
-  private func frame(
-    of element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> ItemFrame? {
-    guard
-      let positionValue = axValue(
-        attribute: kAXPositionAttribute as CFString,
-        from: element,
-        issueTracker: issueTracker
-      ),
-      let sizeValue = axValue(
-        attribute: kAXSizeAttribute as CFString,
-        from: element,
-        issueTracker: issueTracker
-      ),
-      AXValueGetType(positionValue) == .cgPoint,
-      AXValueGetType(sizeValue) == .cgSize
-    else {
-      return nil
-    }
-
-    var position = CGPoint.zero
-    var size = CGSize.zero
-    guard
-      AXValueGetValue(positionValue, .cgPoint, &position),
-      AXValueGetValue(sizeValue, .cgSize, &size)
-    else {
-      return nil
-    }
-
-    return ItemFrame(
-      x: position.x,
-      y: position.y,
-      width: size.width,
-      height: size.height
-    )
-  }
-
-  private func axElement(
-    attribute: CFString,
-    from element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> AXUIElement? {
-    guard
-      let value = attributeValue(
-        attribute,
-        from: element,
-        issueTracker: issueTracker
-      )
-    else {
-      return nil
-    }
-    guard CFGetTypeID(value) == AXUIElementGetTypeID() else {
-      issueTracker.markCurrentApplicationIncomplete()
-      return nil
-    }
-    let result = unsafeDowncast(value, to: AXUIElement.self)
-    guard configure(result, issueTracker: issueTracker) else {
-      return nil
-    }
-    return result
-  }
-
-  private func axElements(
-    attribute: CFString,
-    from element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> [AXUIElement] {
-    guard issueTracker.currentApplicationIsComplete else {
-      return []
-    }
-    guard
-      let value = attributeValue(
-        attribute,
-        from: element,
-        issueTracker: issueTracker
-      )
-    else {
-      return []
-    }
-    guard CFGetTypeID(value) == CFArrayGetTypeID() else {
-      issueTracker.markCurrentApplicationIncomplete()
-      return []
-    }
-    let array = unsafeDowncast(value, to: CFArray.self)
-    guard
-      accessibilityTraversalCanAppend(
-        currentCount: 0,
-        additionalCount: CFArrayGetCount(array)
-      )
-    else {
-      issueTracker.markCurrentApplicationIncomplete()
-      return []
-    }
-    guard let children = value as? [AXUIElement] else {
-      issueTracker.markCurrentApplicationIncomplete()
-      return []
-    }
-
-    var configuredElements: [AXUIElement] = []
-    for child in children {
-      guard issueTracker.currentApplicationIsComplete else {
-        return []
-      }
-      guard configure(child, issueTracker: issueTracker) else {
-        return []
-      }
-      configuredElements.append(child)
-    }
-    return configuredElements
-  }
-
-  private func axValue(
-    attribute: CFString,
-    from element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> AXValue? {
-    guard
-      let value = attributeValue(
-        attribute,
-        from: element,
-        issueTracker: issueTracker
-      ),
-      CFGetTypeID(value) == AXValueGetTypeID()
-    else {
-      return nil
-    }
-    return unsafeDowncast(value, to: AXValue.self)
-  }
-
-  private func string(
-    attribute: CFString,
-    from element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> String? {
-    attributeValue(
-      attribute,
-      from: element,
-      issueTracker: issueTracker
-    ) as? String
-  }
-
-  private func attributeValue(
-    _ attribute: CFString,
-    from element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> CFTypeRef? {
-    guard issueTracker.currentApplicationIsComplete else {
-      return nil
-    }
-    var value: CFTypeRef?
-    let error = AXUIElementCopyAttributeValue(element, attribute, &value)
-    issueTracker.record(error)
-    guard error == .success else {
-      return nil
-    }
-    return value
-  }
-
-  private func configure(
-    _ element: AXUIElement,
-    issueTracker: AccessibilityScanIssueTracker
-  ) -> Bool {
-    guard issueTracker.currentApplicationIsComplete else {
-      return false
-    }
-    let error = AXUIElementSetMessagingTimeout(
-      element,
-      Float(messagingTimeoutSeconds)
-    )
-    issueTracker.record(error, operation: .timeoutConfiguration)
-    return error == .success
+    guard issues.currentApplicationIsComplete else { return ([], nil) }
+    guard items.isEmpty else { return (items, nil) }
+    let bundle = application.bundleIdentifier ?? "pid \(pid)"
+    return ([], "\(bundle) exposes AXExtrasMenuBar but no AXMenuBarItem descendants.")
   }
 
   private func elapsedMilliseconds(since start: UInt64) -> Double {
@@ -966,43 +496,79 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
   }
 }
 
-func physicallyOrdered(
-  _ observations: [RawSourceItemObservation]
-) -> [RawSourceItemObservation] {
-  observations.sorted {
-    PhysicalOrderKey(observation: $0) < PhysicalOrderKey(observation: $1)
+/// AX returns one slot per requested attribute. Unsupported slots can contain
+/// CFNull or an embedded AXError even when the batch itself succeeded.
+struct MenuItemAttributes {
+  static let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+    kAXIdentifierAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXRoleDescriptionAttribute]
+
+  let role: String
+  let subrole: String?
+  let frame: ItemFrame?
+  let metadata: LiveAccessibilityMetadata
+
+  init?(result: AXError, values: CFArray?, issues: AccessibilityScanIssueTracker, fallback: (String) -> CFTypeRef?) {
+    issues.record(result)
+    guard issues.currentApplicationIsComplete else { return nil }
+    var attributes: [String: CFTypeRef] = [:]
+    if result == .success {
+      guard let values = values as? [AnyObject], values.count == Self.names.count else {
+        issues.markCurrentApplicationIncomplete()
+        return nil
+      }
+      for (name, value) in zip(Self.names, values) {
+        if let ax = axValue(value, type: .axError) {
+          var error = AXError.success
+          guard AXValueGetValue(ax, .axError, &error) else {
+            issues.markCurrentApplicationIncomplete()
+            return nil
+          }
+          issues.record(error)
+          guard issues.currentApplicationIsComplete else { return nil }
+        } else if CFGetTypeID(value) != CFNullGetTypeID() {
+          attributes[name] = value
+        }
+      }
+    } else {
+      // Some apps support individual reads only. Never retry a timeout.
+      for name in Self.names {
+        attributes[name] = fallback(name)
+        guard issues.currentApplicationIsComplete else { return nil }
+      }
+    }
+    role = attributes[kAXRoleAttribute] as? String ?? "AXUnknown"
+    subrole = attributes[kAXSubroleAttribute] as? String
+    frame = ItemFrame(axPosition: attributes[kAXPositionAttribute], axSize: attributes[kAXSizeAttribute])
+    metadata = LiveAccessibilityMetadata(identifierCandidate: attributes[kAXIdentifierAttribute] as? String,
+      title: attributes[kAXTitleAttribute] as? String, label: attributes[kAXDescriptionAttribute] as? String,
+      help: attributes[kAXHelpAttribute] as? String, roleDescription: attributes[kAXRoleDescriptionAttribute] as? String)
   }
 }
 
-private struct PhysicalOrderKey: Comparable {
-  let geometryBucket: Int
-  let y: Double
-  let x: Double
-  let runtimeID: String
+private func axValue(_ value: CFTypeRef?, type: AXValueType) -> AXValue? {
+  guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+  let ax = unsafeDowncast(value, to: AXValue.self)
+  return AXValueGetType(ax) == type ? ax : nil
+}
 
-  init(observation: RawSourceItemObservation) {
-    if let frame = observation.frame, frame.isUsable {
-      geometryBucket = 0
-      y = frame.y
-      x = frame.x
-    } else {
-      geometryBucket = 1
-      y = 0
-      x = 0
-    }
-    runtimeID = observation.runtimeID
+extension ItemFrame {
+  fileprivate init(_ rect: CGRect) {
+    self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
   }
 
-  static func < (lhs: Self, rhs: Self) -> Bool {
-    if lhs.geometryBucket != rhs.geometryBucket {
-      return lhs.geometryBucket < rhs.geometryBucket
-    }
-    if lhs.y != rhs.y {
-      return lhs.y < rhs.y
-    }
-    if lhs.x != rhs.x {
-      return lhs.x < rhs.x
-    }
-    return lhs.runtimeID < rhs.runtimeID
+  public init?(axPosition: CFTypeRef?, axSize: CFTypeRef?) {
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard let position = axValue(axPosition, type: .cgPoint), let dimensions = axValue(axSize, type: .cgSize),
+      AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(dimensions, .cgSize, &size) else { return nil }
+    self.init(x: point.x, y: point.y, width: size.width, height: size.height)
   }
+}
+
+func physicallyOrdered(_ items: [RawSourceItemObservation]) -> [RawSourceItemObservation] {
+  func key(_ item: RawSourceItemObservation) -> (Double, Double, String) {
+    guard let frame = item.frame, frame.isUsable else { return (.infinity, .infinity, item.runtimeID) }
+    return (frame.y, frame.x, item.runtimeID)
+  }
+  return items.sorted { key($0) < key($1) }
 }

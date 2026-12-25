@@ -1195,7 +1195,7 @@ struct NativeGeometryTests {
     for row in [other, nil, nil, other] {
       // Both displays start at y=0. The scanner includes the unbound copy
       // alongside the sole AX item, even while the primary is offscreen.
-      let copy = StatusWindowObservation(processIdentifier: 100, windowIdentifier: 11,
+      let copy = StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
         frame: frame, isOnscreen: true, menuBarRow: row)
       let fallback = try #require(unrepresentedStatusWindows([copy], comparedTo: [source]).first)
       let items = IdentityAssessor().classify([source, observation(bundle: owner, x: fallback.frame.x,

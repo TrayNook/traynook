@@ -1893,9 +1893,8 @@ struct ConcealmentRecoveryTests {
           kCGWindowOwnerPID as String: 100, kCGWindowNumber as String: 9001,
           kCGWindowIsOnscreen as String: true, kCGWindowBounds as String: panel.dictionaryRepresentation])
       }
-      let windows = try #require(statusWindowObservations(in: metadata))
-      return StatusWindowInventory(windows: windows, metadata: metadata,
-        displays: [CGRect(x: 0, y: 0, width: 1728, height: 1117)]).concealmentStates
+      return try #require(StatusWindowInventory(metadata: metadata,
+        displays: [CGRect(x: 0, y: 0, width: 1728, height: 1117)])).concealmentStates
     }
     model.accept(fixture.snapshot(complete: true, windows: try states()))
     model.concealed = true
