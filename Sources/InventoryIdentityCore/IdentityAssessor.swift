@@ -41,10 +41,9 @@ public struct IdentityAssessor: Sendable {
       }
     }
 
-    // Only verified AXMenuBarItem rows count as siblings. Other status-level
-    // windows of the same app (panels, popovers) must not shift sibling keys.
-    let menuItems = observations.filter { $0.role == "AXMenuBarItem" }
-    let siblings = menuItems.isEmpty ? observations : menuItems
+    // A window can precede its AX item during launch. Even when AX returns
+    // no items, windows alone cannot establish a singleton or sibling ranks.
+    let siblings = observations.filter { $0.role == "AXMenuBarItem" }
 
     if siblings.count == 1 {
       return observations.map { observation in
@@ -54,10 +53,9 @@ public struct IdentityAssessor: Sendable {
         let identifier = normalized(observation.metadata.identifierCandidate).map {
           $0.contains(":") ? "ax:\($0)" : $0
         }
-        let isSibling = observation.runtimeID == siblings[0].runtimeID
         return ClassifiedSourceItem(
           observation: observation,
-          identity: isSibling
+          identity: observation.role == "AXMenuBarItem"
             ? IdentityAssessment(
               status: identifier == nil ? .provisionalBundleIdentity : .provisionalDiscriminator,
               provisionalKey: ProvisionalIdentityKey(
@@ -89,7 +87,7 @@ public struct IdentityAssessor: Sendable {
       ? windows.sorted() : []
 
     return observations.map { observation in
-      guard siblings.contains(where: { $0.runtimeID == observation.runtimeID }) else {
+      guard observation.role == "AXMenuBarItem" else {
         return ClassifiedSourceItem(
           observation: observation,
           identity: unverifiedWindowIdentity(observation, bundleIdentifier: bundleIdentifier),
@@ -147,7 +145,7 @@ public struct IdentityAssessor: Sendable {
     }
   }
 
-  /// A status-level window beside a verified item: tracked at runtime by its
+  /// A status-level window without a verified item is tracked at runtime by its
   /// window identifier, never persisted, never a placement candidate.
   private func unverifiedWindowIdentity(
     _ observation: RawSourceItemObservation, bundleIdentifier: String

@@ -213,6 +213,23 @@ struct IdentityAssessorTests {
     #expect(changes.filter { $0.kind == .removed }.isEmpty)
   }
 
+  @Test("An owner with no AX items cannot claim a singleton or ranked keys through its windows",
+    arguments: [[Int32(301)], [301, 301], [301, 302]])
+  func unverifiedOwnerStaysRuntimeOnly(_ processes: [Int32]) {
+    let windows = processes.enumerated().map { index, pid in
+      RawSourceItemObservation(runtimeID: "\(pid):window:\(index + 1)", processIdentifier: pid,
+        bundleIdentifier: "example.starting", applicationName: nil, role: "UnverifiedStatusWindow",
+        frame: ItemFrame(x: Double(300 + 24 * index), y: 0, width: 24, height: 24), actions: [],
+        metadata: LiveAccessibilityMetadata(), observedOrder: index, isOnscreen: true,
+        statusWindowIdentifier: UInt32(index + 1))
+    }
+    let items = assessor.classify(windows)
+    #expect(items.map(\.observation) == windows)
+    #expect(items.allSatisfy { $0.manageability.status == .protected && $0.identity.persistentKey == nil })
+    #expect(items.compactMap(\.identity.provisionalKey?.discriminatorCandidate)
+      == windows.indices.map { "window:\($0 + 1)" })
+  }
+
   private func sibling(_ raw: RawSourceItemObservation, window: UInt32?, x: Double,
     pid: Int32? = nil, identifier: String? = nil, runtimeID: String? = nil) -> RawSourceItemObservation {
     RawSourceItemObservation(runtimeID: runtimeID ?? "\(pid ?? raw.processIdentifier):\(x)",

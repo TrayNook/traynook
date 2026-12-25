@@ -5,10 +5,12 @@ struct InventoryIndex {
   private var unique: [String: ClassifiedSourceItem] = [:]
   private var duplicates: Set<String> = []
   private var unresolvedBundles: Set<String> = []
+  let windowOnlyBundles: Set<String>
   private var owners: [String: Set<Int32>] = [:]
   private var orderedKeys: [String] = []
 
   init(_ items: [ClassifiedSourceItem]) {
+    windowOnlyBundles = Self.windowOnlyBundles(in: items)
     for item in items {
       let bundle = item.observation.bundleIdentifier ?? ""
       owners[bundle, default: []].insert(item.observation.processIdentifier)
@@ -27,6 +29,17 @@ struct InventoryIndex {
     }
   }
 
+  static func windowOnlyBundles(in items: [ClassifiedSourceItem]) -> Set<String> {
+    var bundles = Set(items.compactMap {
+      $0.observation.role == "UnverifiedStatusWindow" ? $0.observation.bundleIdentifier : nil
+    })
+    guard !bundles.isEmpty else { return [] }
+    for item in items where item.observation.role == "AXMenuBarItem" {
+      if let bundle = item.observation.bundleIdentifier { bundles.remove(bundle) }
+    }
+    return bundles
+  }
+
   subscript(key: String) -> ClassifiedSourceItem? { unique[key] }
 
   /// A missing match can mean either a closed app or an ambiguous live source.
@@ -41,7 +54,11 @@ struct InventoryIndex {
   /// Keep closed applications, but forget transient system items once they disappear.
   func reconciling(_ layout: SavedLayout, known: Set<String>) -> SavedLayout {
     var next = layout
-    next.items.removeAll { $0.id.hasPrefix("com.apple.") && unique[$0.id] == nil }
+    // A window without an AX tree proves neither a new key nor the loss of an old one.
+    next.items.removeAll {
+      $0.id.hasPrefix("com.apple.") && unique[$0.id] == nil
+        && !windowOnlyBundles.contains(AppModel.bundle(ofKey: $0.id))
+    }
     for key in orderedKeys where !known.contains(key) {
       if key.hasPrefix("com.apple.") && unique[key] == nil { continue }
       next.items.append(SavedItem(id: key))

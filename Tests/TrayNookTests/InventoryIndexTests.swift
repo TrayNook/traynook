@@ -53,6 +53,24 @@ struct InventoryIndexTests {
     #expect(next.reconciling(expected, known: Set(expected.items.map(\.id))) == expected)
   }
 
+  @Test("Windows alone cannot add layout entries or erase a saved system item during AX discovery")
+  func unverifiedLayout() {
+    let system = "com.apple.controlcenter"
+    let saved = SavedLayout(items: [SavedItem(id: "example.closed", placement: .dropdown),
+      SavedItem(id: system), SavedItem(id: "example.other", placement: .alwaysHidden)])
+    let windows = [system, "example.starting"].enumerated().map { index, bundle in
+      RawSourceItemObservation(runtimeID: "\(index + 10):window:1", processIdentifier: Int32(index + 10),
+        bundleIdentifier: bundle, applicationName: nil, role: "UnverifiedStatusWindow",
+        frame: ItemFrame(x: Double(300 + 24 * index), y: 0, width: 24, height: 24), actions: [],
+        metadata: LiveAccessibilityMetadata(), observedOrder: index, isOnscreen: true,
+        statusWindowIdentifier: UInt32(index + 1))
+    }
+    let index = InventoryIndex(IdentityAssessor().classify(windows))
+    #expect(index.reconciling(saved, known: Set(saved.items.map(\.id))) == saved)
+    #expect(index["example.starting"] == nil)
+    #expect(index.isUnresolved("example.starting", bundle: "example.starting"))
+  }
+
   private func item(_ bundle: String, pid: Int32 = 10) -> ClassifiedSourceItem {
     let observation = RawSourceItemObservation(runtimeID: bundle, processIdentifier: pid,
       bundleIdentifier: bundle, applicationName: nil, role: "AXMenuBarItem", frame: nil,
