@@ -100,9 +100,14 @@ const socialImage = new URL(`${assets}social-card${locale === 'ru' ? '-ru' : ''}
         <p class="intro">{copy.hero.description}</p>
         <div class="hero-actions">
           <a class="install-button" href="#install"><img src={`${assets}terminal-2.svg`} width="19" height="19" alt="" />{copy.install.action}</a>
-          <button type="button" class="try-button" data-try-demo hidden aria-controls="desktop-demo">
-            <img class="icon" src={`${assets}click.svg`} width="19" height="19" alt="" />{copy.hero.try}
-          </button>
+          <span class="demo-cue">
+            <span class="demo-label">{copy.hero.drag}</span>
+            <svg class="demo-arrow" viewBox="0 0 200 82" aria-hidden="true" fill="none" stroke="currentColor"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path pathLength="1" d="M5 45 C28 79 92 88 102 49 C110 17 67 22 75 49 C86 86 158 54 194 6" />
+              <path pathLength="1" d="M166 15 Q183 11 194 6 Q193 17 187 35" />
+            </svg>
+          </span>
         </div>
       </div>
       <ProductExample copy={copy} />

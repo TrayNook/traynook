@@ -28,7 +28,9 @@ const apps = Object.values(initialLayout()).flat().filter(id => id !== 'cloud');
       <i class="symbol wifi" style={`--icon:url('${assets}wifi.svg');width:20px;height:20px`}></i>
       <i class="cc"></i><span><span class="extra">Fri Dec 18 &nbsp;</span>9:41</span>
     </div>
-    <PracticeLayout labels={practice} groups={copy.groups} />
+    <div class="stage">
+      <PracticeLayout labels={practice} groups={copy.groups} />
+    </div>
     <div class="popup dropdown" id="drop" role="group" aria-label={example.dropdown}>
       <div id="grid" class="dropdown-grid" data-drop-icons>
         <button class="slot" data-slot="settings" title={example.settings} aria-label={example.settings}>

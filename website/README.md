@@ -21,7 +21,7 @@ python3 website/check.py
 
 The Node tests cover layout changes, temporary icon visibility, dropdown positioning, language selection, translations, appearance preferences, GitHub counts, and the copy buttons. The offline checker inspects all three built pages, their links and metadata, accessible labels, the original screenshots, and the installation instructions.
 
-With Google Chrome installed, run `npm --prefix website run test:demo` after building. It checks that hover leaves the menu bar pixels unchanged, selecting an icon keeps the rows in place, moving icons updates the demo, and the localized Homebrew buttons work before and after the first stable release. It serves the build from disk inside Playwright and blocks external requests.
+With Google Chrome installed, run `npm --prefix website run test:demo` after building. It checks the introductory hint, window resizing, menu bar pixels, icon selection and movement, and the localized Homebrew buttons before and after the first stable release. It serves the build from disk inside Playwright and blocks external requests.
 
 ## Page and preferences
 
@@ -33,9 +33,15 @@ With Google Chrome installed, run `npm --prefix website run test:demo` after bui
 ## Interactive demo
 
 The demo opens on **Settings → Layout** with five running apps across three sections.
-**View dropdown** opens the tray. Its gear, **Open Settings**, and **Try the demo**
-return to the editor. Edits last until reset or reload. Permission grants, login
-preferences, and app menus are simulated locally and never affect macOS.
+While Layout is open, a curved arrow and a localized prompt invite visitors to
+drag an icon. When the Telegram row comes into view, its icon lifts once.
+Interacting with the demo cancels the animation.
+Settings keeps its top and sides fixed as the bottom edge adjusts to the content.
+Reduce Motion keeps the arrow static, skips the hint and makes resizing instant.
+
+**View dropdown** opens the tray. Its gear and **Open Settings** return to the
+editor. Edits last until reset or reload. Permission grants, login preferences,
+and app menus are simulated locally and never affect macOS.
 
 Keep the demo in sync with [SettingsView and DropdownView](../Sources/TrayNook/Views.swift),
 [LayoutPreviewView](../Sources/TrayNook/LayoutPreviewView.swift),

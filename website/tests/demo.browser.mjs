@@ -15,8 +15,8 @@ test.afterEach(t => {
   console.error(`::error file=website/tests/demo.browser.mjs,line=${line}::${t.name} — ${detail || 'Failed'}`);
 });
 
-async function openDemo(t, { locale = 'en', casks } = {}) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2.4 });
+async function openDemo(t, { locale = 'en', casks, viewport = { width: 1440, height: 900 }, reducedMotion } = {}) {
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 2.4, reducedMotion });
   t.after(() => page.close());
   // Serve the build from disk, including root-relative assets, without a server.
   await page.route('**/*', route => {
@@ -31,9 +31,71 @@ async function openDemo(t, { locale = 'en', casks } = {}) {
   });
   await page.goto('https://traynook.test/' + locale + '/');
   await page.locator('[data-desktop]:not([inert])').waitFor();
-  await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished)));
   return page;
 }
+
+test('the drag hint waits for Telegram to be visible and yields to the visitor', async t => {
+  const page = await openDemo(t, { locale: 'ru', viewport: { width: 390, height: 560 }, reducedMotion: 'no-preference' });
+  const telegram = page.locator('[data-practice-item=plane]');
+  const hint = page.locator('[data-id=plane].drag-hint');
+  assert.ok(await page.locator('.demo-arrow').isVisible());
+  assert.equal(await page.locator('.hero-actions button').count(), 0);
+  assert.equal(await hint.count(), 0);
+  await telegram.scrollIntoViewIfNeeded();
+  await hint.waitFor({ timeout: 3000 });
+  assert.ok(await hint.evaluate(row => row.getAnimations({ subtree: true }).length > 0));
+  assert.equal(await telegram.getAttribute('aria-pressed'), 'false');
+  assert.ok(await page.locator('[data-undo]').isHidden());
+  await telegram.focus();
+  assert.equal(await hint.count(), 0);
+  await telegram.press('ArrowLeft');
+  assert.ok(await page.locator('[data-menu-apps] [data-slot=plane]').isVisible());
+});
+
+test('Settings resizes only at the bottom, including while the frame is animating', async t => {
+  for (const [width, locale, reducedMotion] of [[1440, 'en', 'no-preference'], [320, 'ru', 'reduce']]) {
+    const page = await openDemo(t, { locale, reducedMotion, viewport: { width, height: 1150 } });
+    const settings = page.locator('[data-layout-practice]');
+    const cue = page.locator('.demo-label');
+    assert.ok(await cue.isVisible());
+    assert.equal(await cue.textContent(), locale === 'ru' ? 'Перетащите значок' : 'Drag an icon');
+    const initial = await settings.boundingBox();
+    const desktop = await page.locator('[data-desktop]').boundingBox();
+    assert.equal(await settings.evaluate(el => getComputedStyle(el).transitionDuration),
+      reducedMotion === 'reduce' ? '0s' : '0.18s');
+    if (reducedMotion === 'reduce') {
+      assert.equal(await page.locator('.overview').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+    }
+
+    async function resize(selector) {
+      await page.click(selector);
+      const frames = await settings.evaluate(async el => {
+        const samples = [];
+        // Let ResizeObserver report the new content size, then sample through the transition.
+        do {
+          await new Promise(requestAnimationFrame);
+          const { x, y, width, height } = el.getBoundingClientRect();
+          samples.push({ x, y, width, height, moving: el.getAnimations().length > 0 });
+        } while (samples.length < 2 || samples.at(-1).moving);
+        return samples;
+      });
+      for (const { x, y, width, moving } of frames) {
+        assert.deepEqual([x, y, width], [initial.x, initial.y, initial.width], selector);
+        if (reducedMotion === 'reduce') assert.ok(!moving);
+      }
+      assert.deepEqual(await page.locator('[data-desktop]').boundingBox(), desktop);
+      return frames.at(-1).height;
+    }
+    const expanded = await resize('[data-details]');
+    assert.ok(expanded > initial.height);
+    assert.ok(await resize('nav [data-page=permissions]') < initial.height);
+    assert.ok(await cue.isHidden());
+    assert.ok(await resize('nav [data-page=general]') < initial.height);
+    assert.equal(await resize('nav [data-page=layout]'), expanded);
+    assert.ok(await cue.isVisible());
+    assert.equal(await resize('[data-details]'), initial.height);
+  }
+});
 
 test('hover and dropdown shadow cannot darken the menu bar', async t => {
   const page = await openDemo(t);

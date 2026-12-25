@@ -40,6 +40,12 @@ export function setupPractice(root, labels, { onChange, onDone }) {
   let dragging = null;
   let page = 'layout';
 
+  // Measure the content independently of the animated frame, as in SettingsWindowSize.
+  new ResizeObserver(([entry]) => {
+    const height = entry.contentRect.height;
+    root.style.height = height ? `${height}px` : '';
+  }).observe(find('.window-content'));
+
   function select(id) {
     selected = id;
     rows.forEach((row, key) => {

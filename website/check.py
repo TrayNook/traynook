@@ -185,7 +185,8 @@ def check_page(path, locale):
     dropdown_link = next(attrs for attrs in native_links if attrs.get("data-native-capture") == "dropdown")
     dropdown_image = next(attrs for attrs in native_images if attrs.get("src") == dropdown_link["href"])
     assert sum("data-product-example" in attrs for _, attrs in page.elements) == 1, "Missing product example"
-    for name in ("data-try-demo", "data-layout-practice", "data-example-actions"):
+    assert not any("data-try-demo" in attrs for _, attrs in page.elements), "The demo is interactive in place"
+    for name in ("data-layout-practice", "data-example-actions"):
         matches = [attrs for _, attrs in page.elements if name in attrs]
         assert len(matches) == 1 and "hidden" in matches[0], f"Reveal {name} only after the example is ready"
     assert "hidden" not in dropdown_image and "hidden" not in dropdown_link, "Show the original photograph without JavaScript"

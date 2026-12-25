@@ -26,8 +26,8 @@
     "platform": "Free and open source for macOS",
     "title": "A little room for your",
     "accent": "menu bar.",
-    "description": "Keep your everyday icons in sight. TrayNook tucks the rest into a dropdown or hides them completely.",
-    "try": "Try the demo"
+    "drag": "Drag an icon",
+    "description": "Keep your everyday icons in sight. TrayNook tucks the rest into a dropdown or hides them completely."
   },
   "groups": {
     "label": "Where icons go",

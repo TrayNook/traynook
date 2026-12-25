@@ -1,6 +1,30 @@
 import { columnsFor, positionPanel, visibleApps } from './capture-stage.mjs';
 import { setupPractice } from './practice-layout.mjs';
 
+function hintAtDragging(root) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const row = root.querySelector('[data-id="plane"]');
+  const controller = new AbortController();
+  const { signal } = controller;
+  // On small screens the suggested Telegram row can start below the fold.
+  const observer = new IntersectionObserver(([entry]) => {
+    if (signal.aborted || entry.intersectionRatio < .75) return;
+    observer.disconnect();
+    row.classList.add('drag-hint');
+  }, { threshold: .75 });
+  observer.observe(row);
+
+  function stop() {
+    controller.abort();
+    observer.disconnect();
+    row.classList.remove('drag-hint');
+  }
+  root.addEventListener('pointerdown', stop, { signal });
+  root.addEventListener('focusin', stop, { signal });
+  row.addEventListener('animationend', stop, { signal });
+  row.addEventListener('animationcancel', stop, { signal });
+}
+
 function enableExample(root) {
   const desktop = root.querySelector('[data-desktop]');
   const activeApp = root.querySelector('[data-active-app]');
@@ -16,7 +40,6 @@ function enableExample(root) {
   const instruction = root.querySelector('[data-instruction]');
   const settings = root.querySelector('[data-layout-practice]');
   const switchView = root.querySelector('[data-switch]');
-  const tryDemo = document.querySelector('[data-try-demo]');
   const labels = JSON.parse(root.dataset.messages);
   const practice = JSON.parse(root.dataset.practiceLabels);
   let view = 'layout';
@@ -141,13 +164,12 @@ function enableExample(root) {
       show('closed', launcher);
     }
   });
-  tryDemo.addEventListener('click', openSettings);
   root.querySelector('[data-fallback-caption]').hidden = true;
   root.querySelector('[data-example-actions]').hidden = false;
-  tryDemo.hidden = false;
   desktop.inert = false;
   layout.open(false);
   render();
+  hintAtDragging(root);
   new ResizeObserver(position).observe(desktop);
 }
 
