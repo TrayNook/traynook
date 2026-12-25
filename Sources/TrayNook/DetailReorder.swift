@@ -90,12 +90,19 @@ final class DetailReorderSession: ObservableObject {
 }
 
 struct DetailReorderRow: ViewModifier {
-  @ObservedObject var pointer: DetailReorderPointer
-  let dragged: Bool
+  private static let resting = DetailReorderPointer()
+  @ObservedObject private var pointer: DetailReorderPointer
+  private let dragged: Bool
+
+  init(pointer: DetailReorderPointer, dragged: Bool) {
+    // Keep the gesture's view identity stable, but subscribe only the floating row.
+    self.pointer = dragged ? pointer : Self.resting
+    self.dragged = dragged
+  }
 
   func body(content: Content) -> some View {
     content
-      .offset(y: dragged ? pointer.offset : 0)
+      .offset(y: pointer.offset)
       .zIndex(dragged ? 1 : 0)
       .transaction { if dragged { $0.animation = nil } }
   }

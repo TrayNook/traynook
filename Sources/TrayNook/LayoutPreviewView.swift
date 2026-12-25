@@ -12,7 +12,6 @@ struct LayoutPreviewView: View {
   @Environment(\.layoutDirection) private var layoutDirection
   @State private var iconFrames: [String: CGRect] = [:]
   @State private var zoneFrames: [Placement: CGRect] = [:]
-  @State private var hovered: String?
   @State private var selection: String?
   @FocusState private var focused: String?
 
@@ -231,18 +230,7 @@ struct LayoutPreviewView: View {
       }
     }
     .padding(.horizontal, 8)
-    .background {
-      if drag.key == item.id || selected {
-        RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.12))
-          .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor,
-            style: StrokeStyle(lineWidth: 1.5, dash: selected ? [] : [3, 2])))
-      } else if hovered == item.id && !dragging && movable {
-        RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-      }
-    }
-    .onHover { inside in
-      if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
-    }
+    .modifier(PreviewRowHighlight(selected: selected, dragged: drag.key == item.id, canHover: !dragging && movable))
     .background(GeometryReader { geometry in
       Color.clear.preference(key: PreviewFrames<String>.self,
         value: [item.id: geometry.frame(in: .named("preview-drag"))])
@@ -285,6 +273,26 @@ struct LayoutPreviewView: View {
         } else if let zone = drag.hoveredZone { drag.leave(zone) }
       }
     }.accessibilityHidden(true)
+  }
+}
+
+// Keep pointer entry and exit local to a row instead of rebuilding all sections.
+private struct PreviewRowHighlight: ViewModifier {
+  let selected: Bool
+  let dragged: Bool
+  let canHover: Bool
+  @State private var hovered = false
+
+  func body(content: Content) -> some View {
+    content.background {
+      let shape = RoundedRectangle(cornerRadius: 6)
+      if dragged || selected {
+        shape.fill(Color.accentColor.opacity(0.12))
+          .overlay(shape.strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: selected ? [] : [3, 2])))
+      } else if hovered && canHover {
+        shape.fill(.quaternary)
+      }
+    }.onHover { hovered = $0 }
   }
 }
 
