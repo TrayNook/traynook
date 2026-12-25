@@ -8,14 +8,17 @@ set -euo pipefail
 # and an independently monitored Always Hidden sentinel. Real hidden
 # placements can move. Check all surviving original windows after cleanup.
 # --require-still-pointer enforces zero sampled motion; currently a known failure.
-# Usage: Scripts/test-dropdown-ui.sh [--layout layout.json] [--invalid-positions] [--require-still-pointer] [app]
+# Usage: Scripts/test-dropdown-ui.sh --compile-only
+#        Scripts/test-dropdown-ui.sh [--layout layout.json] [--invalid-positions] [--require-still-pointer] [app]
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 app="$repo_dir/dist/TrayNook Dev.app"
+compile_only=false
 invalid=false
 still_pointer=false
 layout=
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --compile-only) compile_only=true ;;
     --invalid-positions) invalid=true ;;
     --require-still-pointer) still_pointer=true ;;
     --layout)
@@ -31,7 +34,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-if [[ ! -x "$app/Contents/MacOS/TrayNook" ]]; then
+if [[ "$compile_only" == false && ! -x "$app/Contents/MacOS/TrayNook" ]]; then
   echo "Build TrayNook first: Scripts/build-app.sh" >&2
   exit 2
 fi
@@ -44,31 +47,14 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-export CLANG_MODULE_CACHE_PATH="$repo_dir/.build/ModuleCache"
-mkdir -p "$CLANG_MODULE_CACHE_PATH"
-swiftc -swift-version 6 -parse-as-library -whole-module-optimization \
-  -emit-object -emit-module -module-name InventoryIdentityCore \
-  -emit-module-path "$check_dir/InventoryIdentityCore.swiftmodule" \
-  "$repo_dir"/Sources/InventoryIdentityCore/*.swift -o "$check_dir/InventoryIdentityCore.o"
+source "$repo_dir/Scripts/native-check.sh"
+build_check_core
 swiftc -swift-version 6 -parse-as-library -I "$check_dir" "$check_dir/InventoryIdentityCore.o" \
   "$repo_dir/Tests/InventoryIdentityCoreTests/Support/DropdownPreflight.swift" \
   "$repo_dir/Tests/Manual/DropdownUIRegression.swift" -o "$check_dir/DropdownUIRegression"
+if [[ "$compile_only" == true ]]; then exit 0; fi
 for role in Harness Fixture Sentinel; do
-  app_dir="$check_dir/$role.app"
-  mkdir -p "$app_dir/Contents/MacOS"
-  cp "$check_dir/DropdownUIRegression" "$app_dir/Contents/MacOS/DropdownUIRegression"
-  cat > "$app_dir/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>DropdownUIRegression</string>
-<key>CFBundleIdentifier</key><string>io.github.mahenzon.TrayNook.UIRegression.$role.$token</string>
-<key>CFBundleName</key><string>TrayNook UI $role</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>LSUIElement</key><true/>
-</dict></plist>
-EOF
-  codesign --force --sign - "$app_dir" >/dev/null
+  package_check "$role" DropdownUIRegression "UIRegression.$role.$token" "TrayNook UI $role"
 done
 ditto "$app" "$check_dir/App.app"
 plutil -replace CFBundleIdentifier -string "io.github.mahenzon.TrayNook.UIRegression.App.$token" "$check_dir/App.app/Contents/Info.plist"
