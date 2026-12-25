@@ -1,224 +1,119 @@
 import Foundation
 
+/// Runtime grouping and classification must agree even on blank bundle IDs.
+func normalizedIdentifier(_ value: String?) -> String? {
+  guard let value, !value.isEmpty else { return nil }
+  let whitespace = CharacterSet.whitespacesAndNewlines
+  guard value.unicodeScalars.first.map(whitespace.contains) == true
+    || value.unicodeScalars.last.map(whitespace.contains) == true else { return value }
+  let trimmed = value.trimmingCharacters(in: whitespace)
+  return trimmed.isEmpty ? nil : trimmed
+}
+
 public struct IdentityAssessor: Sendable {
   public init() {}
 
   public func classify(_ observations: [RawSourceItemObservation]) -> [ClassifiedSourceItem] {
-    let grouped = Dictionary(grouping: observations) {
-      normalized($0.bundleIdentifier)
+    // Keep the scanner's physical order. Only unordered callers need a sort.
+    let bundles = observations.map { normalizedIdentifier($0.bundleIdentifier) }
+    var siblings: [String: [Int]] = [:]
+    var ordered = true
+    func precedes(_ a: Int, _ b: Int) -> Bool {
+      let lhs = observations[a], rhs = observations[b]
+      return (lhs.observedOrder, lhs.runtimeID) < (rhs.observedOrder, rhs.runtimeID)
     }
-
-    let classified = grouped.values.flatMap { group in
-      classifyApplicationGroup(group)
-    }
-
-    return classified.sorted {
-      if $0.observation.observedOrder == $1.observation.observedOrder {
-        return $0.observation.runtimeID < $1.observation.runtimeID
-      }
-      return $0.observation.observedOrder < $1.observation.observedOrder
-    }
-  }
-
-  private func classifyApplicationGroup(
-    _ observations: [RawSourceItemObservation]
-  ) -> [ClassifiedSourceItem] {
-    let bundleIdentifier = observations.compactMap {
-      normalized($0.bundleIdentifier)
-    }.first
-
-    guard let bundleIdentifier else {
-      return observations.map {
-        ClassifiedSourceItem(
-          observation: $0,
-          identity: IdentityAssessment(
-            status: .ambiguous,
-            provisionalKey: nil,
-            reason: "The source process has no bundle identifier."
-          ),
-          manageability: manageability(for: $0)
-        )
+    for i in observations.indices {
+      if i > 0 && precedes(i, i - 1) { ordered = false }
+      // Unverified windows cannot establish a singleton or contribute a rank.
+      if let bundle = bundles[i], observations[i].role == "AXMenuBarItem" {
+        siblings[bundle, default: []].append(i)
       }
     }
 
-    // A window can precede its AX item during launch. Even when AX returns
-    // no items, windows alone cannot establish a singleton or sibling ranks.
-    let siblings = observations.filter { $0.role == "AXMenuBarItem" }
-
-    if siblings.count == 1 {
-      return observations.map { observation in
-        // Singleton AX identifiers may contain colons. Keep those distinct
-        // from generated rank: and window: keys, while ordinary identifiers
-        // continue to match their AX-keyed siblings across group changes.
-        let identifier = normalized(observation.metadata.identifierCandidate).map {
-          $0.contains(":") ? "ax:\($0)" : $0
-        }
-        return ClassifiedSourceItem(
-          observation: observation,
-          identity: observation.role == "AXMenuBarItem"
-            ? IdentityAssessment(
-              status: identifier == nil ? .provisionalBundleIdentity : .provisionalDiscriminator,
-              provisionalKey: ProvisionalIdentityKey(
-                bundleIdentifier: bundleIdentifier,
-                discriminatorCandidate: identifier
-              ),
-              reason: identifier == nil
-                ? "Only one Source Item from this bundle is currently observed."
-                : "The AXIdentifier is provisionally useful; only the bundle identifier is persisted for a single item.",
-              persistentKey: bundleIdentifier)
-            : unverifiedWindowIdentity(observation, bundleIdentifier: bundleIdentifier),
-          manageability: manageability(for: observation)
-        )
-      }
-    }
-
-    // Siblings (see ADR 0009) persist as `bundle#ax:<identifier>` when their
-    // AXIdentifier is unique and identifier-shaped, else `bundle#w<rank>` by
-    // the creation order of their status windows. The plain bundle key is
-    // reserved for an application's only item, so keys never alias.
-    // ponytail: creation order follows the app's code order; an app that
-    // creates items dynamically can shift ranks. AppModel reveals the section
-    // when a ranked sibling's window changes; revisit if that is too noisy.
-    let identifiers = Dictionary(grouping: siblings) {
-      persistableIdentifier($0.metadata.identifierCandidate)
-    }
-    let windows = siblings.compactMap(\.statusWindowIdentifier)
-    let rankedWindows = windows.count == siblings.count && Set(windows).count == windows.count
-      ? windows.sorted() : []
-
-    return observations.map { observation in
-      guard observation.role == "AXMenuBarItem" else {
-        return ClassifiedSourceItem(
-          observation: observation,
-          identity: unverifiedWindowIdentity(observation, bundleIdentifier: bundleIdentifier),
-          manageability: manageability(for: observation)
-        )
-      }
-      let identifier = persistableIdentifier(observation.metadata.identifierCandidate)
-      let uniqueIdentifier = identifier.flatMap { identifiers[$0]?.count == 1 ? $0 : nil }
-      let rank = observation.statusWindowIdentifier.flatMap { rankedWindows.firstIndex(of: $0) }
-
-      if let uniqueIdentifier {
-        return ClassifiedSourceItem(
-          observation: observation,
-          identity: IdentityAssessment(
-            status: .provisionalDiscriminator,
-            // Runtime identity uses the identifier itself (not the #ax: key)
-            // so a single item that gains a sibling is not reported as
-            // removed and created.
-            provisionalKey: ProvisionalIdentityKey(
-              bundleIdentifier: bundleIdentifier,
-              discriminatorCandidate: uniqueIdentifier
-            ),
+    var identities: [Int: IdentityAssessment] = [:]
+    for (bundle, indices) in siblings where indices.count > 1 {
+      let identifiers = indices.map { persistableIdentifier(observations[$0].metadata.identifierCandidate) }
+      let counts = identifiers.compactMap { $0 }.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+      let windows = indices.compactMap { observations[$0].statusWindowIdentifier }
+      // Rank by window creation order only if the entire group is bound (ADR 0009).
+      let ranks = windows.count == indices.count && Set(windows).count == windows.count
+        ? Dictionary(uniqueKeysWithValues: zip(windows.sorted(), windows.indices)) : [:]
+      for (i, identifier) in zip(indices, identifiers) {
+        if let identifier, counts[identifier] == 1 {
+          // The runtime discriminator stays the same when a singleton gains a sibling.
+          identities[i] = IdentityAssessment(status: .provisionalDiscriminator,
+            provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: identifier),
             reason: "The AXIdentifier is unique in this bundle and uses only identifier-safe characters.",
-            persistentKey: "\(bundleIdentifier)#ax:\(uniqueIdentifier)"
-          ),
-          manageability: manageability(for: observation)
-        )
-      }
-
-      if let rank {
-        return ClassifiedSourceItem(
-          observation: observation,
-          identity: IdentityAssessment(
-            status: .provisionalDiscriminator,
-            provisionalKey: ProvisionalIdentityKey(
-              bundleIdentifier: bundleIdentifier,
-              discriminatorCandidate: "rank:\(rank)"
-            ),
+            persistentKey: "\(bundle)#ax:\(identifier)")
+        } else if let window = observations[i].statusWindowIdentifier, let rank = ranks[window] {
+          identities[i] = IdentityAssessment(status: .provisionalDiscriminator,
+            provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: "rank:\(rank)"),
             reason: "Sibling items are told apart by status-window creation order.",
-            persistentKey: "\(bundleIdentifier)#w\(rank)"
-          ),
-          manageability: manageability(for: observation)
-        )
+            persistentKey: "\(bundle)#w\(rank)")
+        } else {
+          identities[i] = IdentityAssessment(status: .ambiguous, provisionalKey: nil,
+            reason: "Multiple Source Items from this bundle lack a unique non-content discriminator.")
+        }
       }
-
-      return ClassifiedSourceItem(
-        observation: observation,
-        identity: IdentityAssessment(
-          status: .ambiguous,
-          provisionalKey: nil,
-          reason: "Multiple Source Items from this bundle lack a unique non-content discriminator."
-        ),
-        manageability: manageability(for: observation)
-      )
     }
+
+    func classifyItem(_ i: Int) -> ClassifiedSourceItem {
+      let item = observations[i], bundle = bundles[i]
+      return ClassifiedSourceItem(observation: item,
+        identity: identities[i] ?? identity(for: item, bundle: bundle),
+        manageability: manageability(for: item, bundle: bundle))
+    }
+    if ordered { return observations.indices.map(classifyItem) }
+    return observations.indices.sorted(by: precedes).map(classifyItem)
   }
 
-  /// A status-level window without a verified item is tracked at runtime by its
-  /// window identifier, never persisted, never a placement candidate.
-  private func unverifiedWindowIdentity(
-    _ observation: RawSourceItemObservation, bundleIdentifier: String
-  ) -> IdentityAssessment {
-    IdentityAssessment(
-      status: .provisionalBundleIdentity,
-      provisionalKey: ProvisionalIdentityKey(
-        bundleIdentifier: bundleIdentifier,
-        discriminatorCandidate: "window:\(observation.statusWindowIdentifier.map(String.init) ?? observation.runtimeID)"
-      ),
-      reason: "A status window without a verified Accessibility item is tracked at runtime only."
-    )
+  private func identity(for item: RawSourceItemObservation, bundle: String?) -> IdentityAssessment {
+    guard let bundle else {
+      return IdentityAssessment(status: .ambiguous, provisionalKey: nil,
+        reason: "The source process has no bundle identifier.")
+    }
+    guard item.role == "AXMenuBarItem" else {
+      let window = item.statusWindowIdentifier.map(String.init) ?? item.runtimeID
+      return IdentityAssessment(status: .provisionalBundleIdentity,
+        provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: "window:\(window)"),
+        reason: "A status window without a verified Accessibility item is tracked at runtime only.")
+    }
+    // A singleton's unfiltered AX identifier must not alias a generated rank: or window: key.
+    let identifier = normalizedIdentifier(item.metadata.identifierCandidate).map { $0.contains(":") ? "ax:\($0)" : $0 }
+    return IdentityAssessment(status: identifier == nil ? .provisionalBundleIdentity : .provisionalDiscriminator,
+      provisionalKey: .init(bundleIdentifier: bundle, discriminatorCandidate: identifier),
+      reason: identifier == nil
+        ? "Only one Source Item from this bundle is currently observed."
+        : "The AXIdentifier is provisionally useful; only the bundle identifier is persisted for a single item.",
+      persistentKey: bundle)
   }
 
-  /// An AXIdentifier is developer-assigned, but it is still app-supplied text.
   /// Only short identifier-shaped values may become part of a saved key.
   func persistableIdentifier(_ value: String?) -> String? {
-    guard let value = normalized(value), value.count <= 64,
+    guard let value = normalizedIdentifier(value), value.utf8.count <= 64,
       value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) })
     else { return nil }
     return value
   }
 
-  private func manageability(
-    for observation: RawSourceItemObservation
-  ) -> ManageabilityAssessment {
-    guard observation.role == "AXMenuBarItem" else {
-      return ManageabilityAssessment(
-        status: .protected,
-        reason: "The visible status window has no verified Accessibility Source Item. Keep it visible."
-      )
+  private func manageability(for item: RawSourceItemObservation, bundle: String?) -> ManageabilityAssessment {
+    guard item.role == "AXMenuBarItem" else {
+      return .init(status: .protected,
+        reason: "The visible status window has no verified Accessibility Source Item. Keep it visible.")
     }
-    guard let bundleIdentifier = normalized(observation.bundleIdentifier) else {
-      return ManageabilityAssessment(
-        status: .protected,
-        reason: "Ownership cannot be attributed to a source bundle without mutation."
-      )
+    guard let bundle else {
+      return .init(status: .protected, reason: "Ownership cannot be attributed to a source bundle without mutation.")
     }
-
-    guard !bundleIdentifier.hasPrefix("com.apple.") else {
-      return ManageabilityAssessment(
-        status: .protected,
-        reason: "Apple system items have no validated safe movement path."
-      )
+    guard !bundle.hasPrefix("com.apple.") else {
+      return .init(status: .protected, reason: "Apple system items have no validated safe movement path.")
     }
-
-    guard let frame = observation.frame, frame.isUsable else {
-      return ManageabilityAssessment(
-        status: .protected,
-        reason: "No usable Accessibility geometry is available for safe interaction."
-      )
+    guard item.frame?.isUsable == true else {
+      return .init(status: .protected, reason: "No usable Accessibility geometry is available for safe interaction.")
     }
-
-    guard observation.actions.contains("AXPress") else {
-      return ManageabilityAssessment(
-        status: .requiresValidation,
-        reason:
-          "AXPress is unavailable; a later non-mutating capability probe must establish a safe activation path."
-      )
+    guard item.actions.contains("AXPress") else {
+      return .init(status: .requiresValidation,
+        reason: "AXPress is unavailable; a later non-mutating capability probe must establish a safe activation path.")
     }
-
-    return ManageabilityAssessment(
-      status: .candidate,
-      reason: "Public Accessibility metadata exposes geometry and AXPress."
-    )
-  }
-
-  private func normalized(_ value: String?) -> String? {
-    guard let value else {
-      return nil
-    }
-
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
+    return .init(status: .candidate, reason: "Public Accessibility metadata exposes geometry and AXPress.")
   }
 }

@@ -15,6 +15,22 @@ struct IdentityAssessorTests {
   private let assessor = IdentityAssessor()
   private let differ = SnapshotDiffer()
 
+  @Test("Sparse changes stay in key order and keep process, order and metadata updates together")
+  func orderedChanges() {
+    func source(_ name: String, _ pid: Int32, _ order: Int) -> RawSourceItemObservation {
+      RawSourceItemObservation(runtimeID: "\(pid)", processIdentifier: pid, bundleIdentifier: " \(name) ",
+        applicationName: nil, role: "AXMenuBarItem", frame: nil, actions: [],
+        metadata: .init(title: "\(pid)"), observedOrder: order)
+    }
+    let before = assessor.classify([source("z", 10, 0), source("b", 20, 1), source("same", 30, 2)])
+    let after = assessor.classify([source("a", 40, 1), source("b", 50, 0), source("same", 30, 2)])
+    #expect(after.map(\.observation.runtimeID) == ["50", "40", "30"])
+    let changes = differ.changes(from: before, to: after)
+    #expect(changes.compactMap(\.identity?.bundleIdentifier) == ["a", "b", "b", "b", "z"])
+    #expect(changes.map(\.kind) == [.created, .processReplaced, .orderChanged, .runtimeMetadataChanged, .removed])
+    #expect(differ.changes(from: [], to: Array(repeating: before[0], count: 3)).isEmpty)
+  }
+
   @Test("Unique AX identifiers distinguish two items across relaunch and text changes")
   func uniqueDiscriminatorsSurviveRelaunch() throws {
     let fixture = try loadFixture()
