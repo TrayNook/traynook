@@ -1,23 +1,58 @@
-# TrayNook
+<h1 align="center">
+  <img src="website/public/assets/app-icon-128.png" width="88" height="88" alt=""><br>
+  TrayNook
+</h1>
 
-Keep your Mac’s menu bar tidy. Leave frequently used icons visible, move others
-to a dropdown, or hide them. Universal app for Intel and Apple silicon.
+<p align="center">
+  Keep the icons you use every day in your Mac’s menu bar.<br>
+  Move the rest into a dropdown or hide them completely.
+</p>
+
+<p align="center">
+  <a href="https://traynook.mahenzon.ru/">Website</a> ·
+  <a href="https://github.com/TrayNook/traynook/archive/refs/heads/master.zip">Download source</a> ·
+  <a href="https://github.com/TrayNook/traynook/releases/latest">Releases</a>
+</p>
+
+<p align="center">
+  <img src="website/public/assets/native-ui/dropdown.png" width="400"
+       alt="TrayNook’s open dropdown beneath the menu bar, with a settings gear and four app icons">
+</p>
 
 ## Install
 
-If the [Homebrew](https://brew.sh/) tap has no stable release yet,
-[build from source](#build-from-source). To install the latest stable version, run
+TrayNook runs on Intel and Apple silicon Macs. Until the first stable release,
+use the source download above.
+
+### Build from source
+
+Install Xcode with Swift 6. Unzip the source archive or clone the repository,
+then run these commands from the project directory.
+
+```sh
+Scripts/build-app.sh
+open "dist/TrayNook Dev.app"
+```
+
+For repeat builds, follow the [development signing guide](docs/DEVELOPMENT.md#development-signing-and-permissions)
+to keep your macOS permissions across rebuilds.
+
+### Homebrew
+
+Once the stable cask is available, install the latest universal build with
+[Homebrew](https://brew.sh/).
 
 ```sh
 brew install --cask traynook/tap/traynook
 ```
 
-The [TrayNook tap](https://github.com/TrayNook/homebrew-tap) keeps a cask
-for each version, including prereleases. See [switching versions](docs/RELEASING.md#install-or-switch-versions).
+The [TrayNook tap](https://github.com/TrayNook/homebrew-tap) also supports
+[installing a specific version](docs/RELEASING.md#install-or-switch-versions),
+including prereleases.
 
 Public releases are ad-hoc signed by default and distributed free through GitHub
 and this custom tap. If macOS blocks opening, use **System Settings → Privacy &
-Security → Open Anyway** after trying to open the app; see
+Security → Open Anyway** after trying to open the app. See
 [Apple's instructions](https://support.apple.com/en-us/102445). Ad-hoc updates may
 require Accessibility approval again. Optional notarized builds are identified
 in release notes.
@@ -45,6 +80,9 @@ open or a move is pending. The gear opens Settings without revealing other
 items. Interrupted moves wait for idle input and a fresh inventory. After
 three interruptions the queue pauses. Choose **Resume Moves** for the queue
 or **Retry** beside one app. **Stop and Show All** cancels active work.
+After **Stop and Show All** or **Keep All Visible**, opening the dropdown
+leaves the icons visible until you resume or apply a layout. **Show All
+Temporarily** resumes the layout when you next open the dropdown.
 
 Your layout is saved automatically. To use menu-bar glyphs instead of app icons,
 grant Screen Recording in **Settings → Permissions**, reopen TrayNook and turn
@@ -54,7 +92,7 @@ Mac. TrayNook sends no analytics, application inventory, or screenshots.
 TrayNook targets all stable macOS major versions receiving current Apple
 security updates. Older systems may run it down to the technical minimum of
 macOS 13.0, without compatibility guarantees. Release notes list the exact
-environments tested; untested versions and hardware are not certified.
+environments tested. Untested versions and hardware are not certified.
 
 ## Updates
 
@@ -89,13 +127,6 @@ seven days within a 1 MiB limit. Item labels, window titles, images, and input
 contents are excluded. This [local history](docs/DEVELOPMENT.md#local-settings)
 stays on your Mac and is excluded from copied diagnostics.
 
-## Build from source
-
-Requires Xcode with Swift 6.
-
-```sh
-Scripts/build-app.sh
-open "dist/TrayNook Dev.app"
-```
+## Documentation
 
 [Development](docs/DEVELOPMENT.md) · [Translating](TRANSLATING.md) · [Releasing](docs/RELEASING.md) · [MIT license](LICENSE)
