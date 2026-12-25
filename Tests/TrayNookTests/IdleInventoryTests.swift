@@ -46,6 +46,9 @@ struct IdleInventoryTests {
     let fixture = try IdleInventoryFixture(scanner: scanner)
     defer { fixture.close() }
     let model = fixture.model
+    // Measure idle publications only after AppKit has finished removing
+    // the temporary status windows. A changing row is a real invalidation.
+    try await model.native.waitForStableControls()
     model.accept(fixture.snapshot(bundles: []))
 
     var publications = 0
@@ -62,6 +65,7 @@ struct IdleInventoryTests {
     scanner.release()
     try await waitUntil { fixture.permission.reads == 1 }
     #expect(!model.scanning)
+    #expect(model.scanComplete && model.message == nil)
     #expect(publications == 0)
 
     model.refresh()
@@ -72,6 +76,7 @@ struct IdleInventoryTests {
     scanner.release()
     try await waitUntil { fixture.permission.reads == 2 }
     #expect(!model.scanning)
+    #expect(model.scanComplete && model.message == nil)
     #expect(scanner.calls == 2)
     #expect(publications == 2)
   }

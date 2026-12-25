@@ -24,7 +24,7 @@ enum VisibilityAction: Equatable {
 
 extension AppModel {
   var visibilityAction: VisibilityAction? {
-    VisibilityAction(busy: busy || observingMenu, concealed: concealed, recovering: reapplyNotBefore != nil,
+    VisibilityAction(busy: busy || observingMenu, concealed: concealed, recovering: awaitingLayoutRecovery,
       hasHiddenItems: layout.items.contains { $0.placement != .menuBar })
   }
 
@@ -34,7 +34,7 @@ extension AppModel {
       guard visibilityAction == .resume, canApplyLayout else { return }
       toggleConcealment()
     } else {
-      reveal()
+      reveal(keepingVisible: action == .stop || action == .keepVisible)
     }
   }
 

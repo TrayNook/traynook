@@ -332,8 +332,19 @@ private struct SettingsDisclosureStyle: DisclosureGroupStyle {
 struct DropdownView: View {
   @ObservedObject var model: AppModel
   let maximumWidth: CGFloat
-  var focusesSettings = false
-  var onDismiss: () -> Void = {}
+  private let presentation: UUID
+  private let focusesSettings: Bool
+  private let onDismiss: () -> Void
+
+  init(model: AppModel, maximumWidth: CGFloat, focusesSettings: Bool = false,
+    onDismiss: @escaping () -> Void = {}) {
+    self.model = model
+    self.maximumWidth = maximumWidth
+    self.focusesSettings = focusesSettings
+    self.onDismiss = onDismiss
+    presentation = model.dropdownPresentation
+  }
+
   @AppStorage(ProxyImageCapture.preferenceKey) private var showGlyphs = false
   @FocusState private var settingsFocused: Bool
   @AccessibilityFocusState private var settingsAccessibilityFocused: Bool
@@ -346,8 +357,8 @@ struct DropdownView: View {
   }
 
   var body: some View {
-    let items = model.dropdownItems
-    let controlCount = items.count + 1
+    let selections = model.dropdownSelections(for: presentation)
+    let controlCount = selections.count + 1
     let columns = Self.columnCount(rowCapacity: model.layout.rowCapacity,
       controlCount: controlCount, maximumWidth: maximumWidth)
     let rows = (controlCount + columns - 1) / columns
@@ -355,7 +366,7 @@ struct DropdownView: View {
     let guidance = model.dropdownGuidance
     return VStack(alignment: .leading, spacing: 10) {
       ScrollView {
-        grid(items, columns: columns)
+        grid(selections, columns: columns)
       }.frame(height: min(300, gridHeight))
       if let guidance {
         Text(guidance).font(.caption).foregroundStyle(.secondary)
@@ -363,12 +374,16 @@ struct DropdownView: View {
     }
     .padding(12)
     .frame(width: Self.contentWidth(columns: columns, hasFooter: guidance != nil))
-    .onExitCommand(perform: onDismiss)
+    .onExitCommand {
+      if presentation == model.dropdownPresentation { onDismiss() }
+    }
   }
 
-  private func grid(_ items: [ClassifiedSourceItem], columns: Int) -> some View {
+  private func grid(_ selections: [AppModel.DropdownSelection], columns: Int) -> some View {
     LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 8), count: columns), alignment: .center, spacing: 8) {
-      Button { model.showSettings?() } label: {
+      Button {
+        if presentation == model.dropdownPresentation { model.showSettings?() }
+      } label: {
         Image(systemName: "gearshape").font(.system(size: 21)).frame(width: 34, height: 34)
       }.help(L("Open Settings")).accessibilityLabel(L("Open Settings"))
         .focused($settingsFocused)
@@ -378,12 +393,13 @@ struct DropdownView: View {
           settingsFocused = true
           settingsAccessibilityFocused = true
         }
-      ForEach(items, id: \.observation.runtimeID) { item in
+      ForEach(selections) { selection in
+        let item = selection.item
         let key = item.identity.persistentKey ?? ""
         let name = model.name(for: key)
-        let enabled = model.canActivate(item)
+        let enabled = model.canActivate(selection)
         let captured = showGlyphs ? model.proxyImages[key] : nil
-        Button { model.activate(item) } label: {
+        Button { model.activate(selection) } label: {
           proxy(key, captured: captured)
             .contentShape(Rectangle())
             .overlay {
@@ -398,7 +414,7 @@ struct DropdownView: View {
           ? name + " — " + L("as last seen in the menu bar") : name)
         .accessibilityLabel(name)
         .contextMenu {
-          Button(L("Open Secondary Menu")) { model.activate(item, secondary: true) }
+          Button(L("Open Secondary Menu")) { model.activate(selection, secondary: true) }
             .disabled(!enabled)
         }
       }

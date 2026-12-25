@@ -13,7 +13,7 @@ struct BackgroundInventoryTests {
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
 
   @Test("A transient horizontal relayout after a visibility mismatch needs fresh full-window proof",
-    arguments: ["settled", "persistent", "visiblePeer", "changedOwner", "lostPermission"])
+    arguments: ["settled", "persistent", "visiblePeer", "changedOwner", "lostPermission", "newPoll", "cancelled"])
   func visibilityRelayout(_ scenario: String) async throws {
     let control = "com.apple.controlcenter"
     let frame = ItemFrame(x: 1240, y: 0, width: 32, height: 24)
@@ -22,8 +22,8 @@ struct BackgroundInventoryTests {
       frame: ItemFrame(x: 1244, y: 0, width: 32, height: 24), isOnscreen: false)
     let peer = StatusWindowState(processIdentifier: 100, windowIdentifier: 103,
       frame: ItemFrame(x: -1000, y: 0, width: 24, height: 24), isOnscreen: false)
-    func snapshot(onscreen: Bool) -> InventorySnapshot {
-      let windows = [StatusWindowState(processIdentifier: 102, windowIdentifier: 102, frame: frame,
+    func snapshot(onscreen: Bool, replacement: [StatusWindowState]? = nil) -> InventorySnapshot {
+      let windows = replacement ?? [StatusWindowState(processIdentifier: 102, windowIdentifier: 102, frame: frame,
         isOnscreen: onscreen), peer]
       let items = IdentityAssessor().classify(windows.enumerated().map { index, window in
         RawSourceItemObservation(runtimeID: "\(window.processIdentifier):0", processIdentifier: window.processIdentifier,
@@ -44,18 +44,46 @@ struct BackgroundInventoryTests {
     ], sourceStatusSnapshot: reads.next)
     defer { fixture.close() }
     let model = fixture.model
-    model.accept(snapshot(onscreen: false))
+    model.accept(snapshot(onscreen: scenario == "newPoll"))
     let saved = model.layout
     let scan = snapshot(onscreen: true)
-    let pending = Task { await model.acceptLatest(scan) }
+    var rescans = 0
+    let pending = Task {
+      await model.acceptLatest(scan) {
+        rescans += 1
+        if scenario == "cancelled" { model.reveal() }
+        guard ["visiblePeer", "changedOwner", "newPoll", "cancelled"].contains(scenario) else { return nil }
+        return snapshot(onscreen: false, replacement: [shifted, changed])
+      }
+    }
     try await waitUntil { fixture.load.calls == 1 }
     model.concealed = true
     fixture.load.release(2)
+    if scenario == "newPoll" {
+      // The fixture uses compact controls, so simulate the concealed state
+      // again after the second poll synchronizes it with the native model.
+      try await waitUntil { fixture.load.calls == 3 }
+      model.concealed = true
+      fixture.load.release()
+      #expect(await pending.value)
+      #expect(rescans == 1 && reads.count == 0 && fixture.load.calls == 3)
+      #expect(model.concealed && model.reapplyNotBefore == nil && model.layout == saved)
+      #expect(model.items.first?.observation.frame == shifted.frame)
+      #expect(try await fixture.history.read().allSatisfy { $0.category != .concealment })
+      return
+    }
+    if scenario == "cancelled" {
+      #expect(await pending.value == false)
+      #expect(rescans == 1 && reads.count == 0 && fixture.load.calls == 2)
+      #expect(!model.concealed && model.reapplyNotBefore == nil && model.lastReveal?.reason == .userReveal)
+      return
+    }
     if scenario == "lostPermission" {
       try await waitUntil { reads.count == 1 }
       fixture.permission.granted = false
     }
     #expect(await pending.value == false)
+    #expect(rescans == 1)
     #expect(fixture.load.calls == 2)
     #expect(model.concealed == (scenario == "settled"))
     #expect(!model.canEdit && model.layout == saved && model.pendingPlacementKeys.isEmpty)

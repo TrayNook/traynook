@@ -112,7 +112,7 @@ struct DiagnosticsReportTests {
 
     var refunded: AppModel.HiddenSourceRepair? = repair
     let deferred = AppModel.deferAutomaticPlacementFailure(NativeMenuActionError.inventoryUnavailable,
-      repair: &refunded)
+      repair: &refunded, dragStarted: false)
     #expect(deferred)
     let retry = try #require(refunded)
     report.hiddenSourceRepairs = [.init(bundleIdentifier: retry.source.observation.bundleIdentifier,

@@ -21,8 +21,12 @@ final class InventoryService {
     }
   }
 
-  func poll() async -> InventorySnapshot? { await polling.read(()) }
-  func operationScan() async -> InventorySnapshot? { await operations.read(()) }
+  func poll(until deadline: ContinuousClock.Instant? = nil) async -> InventorySnapshot? {
+    await polling.read((), until: deadline)
+  }
+  func operationScan(until deadline: ContinuousClock.Instant) async -> InventorySnapshot? {
+    await operations.read((), until: deadline)
+  }
   func readSources() async -> [StatusWindowState]? { await sources.read(()) }
   func readSources(until deadline: ContinuousClock.Instant) async -> [StatusWindowState]? {
     await sources.read((), until: deadline)
@@ -36,10 +40,16 @@ final class InventoryService {
   /// Require the full targeted inspection to agree with the scanner before accepting it.
   static func inspect(isCurrent: () -> Bool, read: () async -> Inspection) async -> Inspection {
     let first = await read()
-    guard case .failure(let failure) = first, failure.refusal == .visibilityChanged,
-      failure.bundleIdentifier == "com.apple.controlcenter", isCurrent() else { return first }
+    guard case .failure(let failure) = first, failure.controlCenterVisibilityChanged,
+      isCurrent() else { return first }
     do { try await Task.sleep(for: .milliseconds(80)) } catch { return first }
     guard isCurrent(), !Task.isCancelled else { return first }
     return await read()
+  }
+}
+
+extension DiagnosticHistory.NativeInspectionFailure {
+  var controlCenterVisibilityChanged: Bool {
+    refusal == .visibilityChanged && bundleIdentifier == "com.apple.controlcenter"
   }
 }

@@ -341,6 +341,53 @@ struct MenuBarReorderTests {
     #expect(!model.concealed)
   }
 
+  @Test("Undo during a protected timeout waits for the same visible windows",
+    arguments: ["stable", "replaced", "clipped", "reveal", "switch"])
+  func undoDuringTimeout(_ scenario: String) async throws {
+    let fixture = try Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let keys = [Fixture.broglow, Fixture.tunnelblick]
+    func peers(_ window: UInt32) -> [ClassifiedSourceItem] {
+      IdentityAssessor().classify(keys.enumerated().map { index, key in
+        RawSourceItemObservation(runtimeID: "peer:\(index)", processIdentifier: Int32(100 + index),
+          bundleIdentifier: key, applicationName: nil, role: "AXMenuBarItem",
+          frame: ItemFrame(x: 1200 + Double(index * 24), y: 0, width: 24, height: 24),
+          actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
+          isOnscreen: true, statusWindowIdentifier: index == 0 ? window : 20)
+      })
+    }
+    model.items = peers(10)
+    model.layout.items.removeAll { $0.id == Fixture.protected }
+    let original = model.layout
+    let reordered = Array(keys.reversed())
+    model.undoManager.beginUndoGrouping()
+    model.setOrder(reordered, undoable: true)
+    model.undoManager.endUndoGrouping()
+    await fixture.settle()
+    model.concealed = true
+    try #require(model.acceptScanStatus(TimeoutInventory.snapshot()))
+    model.undoManager.undo()
+    #expect(try fixture.store.load() == original)
+    #expect(model.pendingMenuBarOrder?.compactMap(\.identity.persistentKey) == keys)
+    #expect(!model.busy && fixture.recorder.requests == [reordered])
+    if scenario == "reveal" { fixture.notifyExternalReveal() }
+    if scenario == "switch" { model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
+    let current = peers(scenario == "replaced" ? 11 : 10)
+    let visible = scenario != "clipped"
+    let states = Dictionary(uniqueKeysWithValues: current.map {
+      ($0.observation.runtimeID, NativeMenuBarController.ItemInspection(
+        behindBoundary: false, isClipped: !visible, isVerifiedVisible: visible))
+    })
+    model.scanComplete = true
+    model.applyInventory(.init(observed: current, statusWindows: nil, changes: [],
+      known: Set(original.items.map(\.id)), hidden: original.hiddenKeys),
+      inspection: .init(setupMessage: nil, items: states))
+    await fixture.settle()
+    #expect(fixture.recorder.requests == (scenario == "stable" ? [reordered, keys] : [reordered]))
+    #expect(model.pendingMenuBarOrder == nil && model.layout == original)
+  }
+
   @Test("Undo during a native move applies the restored order after the in-flight request")
   func undoQueuesLatestOrder() async throws {
     let fixture = try Fixture()

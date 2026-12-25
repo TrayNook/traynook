@@ -10,7 +10,11 @@ let modelLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "io.github.mahe
 @MainActor
 final class AppModel: ObservableObject {
   @Published var layout = SavedLayout() {
-    didSet { if layout != oldValue { observationRevision &+= 1 } }
+    didSet {
+      guard layout != oldValue else { return }
+      observationRevision &+= 1
+      updateDropdownSelections()
+    }
   }
   @Published var items: [ClassifiedSourceItem] = [] {
     didSet {
@@ -21,11 +25,16 @@ final class AppModel: ObservableObject {
         applicationIcons.invalidate(bundle: bundle)
       }
       inventory = next
+      updateDropdownSelections()
     }
   }
   private var inventory = InventoryIndex([])
   @Published var permissionGranted = false {
-    didSet { if permissionGranted != oldValue { observationRevision &+= 1 } }
+    didSet {
+      guard permissionGranted != oldValue else { return }
+      observationRevision &+= 1
+      if permissionGranted { renewDropdownSelections() }
+    }
   }
   @Published private var layoutReadiness = LayoutReadiness.unavailable
   var usingProtectedTimeouts: Bool { layoutReadiness == .protectedTimeouts }
@@ -42,10 +51,11 @@ final class AppModel: ObservableObject {
   @Published private(set) var deferredPlacements = PlacementBacklog()
   private var placementOperationRunning = false
   private var placementStatuses: [String: String] = [:]
-  private var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
+  private(set) var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
   private var automaticPlacementKeys: Set<String> = []
   @Published var concealed = false
   @Published private var visibleMirrors = Set<NativeMenuBarController.StatusWindowBinding>()
+  private var mirrorRefresh = MirrorRefresh()
   var visibleMirrorKeys: Set<String> { Set(visibleMirrors.compactMap(\.bundle)) }
   @Published private(set) var offscreenMenuBarKeys = Set<String>()
   @Published private(set) var nativeSetupMessage: String?
@@ -64,6 +74,7 @@ final class AppModel: ObservableObject {
   private var operationDisplayRevision = 0
   private var canFollowActiveRow = false
   private var unsafeScans = 0
+  private var rowUnavailableSince: ContinuousClock.Instant?
   private struct MisplacedSource: Hashable {
     let bundle: String?
     let pid: Int32
@@ -110,22 +121,37 @@ final class AppModel: ObservableObject {
   private(set) var pendingMenuBarOrder: [ClassifiedSourceItem]?
   private var scanGeneration = 0
   private var observationRevision = 0
+  // Only one layout operation can run. While its scan is suspended, collect
+  // lifecycle changes. A nil set means the owner could not be identified.
+  private var operationScanChanges: Set<String>? = []
   private let currentAccessibilityPermission: @MainActor () -> Bool
   private let inventoryService: InventoryService
   private let recoveryScheduler = RecoveryScheduler()
   private let diagnosticHistory: DiagnosticHistory
   private var lastDiagnosticInventory: (reason: DiagnosticHistory.Reason?, protectedTimeouts: Bool, recordedAt: Date)?
-  private var attemptedLaunchRestore = false
+  private var recovery = LayoutRecovery.launch
+  var reapplyNotBefore: Date? { recovery.deadline }
+  var awaitingLayoutRecovery: Bool { recovery.pending }
+  private var attemptedLaunchRestore: Bool { recovery != .launch }
+  private var applyingFullLayout: Bool { recovery.applying }
+  private var recoveringLayout: Bool { recovery.applying && recovery.watchesIdentities }
   private var launchRestoreRunning = false
-  /// After sleep or a session change the saved layout resumes once things settle.
-  @Published private(set) var reapplyNotBefore: Date? {
-    didSet { if let date = reapplyNotBefore { scheduleRecovery(after: max(0.25, date.timeIntervalSinceNow)) } }
+
+  private func transition(to next: LayoutRecovery) {
+    guard recovery != next else { return }
+    if !next.watchesIdentities { pendingHiddenReturns.removeAll() }
+    let oldDeadline = recovery.deadline
+    // Internal progress (including launch → idle) must not invalidate an
+    // unchanged dropdown. Views read only the deadline and pending action.
+    if oldDeadline != next.deadline || recovery.pending != next.pending { objectWillChange.send() }
+    recovery = next
+    if let date = next.deadline, date != oldDeadline {
+      scheduleRecovery(after: max(0.25, date.timeIntervalSinceNow))
+    }
   }
-  private var recoveringLayout = false
-  private var applyingFullLayout = false
+
   @Published private var sleeping = false
   @Published private var sessionInactive = false
-  private var restoreAfterResume = false
   private var sessionSuspended: Bool { sleeping || sessionInactive }
   private var panelWatch: Task<Void, Never>?
   /// True while the dropdown is open; a promoted item waits until it closes.
@@ -133,7 +159,16 @@ final class AppModel: ObservableObject {
   @Published private(set) var activeProxyKey: String?
   @Published private(set) var observingMenu = false
 
+  // Sizing can create commands even when the popover never appears.
+  // Expiring that grid alone must not start a return or retire a newer grid.
+  func invalidateDropdownPresentation(_ presentation: UUID) {
+    guard presentation == dropdownPresentation else { return }
+    dropdownPresentation = UUID()
+    renewDropdownSelections()
+  }
+
   func dropdownClosed() {
+    invalidateDropdownPresentation(dropdownPresentation)
     dropdownShown = false
     if !busy, !observingMenu, !native.hasPendingActivation,
       reapplyNotBefore != nil || deferredPlacements.isWaiting || !attemptedLaunchRestore {
@@ -151,8 +186,29 @@ final class AppModel: ObservableObject {
   private var hasAcceptedSnapshot = false
   private var savedMenuBarKeys: Set<String> = []
   private var previousItems: [ClassifiedSourceItem] = []
+  private var hiddenWindows = HiddenWindowHistory()
+  private var missingSiblingGroups = MissingSiblingGroups()
   private var rankedOwners: [Int32: NSRunningApplication] = [:]
+  // The compact divider is revealed during preparation. Keep only the
+  // new offscreen arrivals until this automatic recovery finishes.
+  private var pendingHiddenReturns: [String: HiddenSourceRepair] = [:]
   private var hiddenSourceRepairs: [String: HiddenSourceRepair] = [:]
+  // A slot can restrict a future move, but never authorizes one. It
+  // carries no AX item, window or process across a missing observation.
+  struct ClippedSlot {
+    let order: Int
+    var predecessors: Set<String>
+    // A scoped edit also fixes the positions of offline Menu Bar items.
+    // These keys restrict drop destinations only, never the native reorder.
+    var reorderedKeys = Set<String>()
+    var attempts = 0
+    var notBefore = Date.distantPast
+  }
+  private var skippedReturns: [String: ClippedSlot] = [:]
+  // A settled or expired mirror wait cannot be restarted by losing AX.
+  // This is a veto only. It never supplies a target for a native operation.
+  private var settledReturns: [String: ReturnWindow] = [:]
+  private var concealmentRevision = 0
 
   init(native: NativeMenuBarController, store: LayoutStore?,
     applyMenuBarOrder: (@MainActor ([ClassifiedSourceItem]) async throws -> Void)? = nil,
@@ -183,14 +239,23 @@ final class AppModel: ObservableObject {
     }
     native.onReveal = { [weak self] in
       guard let self else { return }
+      // Native cleanup may collapse the divider outside a full layout.
+      // An explicit reveal changes the intent before entering this callback.
+      if self.recovery == .checking || self.recovery == .verified {
+        self.transition(to: self.layout.hiddenKeys.isEmpty ? .idle : .waiting(Date(), .inventoryUnavailable))
+      }
       self.observationRevision &+= 1
       self.inventoryService.cancelSourceRead()
       self.cancelPanelWatch()
       self.concealed = false
       self.resetUnsafeScans()
       self.visibleMirrors.removeAll()
+      self.mirrorRefresh = MirrorRefresh()
       self.offscreenMenuBarKeys.removeAll()
       self.hiddenSourceRepairs.removeAll()
+      self.skippedReturns.removeAll()
+      self.settledReturns.removeAll()
+      self.concealmentRevision &+= 1
       self.lastCompleteStatusWindows = nil
       self.waitingForDisplayInventory = false
       self.rankedDisplayCandidate = nil
@@ -199,14 +264,13 @@ final class AppModel: ObservableObject {
       if !self.nativeItemStates.isEmpty { self.nativeItemStates = [:] }
     }
     native.onExternalReveal = { [weak self] in
+      self?.renewDropdownSelections()
       self?.recordReveal(.userReveal)
       self?.observationRevision &+= 1
       self?.cancelPanelWatch()
       self?.discardDeferredPlacements()
       self?.pendingMenuBarOrder = nil
-      self?.attemptedLaunchRestore = true
-      self?.reapplyNotBefore = nil
-      self?.restoreAfterResume = false
+      self?.transition(to: .temporary)
       self?.operationTask?.cancel()
     }
     native.onSessionSuspend = { [weak self] reason in self?.environmentChanged(reason) }
@@ -223,6 +287,60 @@ final class AppModel: ObservableObject {
   var canApplyLayout: Bool { layoutAvailable && !busy && !observingMenu }
   var canEdit: Bool { canApplyLayout && scanComplete }
 
+  /// A retained menu callback belongs to one continuous published binding.
+  /// A later item can reuse every observable identifier after a gap.
+  struct DropdownSelection: Identifiable {
+    let id: UUID
+    let item: ClassifiedSourceItem
+
+    @MainActor static func updated(for layout: SavedLayout, inventory: InventoryIndex,
+      previous: [String: Self]) -> [String: Self] {
+      var next: [String: Self] = [:]
+      for saved in layout.items where saved.placement == .dropdown {
+        guard let item = inventory[saved.id] else { continue }
+        let id: UUID
+        if let prior = previous[saved.id],
+          prior.item.manageability.status != .protected, item.manageability.status != .protected,
+          NativeMenuBarController.preservesProxySelection(original: prior.item, current: item) {
+          id = prior.id
+        } else {
+          id = UUID()
+        }
+        next[saved.id] = Self(id: id, item: item)
+      }
+      return next
+    }
+  }
+
+  private(set) var dropdownPresentation = UUID()
+  private var dropdownBindings: [String: DropdownSelection] = [:]
+
+  private func updateDropdownSelections() {
+    dropdownBindings = DropdownSelection.updated(for: layout, inventory: inventory, previous: dropdownBindings)
+  }
+
+  /// A menu command cannot survive an interruption or a choice from that
+  /// same menu, even when the next inventory is identical.
+  private func renewDropdownSelections() {
+    dropdownBindings = DropdownSelection.updated(for: layout, inventory: inventory, previous: [:])
+  }
+
+  var dropdownSelections: [DropdownSelection] {
+    layout.items.compactMap { dropdownBindings[$0.id] }
+  }
+
+  /// A dismissed hosting controller can still observe model changes. Never
+  /// give its grid the commands prepared for the next presentation.
+  func dropdownSelections(for presentation: UUID) -> [DropdownSelection] {
+    presentation == dropdownPresentation ? dropdownSelections : []
+  }
+
+  func canActivate(_ selection: DropdownSelection) -> Bool {
+    guard let key = selection.item.identity.persistentKey,
+      dropdownBindings[key]?.id == selection.id else { return false }
+    return canActivate(selection.item)
+  }
+
   /// A cached proxy can request a fresh check. Only the native preparation
   /// scan can authorize moving or clicking its source.
   func canActivate(_ item: ClassifiedSourceItem) -> Bool {
@@ -230,7 +348,7 @@ final class AppModel: ObservableObject {
       isManageable(item), let key = item.identity.persistentKey,
       layout.items.contains(where: { $0.id == key && $0.placement == .dropdown }),
       let current = liveItem(key) else { return false }
-    return NativeMenuBarController.preservesSourceIdentity(original: item, current: current)
+    return NativeMenuBarController.preservesProxySelection(original: item, current: current)
   }
   func canEditPlacement(_ key: String) -> Bool {
     layoutAvailable && scanComplete && !observingMenu
@@ -247,7 +365,7 @@ final class AppModel: ObservableObject {
 
   let ownBundle = Bundle.main.bundleIdentifier ?? "io.github.mahenzon.TrayNook.dev"
   var dropdownItems: [ClassifiedSourceItem] {
-    layout.items.compactMap { $0.placement == .dropdown ? liveItem($0.id) : nil }
+    layout.items.compactMap { dropdownBindings[$0.id]?.item }
   }
 
   /// Saved identities are `bundle` or `bundle#discriminator`; see IdentityAssessor.
@@ -349,6 +467,7 @@ final class AppModel: ObservableObject {
       let status = placementStatuses[saved.id] { return status }
     guard let item = liveItem(saved.id) else {
       let bundle = Self.bundle(ofKey: saved.id)
+      if inventory.windowOnlyBundles.contains(bundle) { return L("Protected — kept visible") }
       if inventory.isUnresolved(saved.id, bundle: bundle) {
         return L("Multiple items — kept visible")
       }
@@ -388,6 +507,7 @@ final class AppModel: ObservableObject {
   }
 
   func stop() {
+    transition(to: .paused)
     observationRevision &+= 1
     pendingMenuBarOrder = nil
     pollTask?.cancel(); pollTask = nil; cancelScan(); operationTask?.cancel(); cancelPanelWatch()
@@ -431,6 +551,7 @@ final class AppModel: ObservableObject {
       }
       guard let snapshot = await service.poll() else {
         guard !Task.isCancelled, let self, self.scanGeneration == generation else { return }
+        self.invalidateRecoveryObservation()
         if self.concealed { await self.handleSlowInventory() }
         else {
           self.scanComplete = false
@@ -439,7 +560,9 @@ final class AppModel: ObservableObject {
         return
       }
       guard !Task.isCancelled, let self, self.pendingRefreshShowsProgress == nil else { return }
-      let accepted = await self.acceptLatest(snapshot)
+      let accepted = await self.acceptLatest(snapshot) {
+        await service.poll(until: .now.advanced(by: .milliseconds(500)))
+      }
       guard !Task.isCancelled, self.scanGeneration == generation else { return }
       if self.scanning { self.scanning = false }
       guard accepted, self.pendingRefreshShowsProgress == nil else { return }
@@ -449,11 +572,11 @@ final class AppModel: ObservableObject {
       } else if self.deferredPlacements.isWaiting && self.canEdit {
         self.resumeDeferredPlacements()
       } else if !self.attemptedLaunchRestore && self.canApplyLayout && !self.dropdownShown {
-        self.attemptedLaunchRestore = true
         if self.layout.items.contains(where: { $0.placement != .menuBar }) {
           self.launchRestoreRunning = true
           self.resumeLayout()
         } else {
+          self.transition(to: .idle)
           modelLog.notice("settings: nothing hidden in the saved layout")
           self.showSettings?() // nothing to hide yet: let the user arrange
         }
@@ -483,6 +606,7 @@ final class AppModel: ObservableObject {
     inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil) async {
     let requiringScan = failure == .discoveryDeadline
     guard !Task.isCancelled, (!requiringScan || scanTask != nil), concealed, !busy else { return }
+    invalidateRecoveryObservation()
     let generation = scanGeneration
     let revision = observationRevision
     let baseline = lastCompleteStatusWindows
@@ -501,10 +625,10 @@ final class AppModel: ObservableObject {
       unsafeScans: unsafeScans, sources: items)
     var geometry = refusal == .geometryChanged
       ? Self.concealmentGeometry(baseline, current, sources: items) : nil
-    // Both targeted reads can straddle a relayout. Only a horizontal
+    // Both discovery and targeted reads can straddle a relayout. Only a horizontal
     // shift with every owner and visibility bit intact merits one more
     // full read. Keep the original deadline, baseline and refusal rules.
-    if inspectionRefusal?.refusal == .visibilityChanged, geometry?.change == .horizontal,
+    if geometry?.change == .horizontal,
       !waitingForDisplayInventory, currentAccessibilityPermission(),
       ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline {
       do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
@@ -661,47 +785,90 @@ final class AppModel: ObservableObject {
     var changes: [KeyedChange]
     let known: Set<String>
     let hidden: Set<String>
+    var observedDisplay: UInt32?
+    var proposedOwners: [String: Int32] = [:]
+
+    func canPublish(_ snapshot: InventorySnapshot, for retry: LayoutRecovery.ObstacleRetry?,
+      now: Date = Date()) -> Bool {
+      retry?.accepts(snapshot, on: observedDisplay, hidden: hidden, now: now) ?? true
+    }
   }
 
   /// Explicit native operations retain their synchronous fresh inspection.
   func accept(_ snapshot: InventorySnapshot) {
     observationRevision &+= 1
     guard let prepared = prepareInventory(snapshot) else { return }
-    applyInventory(prepared, inspection: native.inspect(prepared.observed))
+    let inspection = native.inspect(prepared.observed, proposing: prepared.proposedOwners)
+    // A discarded retry must not reconcile new keys into the saved layout
+    // or replace the last accepted identities used by the next poll.
+    guard prepared.canPublish(snapshot, for: recovery.obstacleRetry) else {
+      scanComplete = false
+      return
+    }
+    applyInventory(prepared, inspection: inspection)
+  }
+
+  private func acceptPermissionLoss(_ snapshot: InventorySnapshot?) {
+    accept(InventorySnapshot(capturedAt: Date(), permission: .denied, completeness: .incomplete,
+      items: [], warnings: [], metrics: snapshot?.metrics
+        ?? ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0)))
   }
 
   /// Polling suspends for metadata without blocking scrolling or native actions.
-  @discardableResult func acceptLatest(_ snapshot: InventorySnapshot) async -> Bool {
+  @discardableResult func acceptLatest(_ snapshot: InventorySnapshot,
+    rescan: (@MainActor () async -> InventorySnapshot?)? = nil) async -> Bool {
     observationRevision &+= 1
     guard !busy, !Task.isCancelled, !sessionSuspended else { return false }
     guard Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
+      invalidateRecoveryObservation()
       recordInventoryDiagnostic(snapshot)
       scanComplete = false
       if concealed { await verifyConcealmentDuringInventoryFailure(.staleSnapshot) }
       else { message = NativeMenuActionError.inventoryUnavailable.localizedDescription }
       return false
     }
+    // An incomplete poll may exit before the post-inspection permission check.
+    // A cached grant also cannot reinstate access while inspection is pending.
+    if snapshot.permission == .granted, !permissionGranted || snapshot.layoutReadiness == .unavailable,
+      !currentAccessibilityPermission() {
+      acceptPermissionLoss(snapshot)
+      return true
+    }
     guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
     let revision = observationRevision
     let generation = scanGeneration
+    func isCurrent() -> Bool {
+      !Task.isCancelled && !busy && revision == observationRevision && generation == scanGeneration
+    }
     let result = await InventoryService.inspect(isCurrent: {
-      concealed && !busy && revision == observationRevision && generation == scanGeneration
+      concealed && isCurrent()
         && Date().timeIntervalSince(snapshot.capturedAt) <= 3
-    }, read: { await native.inspectLatest(prepared.observed) })
-    guard !Task.isCancelled,
-      !busy, revision == observationRevision, generation == scanGeneration else { return false }
+    }, read: { await native.inspectLatest(prepared.observed, proposing: prepared.proposedOwners) })
+    guard isCurrent() else { return false }
     guard currentAccessibilityPermission() else {
-      accept(InventorySnapshot(capturedAt: Date(), permission: .denied, completeness: .incomplete,
-        items: [], warnings: [], metrics: snapshot.metrics))
+      acceptPermissionLoss(snapshot)
       return true
     }
     let geometryUnavailable = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
     let inventoryUnavailable = NativeMenuActionError.inventoryUnavailable.localizedDescription
     let isFresh = Date().timeIntervalSince(snapshot.capturedAt) <= 3
     guard case .success(let inspection) = result, isFresh else {
+      invalidateRecoveryObservation()
       scanComplete = false
       if concealed {
         if isFresh, case .failure(let refusal) = result {
+          // Re-reading the old window IDs can never validate a Control
+          // Center icon that really toggled. Give a new, complete poll one
+          // chance to pass the entire inspection with the new visibility.
+          if refusal.controlCenterVisibilityChanged, let rescan, unsafeScans == 0,
+            !waitingForDisplayInventory, pendingRefreshShowsProgress == nil {
+            let fresh = await rescan()
+            guard isCurrent(), concealed, pendingRefreshShowsProgress == nil else { return false }
+            if let fresh, fresh.capturedAt > snapshot.capturedAt, fresh.layoutReadiness == .complete,
+              currentAccessibilityPermission(), Self.controlCenterRelayout(from: snapshot, to: fresh) {
+              return await acceptLatest(fresh)
+            }
+          }
           await verifyConcealmentDuringInventoryFailure(.nativeInspectionUnavailable, inspectionRefusal: refusal)
         } else {
           await verifyConcealmentDuringInventoryFailure(.staleSnapshot)
@@ -717,13 +884,39 @@ final class AppModel: ObservableObject {
     let readiness = snapshot.layoutReadiness
     if layoutReadiness != readiness { layoutReadiness = readiness }
     applyInventory(prepared, inspection: inspection)
+    if !busy, !concealed, !recoveryRequired, case .obstructed = recovery {
+      transition(to: recovery.observing(snapshot, on: prepared.observedDisplay, hidden: layout.hiddenKeys))
+    }
     return true
   }
 
-  private func prepareInventory(_ snapshot: InventorySnapshot, publishCompletion: Bool = true) -> PreparedInventory? {
+  private func invalidateRecoveryObservation() {
+    if recovery == .verified { transition(to: .checking) }
+    if case .obstructed = recovery { transition(to: recovery.observing(nil, on: nil, hidden: [])) }
+  }
+
+  static func controlCenterRelayout(from old: InventorySnapshot, to new: InventorySnapshot) -> Bool {
+    guard let before = old.statusWindows, let after = new.statusWindows, before.count == after.count,
+      Set(before.map(\.windowIdentifier)).count == before.count else { return false }
+    let controls = Set(old.items.filter { $0.observation.bundleIdentifier == "com.apple.controlcenter" }
+      .map(\.observation.processIdentifier))
+    var changed = false
+    for (a, b) in zip(before, after) {
+      guard a.windowIdentifier == b.windowIdentifier, a.processIdentifier == b.processIdentifier,
+        a.frame.isUsable, b.frame.isUsable, a.frame.y == b.frame.y,
+        a.frame.height == b.frame.height, a.frame.width == b.frame.width else { return false }
+      if a.isOnscreen != b.isOnscreen {
+        guard controls.contains(a.processIdentifier) else { return false }
+        changed = true
+      } else if a.menuBarRow != b.menuBarRow { return false }
+    }
+    return changed
+  }
+
+  func prepareInventory(_ snapshot: InventorySnapshot, publishCompletion: Bool = true) -> PreparedInventory? {
     guard !sessionSuspended else { return nil }
     let displayRevision = displayChangeRevision
-    native.noteInventory(snapshot)
+    let observedDisplay = native.updateInventoryDisplay(snapshot).display
     // This scan captured native windows before AX discovered the new row.
     guard displayRevision == displayChangeRevision else { return nil }
     let firstSnapshot = !hasAcceptedSnapshot
@@ -733,17 +926,20 @@ final class AppModel: ObservableObject {
     if concealed != native.isConcealed { concealed = native.isConcealed }
     guard acceptScanStatus(snapshot, firstSnapshot: firstSnapshot, publishCompletion: publishCompletion) else { return nil }
     let observed = snapshot.items.filter { $0.observation.bundleIdentifier != ownBundle }
-    let watchingLayout = concealed || reapplyNotBefore != nil || recoveringLayout
-    let changes = watchingLayout ? Self.keyedChanges(from: previousItems, to: observed) : []
-    let known = Set(layout.items.map(\.id))
+    // A popover can postpone the launch restore across several accepted
+    // polls. The first is a baseline. Later polls can observe real arrivals.
+    let watchingLayout = hiddenWindows.watches(recovery, concealed: concealed)
     let hidden = layout.hiddenKeys
-    for change in changes where Self.rebindsProcess(change, hidden: hidden) {
-      if let key = change.key, let pid = change.currentPID {
-        native.adoptProcess(key: key, pid: pid)
-      }
-    }
-    return PreparedInventory(observed: observed, statusWindows: snapshot.statusWindows,
-      changes: changes, known: known, hidden: hidden)
+    let changes = watchingLayout ? Self.keyedChanges(from: previousItems, to: observed,
+      survivingGroups: missingSiblingGroups.possibleSurvivors(in: snapshot),
+      continuingHiddenWindow: { hiddenWindows.contains($0, hidden: hidden) }) : []
+    let known = Set(layout.items.map(\.id))
+    // A background inspection can suspend, fail or be superseded. Only its
+    // own geometry calculation may see these bindings until acceptance.
+    var prepared = PreparedInventory(observed: observed, statusWindows: snapshot.statusWindows,
+      changes: changes, known: known, hidden: hidden, observedDisplay: observedDisplay)
+    if concealed { prepared.proposeHiddenOwners(current: native.concealedSourcePIDs) }
+    return prepared
   }
 
   func applyInventory(_ inventorySample: PreparedInventory, inspection: NativeMenuBarController.Inspection) {
@@ -761,7 +957,7 @@ final class AppModel: ObservableObject {
     var reviewChanges = prepared.changes.filter { $0.requiresReview(hidden: hidden) }
     if waitingForDisplayInventory, inspection.expandedBoundary == nil || !reviewChanges.isEmpty,
       reviewChanges.allSatisfy({ $0.isRankedSibling && $0.windowReplaced
-        && $0.change.kind != .removed && !$0.survivorsRekeyed }),
+        && $0.change.kind != .removed && !$0.survivorsMayRekey }),
       !observed.contains(where: { item in
         inspection.items[item.observation.runtimeID]?.behindBoundary == true
           && (!isManageable(item) || !hidden.contains(item.identity.persistentKey ?? ""))
@@ -788,7 +984,7 @@ final class AppModel: ObservableObject {
     rankedDisplayCandidate = nil
     rankedDisplayScans = 0
     let changes = prepared.changes
-    let verifiedVisible = changes.isEmpty && hiddenSourceRepairs.isEmpty
+    let verifiedVisible = changes.isEmpty && hiddenSourceRepairs.isEmpty && skippedReturns.isEmpty
       ? [] : Self.verifiedVisibleSourceKeys(observed, inspection: inspection)
     if nativeSetupMessage != inspection.setupMessage { nativeSetupMessage = inspection.setupMessage }
     if nativeItemStates != inspection.items { nativeItemStates = inspection.items }
@@ -797,7 +993,9 @@ final class AppModel: ObservableObject {
     // ambiguity affecting hidden placements stops even an ongoing recovery.
     let returning = reviewChanges.isEmpty
       ? stageMenuBarReturns(in: prepared, inspection: inspection, verifiedVisible: verifiedVisible) : []
-    let triggers = changes.filter {
+    // Before the launch restore there is nothing to reveal, but a newly
+    // ambiguous hidden assignment still needs review.
+    let triggers = recovery == .launch && !concealed ? reviewChanges : changes.filter {
       $0.requiresReveal(known: known, hidden: hidden, verifiedVisible: verifiedVisible)
         && $0.key.map(returning.contains) != true
     }
@@ -817,6 +1015,12 @@ final class AppModel: ObservableObject {
         modelLog.notice("inventory change: \(change.change.kind.rawValue, privacy: .public) key=\(change.key ?? "ambiguous", privacy: .public) review=\(needsReview)")
       }
     }
+    // Only the inventory we publish may change the owners used by actions.
+    if concealed {
+      for (key, pid) in prepared.proposedOwners { native.adoptProcess(key: key, pid: pid) }
+    }
+    missingSiblingGroups.record(prepared, previous: previousItems)
+    hiddenWindows.record(prepared, readiness: layoutReadiness)
     if previousItems != observed {
       // Retain the original process object. A missing lookup later cannot
       // distinguish termination from an unavailable application record.
@@ -841,6 +1045,7 @@ final class AppModel: ObservableObject {
         persist()
       }
     }
+    let previousWindows = lastCompleteStatusWindows
     lastCompleteStatusWindows = prepared.statusWindows
     validateConcealment(hidden: hidden) { inspection.items[$0.observation.runtimeID]?.behindBoundary }
     if concealed, let boundary = inspection.expandedBoundary, let windows = prepared.statusWindows {
@@ -861,59 +1066,165 @@ final class AppModel: ObservableObject {
       }
       updateVisibleMirrors(mirrors)
     }
+    if pendingMenuBarOrder != nil, canEdit, !dropdownShown, !native.hasPendingActivation {
+      resumeMenuBarOrder(after: inspection)
+    }
+    if !concealed && (recovery.watchesIdentities || recovery == .launch) {
+      // Only a verified singleton can start a wait. Another owner's
+      // protected placeholder does not invalidate that binding.
+      pendingHiddenReturns = layoutReadiness == .unavailable
+        ? [:] : Self.offscreenReturns(in: prepared, retaining: pendingHiddenReturns)
+    }
     repairReturnedHiddenSources(changes, inspection: inspection, hidden: hidden, verifiedVisible: verifiedVisible)
     if !visibleMirrors.isEmpty { lastCompleteStatusWindows = nil }
+    if recovery == .checking || recovery == .verified {
+      let verified = concealed && scanComplete && !busy && unsafeScans == 0 && !waitingForDisplayInventory
+        && !native.hasPendingActivation && visibleMirrors.isEmpty && offscreenMenuBarKeys.isEmpty
+        && hiddenSourceRepairs.isEmpty && inspection.expandedBoundary != nil
+        && Self.verifiedHiddenWindows(hidden: hidden, items: observed, before: previousWindows,
+          after: prepared.statusWindows, inspection: inspection)
+      transition(to: verified ? .verified : .checking)
+    }
+  }
+
+  /// Verify the live hidden owners independently of a successful expansion.
+  /// Closed owners have no measurable window. Never credit an unidentified copy.
+  static func verifiedHiddenWindows(hidden: Set<String>, items: [ClassifiedSourceItem],
+    before: [StatusWindowState]?, after: [StatusWindowState]?,
+    inspection: NativeMenuBarController.Inspection) -> Bool {
+    let bundles = Set(hidden.map(bundle(ofKey:)))
+    var bound: [String: Int32] = [:]
+    for item in items where item.observation.bundleIdentifier.map(bundles.contains) == true {
+      guard let key = item.identity.persistentKey else { return false }
+      if hidden.contains(key) {
+        guard item.manageability.status != .protected, item.observation.isOnscreen == false,
+          inspection.items[item.observation.runtimeID]?.behindBoundary == true,
+          bound.updateValue(item.observation.processIdentifier, forKey: key) == nil else { return false }
+      }
+    }
+    return !bound.isEmpty && NativeMenuBarController.verifiedConcealmentBaseline(before: before,
+      after: after, items: items, concealedSources: bound) != nil
   }
 
   private func updateVisibleMirrors(_ mirrors: Set<NativeMenuBarController.StatusWindowBinding>) {
-    guard mirrors != visibleMirrors else { return }
-    let newlyVisible = Set(mirrors.compactMap(\.bundle)).subtracting(visibleMirrorKeys)
-    visibleMirrors = mirrors
-    guard !newlyVisible.isEmpty else { return }
-    modelLog.notice("Visible copy of \(newlyVisible.count) hidden items on another display; refreshing the divider")
-    native.refreshConcealedMirrors()
+    if mirrors != visibleMirrors { visibleMirrors = mirrors }
+    // Retry a blocked refresh on the next observation, even if the same
+    // copies are still visible. No timer or source movement is needed.
+    mirrorRefresh.update(visible: mirrors, refresh: native.refreshConcealedMirrors)
   }
 
   // A protected timeout for another app need not reveal the section. Dispatch
   // still waits for a complete scan, verified display geometry and closed menus.
   private func stageMenuBarReturns(in prepared: PreparedInventory,
-    inspection: NativeMenuBarController.Inspection, verifiedVisible: Set<String>) -> Set<String> {
+    inspection: NativeMenuBarController.Inspection, verifiedVisible: Set<String>, now: Date = Date()) -> Set<String> {
     guard concealed, layoutReadiness != .unavailable, !recoveryRequired,
-      inspection.expandedBoundary != nil else { return [] }
+      let boundary = inspection.expandedBoundary else { return [] }
     let candidates = prepared.changes.filter { change in
-      guard change.isSourceReturn, let key = change.key else { return false }
+      // AX can report a different identifier on a known window as a
+      // creation. Consult the existing wait before allowing a full reveal.
+      guard change.isSourceReturn || (change.change.kind == .created && change.sameWindowReidentified),
+        let key = change.key else { return false }
       return prepared.known.contains(key) && !prepared.hidden.contains(key)
         && !verifiedVisible.contains(key) && deferredPlacements.requests[key] == nil
     }
-    guard !candidates.isEmpty else { return [] }
+    guard !candidates.isEmpty || !settledReturns.isEmpty else { return [] }
     let current = InventoryIndex(prepared.observed)
+    // A copy can appear without changing the AX inventory. Observe it
+    // while the original is still bound, before a display switch loses AX.
+    var occupied = Set<String>()
     var returns = Set<String>()
+    if let windows = prepared.statusWindows {
+      for (key, var settled) in settledReturns {
+        let item = current[key]
+        settled.observe(item, boundary: boundary, windows: windows, complete: scanComplete)
+        // An incomplete poll cannot confirm the last copy's departure.
+        if settled.blocksNewReturn(in: windows, pending: &hiddenSourceRepairs[key]) || !settled.ids.isEmpty {
+          occupied.insert(key)
+        }
+        let replacing = candidates.contains {
+          $0.key == key && $0.isSourceReturn && $0.change.currentRuntimeID == item?.observation.runtimeID
+        }
+        if settled.blocked != nil || replacing {
+          let eligible = prepared.known.contains(key) && !prepared.hidden.contains(key)
+            && !current.isUnresolved(key, bundle: key) && deferredPlacements.requests[key] == nil
+            && hiddenSourceRepairs[key] == nil
+          let offscreen = eligible ? item.flatMap {
+            NativeMenuBarController.isOffscreenReturn($0, boundary: boundary, windows: windows) ? $0 : nil
+          } : nil
+          settled.trackReplacement(offscreen, returning: replacing, now: now)
+        }
+        settledReturns[key] = settled.ids.isEmpty ? nil : settled
+        // AX may have switched before this window-only exit. Recheck
+        // the current singleton and keep the original deadline.
+        if settled.ids.isEmpty, let blocked = settled.blocked, let item {
+          returns.insert(key)
+          guard let deadline = blocked.deadline,
+            HiddenSourceRepair.hasSingleBinding(item, in: prepared.observed, windows: windows) else {
+            settledReturns[key] = ReturnWindow(item)
+            continue
+          }
+          var repair = HiddenSourceRepair.returning(item, slot: skippedReturns[key])
+          repair.replacesLanding = true
+          repair.awaitingVisibilityUntil = deadline
+          hiddenSourceRepairs[key] = repair
+        }
+      }
+    }
     for change in candidates {
-      guard let key = change.key, let item = current[key],
+      guard let key = change.key, !returns.contains(key), let item = current[key],
         item.observation.runtimeID == change.change.currentRuntimeID else { continue }
-      guard NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
-        windows: prepared.statusWindows) else {
+      let offscreen = NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
+        windows: prepared.statusWindows)
+      // Two windows can alternate as the sole AX item. A verified
+      // offscreen rival cannot displace a still-present landing. Keep
+      // the normal safety checks for a visible or unmeasured copy.
+      if offscreen && occupied.contains(key) {
+        returns.insert(key)
+        continue
+      }
+      let pending = hiddenSourceRepairs[key]
+      let settled = settledReturns[key]?.matches(item) == true
+      let mirrors = offscreen ? [] : Self.returnMirrorIDs(item, boundary: boundary, windows: prepared.statusWindows)
+      let retain = pending?.retainsReturn(for: item, mirrors: mirrors) == true
+      let settlingMirror = !mirrors.isEmpty && (retain || skippedReturns[key] != nil || settled)
+      // A returning AX record alone cannot replace the original identifier
+      // or authorize a second wait. Still require a safe, measured row.
+      if offscreen || settlingMirror, settled || pending?.blocksRebinding(to: item, mirrors: mirrors) == true {
+        returns.insert(key)
+        continue
+      }
+      // Reidentification alone must never start or replace a repair.
+      guard change.isSourceReturn else { continue }
+      if change.change.kind == .runtimeMetadataChanged, let pending {
+        // AX follows the active display. A pending return can follow its
+        // verified primary while a visible copy still vetoes dispatch. Keep
+        // the original order, deadline and attempts across the switch.
+        guard waitingForDisplayInventory, !pending.toHidden,
+          NativeMenuBarController.preservesSourceIdentity(original: pending.source, current: item),
+          offscreen || settlingMirror
+        else { continue }
+        hiddenSourceRepairs[key]?.source = item
+      } else if offscreen || settlingMirror {
+        // A relaunch can replace the process between polls or disappear
+        // for a poll. Rebind the verified singleton without letting it
+        // overtake an earlier clipped return or reset its retry budget.
+        if retain {
+          // A different process may still overlap the previous owner's
+          // windows. Resolve that wait on every accepted poll below.
+          if pending?.waitingForOtherProcess(than: item) != true {
+            hiddenSourceRepairs[key]?.source = item
+          }
+        } else {
+          hiddenSourceRepairs[key] = HiddenSourceRepair.returning(item, slot: skippedReturns[key])
+        }
+      } else {
         // A recreated primary may settle before its mirror. Remember the
         // exact window briefly, without authorizing a move across a visible copy.
-        if change.windowReplaced, !waitingForDisplayInventory, hiddenSourceRepairs[key] == nil,
-          item.observation.isOnscreen == false,
-          NativeMenuBarController.primaryBehindDivider(item, boundary: inspection.expandedBoundary,
-            windows: prepared.statusWindows) != nil,
-          !NativeMenuBarController.visibleHiddenMirrors(items: [item], hidden: [key],
-            windows: prepared.statusWindows, boundary: inspection.expandedBoundary).isEmpty {
+        if change.windowReplaced, !waitingForDisplayInventory, pending == nil, !mirrors.isEmpty {
           hiddenSourceRepairs[key] = HiddenSourceRepair(source: item, toHidden: false,
             awaitingVisibilityUntil: Date().addingTimeInterval(7))
         }
         continue
-      }
-      if change.change.kind == .runtimeMetadataChanged, let pending = hiddenSourceRepairs[key] {
-        // AX follows the active display's mirror. Keep the retry budget, and
-        // reject an unexplained window swap during an existing repair.
-        guard waitingForDisplayInventory, !pending.toHidden,
-          NativeMenuBarController.preservesSourceIdentity(original: pending.source, current: item) else { continue }
-        hiddenSourceRepairs[key]?.source = item
-      } else {
-        hiddenSourceRepairs[key] = HiddenSourceRepair(source: item, toHidden: false)
       }
       returns.insert(key)
     }
@@ -923,35 +1234,220 @@ final class AppModel: ObservableObject {
     return returns
   }
 
+  static func returnMirrorIDs(_ item: ClassifiedSourceItem, boundary: ItemFrame?,
+    windows: [StatusWindowState]?) -> Set<UInt32> {
+    guard let key = item.identity.persistentKey, item.observation.isOnscreen == false,
+      NativeMenuBarController.primaryBehindDivider(item, boundary: boundary, windows: windows) != nil
+    else { return [] }
+    return Set(NativeMenuBarController.visibleHiddenMirrors(items: [item], hidden: [key],
+      windows: windows, boundary: boundary).map(\.id))
+  }
+
+  /// A display interruption can leave the very same windows behind the
+  /// divider, with no relaunch or window replacement to trigger a repair.
+  func rememberInterruptedReturns(_ remaining: [ClassifiedSourceItem]) {
+    for (index, item) in remaining.enumerated() {
+      guard let key = item.identity.persistentKey, key == item.observation.bundleIdentifier,
+        layout.items.contains(where: { $0.id == key && $0.placement == .menuBar }) else { continue }
+      hiddenSourceRepairs[key] = HiddenSourceRepair(source: item, toHidden: false, clippedReturnOrder: index)
+    }
+  }
+
+  /// Keep the original deadline across launch, wake and operation reads.
+  /// Only a new, individually bound singleton can enter this wait.
+  static func offscreenReturns(in sample: PreparedInventory, retaining pending: [String: HiddenSourceRepair],
+    now: Date = Date()) -> [String: HiddenSourceRepair] {
+    guard let windows = sample.statusWindows,
+      !inventoryRequiresReview(sample.changes, hidden: sample.hidden) else { return [:] }
+    let returned = returnedHiddenKeys(sample.changes, hidden: sample.hidden)
+    guard !pending.isEmpty || !returned.isEmpty else { return [:] }
+    let index = InventoryIndex(sample.observed)
+    var result: [String: HiddenSourceRepair] = [:]
+    for key in returned.union(pending.keys) where sample.hidden.contains(key) {
+      guard let item = index[key] else {
+        result[key] = pending[key]?.waitingWithoutAX(in: sample.observed, windows: windows, now: now)
+        continue
+      }
+      guard key == item.observation.bundleIdentifier, !key.hasPrefix("com.apple."),
+        item.manageability.status != .protected, item.observation.role == "AXMenuBarItem",
+        item.observation.isOnscreen == false,
+        HiddenSourceRepair.hasSingleBinding(item, in: sample.observed, windows: windows) else { continue }
+      if let old = pending[key], old.matches(item), let deadline = old.awaitingVisibilityUntil, now < deadline {
+        result[key] = old
+      } else if returned.contains(key) {
+        result[key] = HiddenSourceRepair(source: item, awaitingVisibilityUntil: now.addingTimeInterval(7))
+      }
+    }
+    return result
+  }
+
+  // A relaunch can fill a pending or skipped slot without a drag. Protect
+  // the window that actually landed, retaining known copies only if linked.
+  static func visibleReturnLanding(_ key: String, inventory: InventoryIndex,
+    repair: HiddenSourceRepair?, skipped: Bool) -> ReturnWindow? {
+    guard repair?.toHidden == false || (repair == nil && skipped),
+      let item = inventory[key], item.manageability.status != .protected,
+      item.observation.isOnscreen == true else { return nil }
+    if let prior = repair?.returnWindow, prior.matches(item) { return prior }
+    return ReturnWindow(item)
+  }
+
+  // An ordinary relaunch can overtake the left neighbours of a skipped
+  // insertion. Keep those neighbours together when the saved order also
+  // puts them first. The live row still determines the actual drop edge.
+  static func returnPredecessors(for key: String, repair: HiddenSourceRepair,
+    slots: [String: ClippedSlot], layout: SavedLayout) -> Set<String>? {
+    if let slot = slots[key] { return slot.predecessors }
+    guard !repair.toHidden, repair.clippedReturnOrder == nil,
+      repair.replacesLanding || !slots.isEmpty || !repair.reorderedKeys.isEmpty,
+      let index = layout.items.firstIndex(where: { $0.id == key && $0.placement == .menuBar }) else { return nil }
+    let earlier = Set(layout.items[..<index].filter { $0.placement == .menuBar }.map(\.id))
+    // A replacement takes the saved position of the item that already
+    // landed. A fresh row still determines where the visible prefix ends.
+    if repair.replacesLanding { return earlier }
+    var peers = repair.reorderedKeys.intersection(earlier)
+    for (other, slot) in slots {
+      if slot.reorderedKeys.contains(key) {
+        // A third owner may precede this slot, or follow a sibling that
+        // has already landed and no longer has a slot of its own.
+        peers.formUnion(slot.reorderedKeys.intersection(earlier))
+      } else if earlier.contains(other) && !slot.predecessors.contains(key) {
+        peers.formUnion(slot.predecessors.intersection(earlier))
+      }
+    }
+    return peers.isEmpty ? nil : peers
+  }
+
+  // A menu or a display change can delay an ordinary return past the
+  // final landing. Keep the edit only for repairs already in flight.
+  // Undo can change the order, so carry keys, never a drop edge or a slot.
+  private static func retireSlots(_ keys: Set<String>, repairs: inout [String: HiddenSourceRepair],
+    slots: inout [String: ClippedSlot]) {
+    for key in keys {
+      guard let slot = slots.removeValue(forKey: key), !slot.reorderedKeys.isEmpty else { continue }
+      for peer in repairs.keys where slot.reorderedKeys.contains(peer) && !keys.contains(peer) {
+        guard let repair = repairs[peer], !repair.toHidden, !repair.replacesLanding,
+          repair.clippedReturnOrder == nil else { continue }
+        repairs[peer]?.reorderedKeys.formUnion(slot.reorderedKeys)
+      }
+    }
+  }
+
+  static func noteLandedReturns(_ visible: Set<String>, repairs: inout [String: HiddenSourceRepair],
+    slots: inout [String: ClippedSlot]) {
+    retireSlots(visible, repairs: &repairs, slots: &slots)
+    guard let landed = visible.compactMap({ repairs[$0]?.clippedReturnOrder }).max(), landed > 0 else { return }
+    let orders = repairs.compactMapValues(\.clippedReturnOrder)
+    for (key, order) in orders where order < landed && !visible.contains(key) && slots[key] == nil {
+      slots[key] = ClippedSlot(order: order, predecessors: Set(orders.compactMap { $1 > order ? $0 : nil }))
+    }
+  }
+
   func repairReturnedHiddenSources(_ changes: [KeyedChange], inspection: NativeMenuBarController.Inspection,
     hidden: Set<String>, verifiedVisible: Set<String>, now: Date = Date()) {
-    guard concealed, !recoveryRequired, !changes.isEmpty || !hiddenSourceRepairs.isEmpty else { return }
-    for (key, repair) in hiddenSourceRepairs {
-      guard let item = liveItem(key), hidden.contains(key) == repair.toHidden else {
+    guard concealed, !recoveryRequired,
+      !changes.isEmpty || !hiddenSourceRepairs.isEmpty || !skippedReturns.isEmpty else { return }
+    if !verifiedVisible.isEmpty, !hiddenSourceRepairs.isEmpty || !skippedReturns.isEmpty {
+      // Read slots before removing them. Finish all verified returns before
+      // an expired neighbour can cancel dependent insertions on this poll.
+      let visible = verifiedVisible.subtracting(hidden)
+      for key in visible {
+        guard let landing = Self.visibleReturnLanding(key, inventory: inventory,
+          repair: hiddenSourceRepairs[key], skipped: skippedReturns[key] != nil) else { continue }
+        settledReturns[key] = landing
+        observeSettledReturn(key, item: inventory[key], boundary: inspection.expandedBoundary)
+      }
+      Self.noteLandedReturns(visible, repairs: &hiddenSourceRepairs, slots: &skippedReturns)
+      for key in visible where hiddenSourceRepairs[key]?.toHidden == false {
+        hiddenSourceRepairs.removeValue(forKey: key)
+      }
+    }
+    var missingReturns: [String: (order: Int, waiting: Bool)] = [:]
+    for key in hiddenSourceRepairs.keys {
+      // Expiry can remove dependent insertions during this same poll.
+      // Never resume a cancelled neighbour from the old dictionary value.
+      guard var repair = hiddenSourceRepairs[key] else { continue }
+      let current = liveItem(key)
+      if repair.resumeDeferredReturn(for: current, boundary: inspection.expandedBoundary,
+        windows: lastCompleteStatusWindows) {
+        hiddenSourceRepairs[key] = repair
+      }
+      if let current, repair.waitingForOtherProcess(than: current) {
+        guard repair.replaceWaitingOwner(with: current, boundary: inspection.expandedBoundary,
+          windows: lastCompleteStatusWindows) else {
+          // A competing AX item cannot authorize a drag or restart the clock.
+          if let deadline = repair.awaitingVisibilityUntil, now >= deadline {
+            stopWaitingForReturn(key, repair: repair)
+          }
+          continue
+        }
+        hiddenSourceRepairs[key] = repair
+      }
+      if repair.toHidden, hidden.contains(key), current == nil {
+        hiddenSourceRepairs[key] = repair.waitingWithoutAX(in: items, windows: lastCompleteStatusWindows, now: now)
+        continue
+      }
+      guard let item = current, hidden.contains(key) == repair.toHidden else {
+        // A missing AX item can let a neighbour return without resetting
+        // this window's original mirror deadline or changing its identity.
+        let waiting = repair.waitingWindow.map { $0.isPresent(in: lastCompleteStatusWindows ?? []) } == true
+        if waiting, let deadline = repair.awaitingVisibilityUntil, now >= deadline {
+          stopWaitingForReturn(key, repair: repair)
+          continue
+        }
+        if layout.items.contains(where: { $0.id == key && $0.placement == .menuBar }) {
+          if let order = repair.clippedReturnOrder {
+            missingReturns[key] = (order, waiting)
+            continue
+          }
+          // No insertion slot is needed to keep a recreated window's
+          // bounded wait while its AX item is missing.
+          if waiting { continue }
+        }
         hiddenSourceRepairs.removeValue(forKey: key)
         continue
       }
       if repair.toHidden {
-        if !isManageable(item) || !repair.matches(item) {
+        if !isManageable(item) || !repair.matches(item)
+          || (repair.hadAXGap && !HiddenSourceRepair.hasSingleBinding(item, in: items, windows: lastCompleteStatusWindows))
+          || (repair.verifiedVisibilityDeadline != nil && item.observation.isOnscreen != true) {
           hiddenSourceRepairs.removeValue(forKey: key)
         } else if let deadline = repair.awaitingVisibilityUntil {
-          if now >= deadline { hiddenSourceRepairs.removeValue(forKey: key) }
-          else if verifiedVisible.contains(key) { hiddenSourceRepairs[key]?.awaitingVisibilityUntil = nil }
+          if now >= deadline {
+            hiddenSourceRepairs.removeValue(forKey: key)
+          } else if verifiedVisible.contains(key) {
+            hiddenSourceRepairs[key]?.confirmVisibility()
+          }
         } else if inspection.items[item.observation.runtimeID]?.behindBoundary == true {
           hiddenSourceRepairs.removeValue(forKey: key)
         }
-      } else if verifiedVisible.contains(key) {
-        hiddenSourceRepairs.removeValue(forKey: key)
       } else if let deadline = repair.awaitingVisibilityUntil {
+        if repair.matches(item) {
+          let copies = Self.returnMirrorIDs(item, boundary: inspection.expandedBoundary, windows: lastCompleteStatusWindows)
+          hiddenSourceRepairs[key]?.observeReturnWindows(mirrors: copies, in: lastCompleteStatusWindows)
+        }
         if now >= deadline || !repair.matches(item) {
-          hiddenSourceRepairs.removeValue(forKey: key)
+          stopWaitingForReturn(key, repair: repair)
+          observeSettledReturn(key, item: item, boundary: inspection.expandedBoundary)
         } else if scanComplete, NativeMenuBarController.isOffscreenReturn(item,
           boundary: inspection.expandedBoundary, windows: lastCompleteStatusWindows) {
-          hiddenSourceRepairs[key]?.awaitingVisibilityUntil = nil
+          hiddenSourceRepairs[key]?.confirmVisibility()
         }
-      } else if !repair.matches(item) || repair.exhausted
+      } else if !repair.matches(item) || repair.needsSafetyReveal
         || !NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
           windows: lastCompleteStatusWindows) {
+        // A newly attached row can lag the original during expansion.
+        // Give the same bound source the usual mirror settling interval.
+        let copies = Self.returnMirrorIDs(item, boundary: inspection.expandedBoundary, windows: lastCompleteStatusWindows)
+        if repair.clippedReturnOrder != nil, !repair.needsSafetyReveal, repair.matches(item), !copies.isEmpty {
+          // A spent return already requires Retry. A measured copy still
+          // vetoes input, but cannot turn an interruption into a refusal.
+          if !repair.exhausted {
+            hiddenSourceRepairs[key]?.observeReturnWindows(mirrors: copies, in: lastCompleteStatusWindows)
+            hiddenSourceRepairs[key]?.awaitingVisibilityUntil = now.addingTimeInterval(7)
+          }
+          continue
+        }
         revealForInventoryRecovery(.identityChanged, affectedBundles: [Self.bundle(ofKey: key)])
         return
       }
@@ -961,19 +1457,78 @@ final class AppModel: ObservableObject {
         let id = item.observation.statusWindowIdentifier, id > 0 else { continue }
       // WindowServer can publish an offscreen window before the application
       // orders it in. Watch that window for two normal polling intervals.
-      hiddenSourceRepairs[key] = HiddenSourceRepair(source: item,
-        awaitingVisibilityUntil: verifiedVisible.contains(key) ? nil : now.addingTimeInterval(7))
+      var repair = HiddenSourceRepair(source: item, awaitingVisibilityUntil: now.addingTimeInterval(7))
+      if verifiedVisible.contains(key) { repair.confirmVisibility() }
+      hiddenSourceRepairs[key] = repair
     }
     guard canApplyLayout, !dropdownShown, !native.hasPendingActivation else { return }
+    // Leftmost insertions must resume right to left. Wait for the next
+    // inventory to confirm each return before starting the following one.
+    let nextReturn = hiddenSourceRepairs.compactMap { key, repair in
+      missingReturns[key] == nil ? repair.clippedReturnOrder : nil
+    }.min()
+    // A complete scan can skip a closed app. If its next verified return
+    // comes after a left neighbour landed, it must not jump ahead of it.
+    if scanComplete, !missingReturns.isEmpty {
+      let slots = hiddenSourceRepairs.compactMapValues(\.clippedReturnOrder)
+      for (key, missing) in missingReturns where missing.order < (nextReturn ?? Int.max) {
+        guard let repair = hiddenSourceRepairs[key] else { continue }
+        if !missing.waiting { hiddenSourceRepairs.removeValue(forKey: key) }
+        let order = missing.order
+        let predecessors = Set(slots.compactMap { $1 > order ? $0 : nil })
+        if !predecessors.isEmpty || repair.notBefore != .distantPast || skippedReturns[key] != nil {
+          skippedReturns[key] = repair.skipping(order: order, predecessors: predecessors, prior: skippedReturns[key])
+        }
+      }
+    }
     for key in hiddenSourceRepairs.keys.sorted() {
       guard let repair = hiddenSourceRepairs[key], repair.canAttempt(now: now),
         repair.toHidden ? verifiedVisible.contains(key) : scanComplete else { continue }
-      enqueuePlacement(key, automatic: true)
+      if let order = repair.clippedReturnOrder, order != nextReturn { continue }
+      let placement: NativeMenuBarController.VisiblePlacement = Self.returnPredecessors(for: key,
+        repair: repair, slots: skippedReturns, layout: layout).map { peers in
+          .afterClippedPeers(repair.clippedReturnOrder == nil
+            ? peers.filter { liveItem($0).map(isManageable) == true } : peers)
+        } ?? .leftmost
+      enqueuePlacement(key, visiblePlacement: placement, automatic: true)
+    }
+  }
+
+  // The shared copy may disappear before the next poll. Record this
+  // primary in the veto without making it a drag target.
+  private func observeSettledReturn(_ key: String, item: ClassifiedSourceItem?, boundary: ItemFrame?) {
+    guard let boundary, let windows = lastCompleteStatusWindows else { return }
+    settledReturns[key]?.observe(item, boundary: boundary, windows: windows, complete: scanComplete)
+  }
+
+  private func stopWaitingForReturn(_ key: String, repair: HiddenSourceRepair) {
+    // A leftmost insertion depends on all earlier returns landing. Leave
+    // dependent items available for Retry even across a later AX gap.
+    for (other, pending) in hiddenSourceRepairs {
+      if other != key {
+        guard let order = repair.clippedReturnOrder,
+          let index = pending.clippedReturnOrder, index >= order else { continue }
+      }
+      settledReturns[other] = pending.returnWindow
+      hiddenSourceRepairs.removeValue(forKey: other)
+    }
+  }
+
+  /// A manual reorder supersedes the order observed before expansion.
+  /// Only a leading group can still be restored with leftmost insertions.
+  static func reorderInterruptedReturns(_ keys: [String], repairs: inout [String: HiddenSourceRepair]) {
+    let leading = keys.prefix { repairs[$0]?.clippedReturnOrder != nil }
+    for key in keys.dropFirst(leading.count) where repairs[key]?.clippedReturnOrder != nil {
+      repairs.removeValue(forKey: key)
+    }
+    for (index, key) in leading.reversed().enumerated() {
+      repairs[key]?.clippedReturnOrder = index
     }
   }
 
   private func resetUnsafeScans() {
     unsafeScans = 0
+    rowUnavailableSince = nil
     previousMisplacements.removeAll()
   }
 
@@ -986,7 +1541,8 @@ final class AppModel: ObservableObject {
     return request.matches(item, destination: layout.items.first { $0.id == key }?.placement)
   }
 
-  func validateConcealment(hidden: Set<String>? = nil, using side: (ClassifiedSourceItem) -> Bool?) {
+  func validateConcealment(hidden: Set<String>? = nil, now: ContinuousClock.Instant = .now,
+    using side: (ClassifiedSourceItem) -> Bool?) {
     guard concealed else { resetUnsafeScans(); return }
     let hidden = hidden ?? layout.hiddenKeys
     // Sample each source once: re-reading changing geometry can disagree with the decision.
@@ -1013,6 +1569,19 @@ final class AppModel: ObservableObject {
       message = NativeMenuActionError.inventoryUnavailable.localizedDescription
       return
     }
+    // Lifecycle notifications can deliver several polls during one row
+    // animation. When the entire row loses its boundary, require a later
+    // sample before revealing. A known misplaced item still takes priority.
+    if misplaced.isEmpty, unsafe.count == items.count {
+      if unsafeScans == 0 { rowUnavailableSince = now }
+      if let since = rowUnavailableSince, now - since < .milliseconds(500) {
+        scanComplete = false
+        unsafeScans = 1
+        return
+      }
+    } else {
+      rowUnavailableSince = nil
+    }
     // Two unrelated observations cannot confirm a misplaced source. Bound
     // the wait for unstable windows with the usual temporary recovery.
     let confirmed = previousMisplacements.intersection(misplaced)
@@ -1028,7 +1597,6 @@ final class AppModel: ObservableObject {
       message = L("An unassigned or protected item is behind the separator. Items have been revealed.")
     } else {
       revealForInventoryRecovery(.geometryUnavailable, affectedBundles: affected)
-      if reapplyNotBefore != nil { reapplyNotBefore = Date().addingTimeInterval(3) }
       message = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
     }
   }
@@ -1051,7 +1619,11 @@ final class AppModel: ObservableObject {
     let granted = snapshot.permission == .granted
     let readiness = snapshot.layoutReadiness
     let usable = readiness != .unavailable
-    if readiness != .complete { rankedDisplayCandidate = nil }
+    if !usable { pendingHiddenReturns.removeAll() }
+    if readiness != .complete {
+      invalidateRecoveryObservation()
+      rankedDisplayCandidate = nil
+    }
     if permissionGranted != granted { permissionGranted = granted }
     // Polling must finish native inspection before re-enabling edits after recovery.
     if publishCompletion || layoutReadiness != readiness {
@@ -1135,22 +1707,303 @@ final class AppModel: ObservableObject {
       protectedTimeouts: reason == .scanIncomplete ? protectedTimeouts : nil)
   }
 
+  struct ReturnWindow {
+    let pid: Int32
+    private(set) var ids: Set<UInt32>
+
+    // Keep only enough evidence to recognise the competing AX binding.
+    // The operation always takes its source from the current inventory.
+    struct BlockedReturn {
+      let pid: Int32
+      let id: UInt32
+      let identifier: String?
+      var deadline: Date?
+    }
+    var blocked: BlockedReturn?
+
+    mutating func trackReplacement(_ offscreen: ClassifiedSourceItem?, returning: Bool, now: Date) {
+      guard let item = offscreen, !matches(item), let id = item.observation.statusWindowIdentifier, id > 0 else {
+        blocked = nil
+        return
+      }
+      let source = item.observation
+      if blocked?.pid == source.processIdentifier, blocked?.id == id {
+        // Changing the identifier back cannot revive an earlier request.
+        if blocked?.identifier != source.metadata.identifierCandidate { blocked?.deadline = nil }
+      } else {
+        blocked = returning ? BlockedReturn(pid: source.processIdentifier, id: id,
+          identifier: source.metadata.identifierCandidate, deadline: now.addingTimeInterval(7)) : nil
+      }
+    }
+
+    init?(_ source: ClassifiedSourceItem, mirrors: Set<UInt32> = []) {
+      let observation = source.observation
+      guard let id = observation.statusWindowIdentifier, id > 0, observation.processIdentifier > 0 else { return nil }
+      self.pid = observation.processIdentifier
+      self.ids = mirrors.union([id])
+    }
+
+    // Keep the entire group through an AX gap while any known copy
+    // survives. Retire individual IDs only with a bound primary. New
+    // measurements can extend the veto, never grant permission to move.
+    @MainActor mutating func observe(_ item: ClassifiedSourceItem?, boundary: ItemFrame,
+      windows: [StatusWindowState], complete: Bool) {
+      if complete && !isPresent(in: windows) {
+        ids.removeAll()
+        return
+      }
+      guard let item, item.observation.processIdentifier == pid,
+        let id = item.observation.statusWindowIdentifier, id > 0 else { return }
+      let copies = measuredCopies(of: item, boundary: boundary, windows: windows)
+      // AX may switch to a previously unseen primary. Only a measured
+      // copy shared with the settled group links that window to this wait.
+      guard matches(item, mirrors: copies) else { return }
+      ids.insert(id)
+      ids.formUnion(copies)
+      if complete {
+        let owner = pid
+        ids.formIntersection(windows.lazy.filter { $0.processIdentifier == owner }.map(\.windowIdentifier))
+      }
+    }
+
+    @MainActor private func measuredCopies(of item: ClassifiedSourceItem, boundary: ItemFrame,
+      windows: [StatusWindowState]) -> Set<UInt32> {
+      let source = item.observation
+      if source.isOnscreen == false {
+        return AppModel.returnMirrorIDs(item, boundary: boundary, windows: windows)
+      }
+      guard source.isOnscreen == true, source.role == "AXMenuBarItem", item.manageability.status != .protected,
+        let bundle = source.bundleIdentifier, item.identity.persistentKey == bundle, !bundle.hasPrefix("com.apple."),
+        let frame = source.frame, frame.isUsable, let id = source.statusWindowIdentifier,
+        Set(windows.map(\.windowIdentifier)).count == windows.count,
+        let primary = windows.first(where: { $0.windowIdentifier == id }), primary.processIdentifier == pid,
+        primary.isOnscreen, let row = primary.menuBarRow, row.isUsable, row.contains(primary.frame),
+        primary.frame.contains(frame), primary.frame.height == row.height,
+        NativeMenuBarController.hiddenSide(primary.frame, boundary: boundary) == false,
+        row.minX < boundary.maxX, boundary.maxX <= row.maxX else { return [] }
+      return Set(windows.compactMap { copy in
+        NativeMenuBarController.isMeasuredMirror(copy, of: primary, boundary: boundary) ? copy.windowIdentifier : nil
+      })
+    }
+
+    // A protected timeout can omit the settled window for one scan.
+    // Cancel a provisional return if that window reappears, even when
+    // AX still reports the rival. Leave interrupted insertions intact.
+    @MainActor func blocksNewReturn(in windows: [StatusWindowState], pending: inout HiddenSourceRepair?) -> Bool {
+      guard isPresent(in: windows) else { return false }
+      if let repair = pending, !repair.toHidden, repair.clippedReturnOrder == nil {
+        pending = nil
+      }
+      return true
+    }
+
+    func isPresent(in windows: [StatusWindowState]) -> Bool {
+      windows.contains { $0.processIdentifier == pid && ids.contains($0.windowIdentifier) }
+    }
+
+    func matches(_ item: ClassifiedSourceItem, mirrors: Set<UInt32> = []) -> Bool {
+      guard item.observation.processIdentifier == pid, let id = item.observation.statusWindowIdentifier,
+        id > 0 else { return false }
+      return ids.contains(id) || !ids.isDisjoint(with: mirrors)
+    }
+  }
+
   @MainActor struct HiddenSourceRepair {
-    var source: ClassifiedSourceItem
+    var source: ClassifiedSourceItem {
+      didSet {
+        if !matches(oldValue) { lastAttempt = nil }
+        if source.observation.processIdentifier != oldValue.observation.processIdentifier { returnWindowIDs.removeAll() }
+      }
+    }
     var toHidden = true
+    var replacesLanding = false
+    var clippedReturnOrder: Int?
+    var reorderedKeys = Set<String>()
     var awaitingVisibilityUntil: Date?
+    private(set) var hadAXGap = false
     private(set) var attempts = 0
+    enum Attempt { case unverified, interrupted }
+    private(set) var lastAttempt: Attempt?
     private(set) var notBefore = Date.distantPast
+
+    // AX can follow a different display while another copy is still visible.
+    // Remember the primary and measured copies even when they go offscreen.
+    // Continuity only vetoes a restart. It never supplies a drag target.
+    private(set) var returnWindowIDs = Set<UInt32>()
+
+    mutating func observeReturnWindows(mirrors: Set<UInt32>, in windows: [StatusWindowState]?) {
+      guard !toHidden, let windows, let binding = ReturnWindow(source, mirrors: mirrors) else { return }
+      returnWindowIDs.formUnion(binding.ids)
+      returnWindowIDs.formIntersection(windows.lazy.filter { $0.processIdentifier == binding.pid }.map(\.windowIdentifier))
+    }
+
+    var returnWindow: ReturnWindow? {
+      toHidden ? nil : ReturnWindow(source, mirrors: returnWindowIDs)
+    }
+
+    // A menu or earlier insertion can delay the move after a mirror clears.
+    // A posted drag spends that wait. Cancellation before posting refunds
+    // the attempt, so the same deadline still applies even on a retry.
+    private var deferredReturnDeadline: Date? {
+      !toHidden && attempts == attemptsAtVerification ? verifiedVisibilityDeadline : nil
+    }
+
+    // An uninterrupted binding has already met the deadline. A gap or
+    // another measured copy must settle within the original seven seconds.
+    mutating func resumeDeferredReturn(for item: ClassifiedSourceItem?, boundary: ItemFrame?,
+      windows: [StatusWindowState]?) -> Bool {
+      guard awaitingVisibilityUntil == nil, let deadline = deferredReturnDeadline else { return false }
+      if let item, matches(item), AppModel.returnMirrorIDs(item, boundary: boundary, windows: windows).isEmpty {
+        return false
+      }
+      awaitingVisibilityUntil = deadline
+      return true
+    }
+
+    var waitingWindow: ReturnWindow? {
+      awaitingVisibilityUntil == nil && deferredReturnDeadline == nil ? nil : returnWindow
+    }
+
+    // Interrupted returns own a slot. An ordinary recreation can keep
+    // its original deadline only through the same process and a known
+    // window. Neither case authorizes a move across a visible copy.
+    func retainsReturn(for item: ClassifiedSourceItem, mirrors: Set<UInt32>) -> Bool {
+      clippedReturnOrder != nil || waitingWindow?.matches(item, mirrors: mirrors) == true
+    }
+
+    func waitingForOtherProcess(than item: ClassifiedSourceItem) -> Bool {
+      clippedReturnOrder != nil && waitingWindow != nil
+        && source.observation.processIdentifier != item.observation.processIdentifier
+    }
+
+    // Only the slot, attempt count and cooldown belong to the insertion.
+    // The mirror deadline belongs to the old process, even if the new one
+    // reuses its window number. Never switch while a known copy survives.
+    mutating func replaceWaitingOwner(with item: ClassifiedSourceItem, boundary: ItemFrame?,
+      windows: [StatusWindowState]?) -> Bool {
+      guard waitingForOtherProcess(than: item), item.identity.persistentKey == source.identity.persistentKey,
+        let windows, let waitingWindow,
+        !waitingWindow.isPresent(in: windows),
+        NativeMenuBarController.isOffscreenReturn(item, boundary: boundary, windows: windows)
+          || !AppModel.returnMirrorIDs(item, boundary: boundary, windows: windows).isEmpty else { return false }
+      source = item
+      awaitingVisibilityUntil = nil
+      verifiedVisibilityDeadline = nil
+      return true
+    }
+
+    func blocksRebinding(to item: ClassifiedSourceItem, mirrors: Set<UInt32> = []) -> Bool {
+      guard waitingWindow?.matches(item, mirrors: mirrors) == true else { return false }
+      return source.observation.statusWindowIdentifier == item.observation.statusWindowIdentifier
+        || !NativeMenuBarController.preservesSourceIdentity(original: source, current: item)
+    }
+
+    // A verified replacement shares the slot's limit, never the result
+    // of an attempt on a different native window.
+    var needsSafetyReveal: Bool { exhausted && lastAttempt == .unverified }
+
+    func skipping(order: Int, predecessors: Set<String>, prior: ClippedSlot?) -> ClippedSlot {
+      var slot = prior ?? ClippedSlot(order: order, predecessors: predecessors)
+      slot.attempts = attempts
+      slot.notBefore = notBefore
+      return slot
+    }
+
+    static func returning(_ item: ClassifiedSourceItem, slot: ClippedSlot?) -> Self {
+      var repair = Self(source: item, toHidden: false, clippedReturnOrder: slot?.order)
+      if let slot {
+        repair.attempts = slot.attempts
+        repair.notBefore = slot.notBefore
+      }
+      return repair
+    }
 
     func matches(_ current: ClassifiedSourceItem) -> Bool {
       NativeMenuBarController.preservesSourceIdentity(original: source, current: current)
         && source.observation.statusWindowIdentifier == current.observation.statusWindowIdentifier
     }
 
+    // Match the native window even when AX has no item. A second window
+    // or a conflicting observation cannot establish singleton continuity.
+    private static func singleWindow(for source: ClassifiedSourceItem, in observed: [ClassifiedSourceItem],
+      windows: [StatusWindowState]?) -> (window: StatusWindowState, item: ClassifiedSourceItem?)? {
+      let pid = source.observation.processIdentifier
+      guard pid > 0, let id = source.observation.statusWindowIdentifier, id > 0, let windows,
+        let bundle = source.observation.bundleIdentifier else { return nil }
+      let matches = windows.filter { $0.processIdentifier == pid || $0.windowIdentifier == id }
+      guard matches.count == 1, let window = matches.first, window.frame.isUsable,
+        window.windowIdentifier == id, window.processIdentifier == pid else { return nil }
+      let peers = observed.filter { $0.observation.processIdentifier == pid
+        || $0.observation.bundleIdentifier == bundle || $0.observation.statusWindowIdentifier == id }
+      guard peers.count <= 1 else { return nil }
+      if let item = peers.first?.observation {
+        guard item.processIdentifier == pid, item.bundleIdentifier == bundle, item.statusWindowIdentifier == id,
+          item.isOnscreen == window.isOnscreen, let frame = item.frame, frame.isUsable,
+          window.frame.contains(frame) else { return nil }
+      }
+      return (window, peers.first)
+    }
+
+    static func hasSingleBinding(_ item: ClassifiedSourceItem, in observed: [ClassifiedSourceItem],
+      windows: [StatusWindowState]?) -> Bool {
+      singleWindow(for: item, in: observed, windows: windows)?.item == item
+    }
+
+    // A menu can delay the first drag after visibility is confirmed.
+    // Keep the original deadline for recovering AX during that delay.
+    // An uninterrupted binding has already met the visibility deadline.
+    private(set) var verifiedVisibilityDeadline: Date?
+    private(set) var attemptsAtVerification = 0
+
+    mutating func confirmVisibility() {
+      attemptsAtVerification = attempts
+      verifiedVisibilityDeadline = awaitingVisibilityUntil
+      awaitingVisibilityUntil = nil
+    }
+
+    // A window or protected placeholder can preserve the deadline, never
+    // start a wait or release a move. Recheck the binding when AX returns.
+    func waitingWithoutAX(in observed: [ClassifiedSourceItem], windows: [StatusWindowState]?, now: Date) -> Self? {
+      guard toHidden, let deadline = awaitingVisibilityUntil ?? verifiedVisibilityDeadline, now < deadline, attempts == 0,
+        let key = source.identity.persistentKey, key == source.observation.bundleIdentifier,
+        source.observation.role == "AXMenuBarItem", source.observation.isOnscreen == false || verifiedVisibilityDeadline != nil,
+        source.manageability.status != .protected,
+        let match = Self.singleWindow(for: source, in: observed, windows: windows) else { return nil }
+      if match.window.isOnscreen {
+        guard match.item?.observation.role == "UnverifiedStatusWindow" else { return nil }
+      } else if match.item != nil || verifiedVisibilityDeadline != nil {
+        // A previously visible window may already have returned behind the divider.
+        return nil
+      }
+      var waiting = self
+      waiting.awaitingVisibilityUntil = deadline
+      waiting.hadAXGap = true
+      return waiting
+    }
+
+    // A previous move in the batch can outlive the poll that queued us.
+    // A new AX gap must be handled before the native controller treats it
+    // as a refusal. Never carry a singleton across a second window.
+    func acceptsDragInventory(_ observed: [ClassifiedSourceItem], windows: [StatusWindowState]?) -> Bool {
+      guard replacesLanding || (toHidden && verifiedVisibilityDeadline != nil),
+        let key = source.identity.persistentKey, key == source.observation.bundleIdentifier else { return true }
+      guard let item = observed.first(where: { $0.identity.persistentKey == key }),
+        item.manageability.status != .protected, matches(item) else { return false }
+      return !(hadAXGap || replacesLanding) || Self.hasSingleBinding(item, in: observed, windows: windows)
+    }
+
+    func interruptedBeforeDrag(in observed: [ClassifiedSourceItem], windows: [StatusWindowState]?,
+      now: Date) -> Self? {
+      var pending = self
+      pending.deferTransientFailure(dragStarted: false)
+      return pending.waitingWithoutAX(in: observed, windows: windows, now: now)
+    }
+
     mutating func takeAttempt(now: Date) -> Bool {
       // A refused source stays in its mismatch/Retry state instead of causing endless native input.
       guard canAttempt(now: now) else { return false }
       attempts += 1
+      lastAttempt = .unverified
       notBefore = now.addingTimeInterval(3)
       return true
     }
@@ -1158,7 +2011,18 @@ final class AppModel: ObservableObject {
     var exhausted: Bool { attempts >= 3 }
     func canAttempt(now: Date) -> Bool { awaitingVisibilityUntil == nil && !exhausted && now >= notBefore }
 
-    mutating func deferTransientFailure() { attempts = max(0, attempts - 1) }
+    // A posted drag can settle after cleanup. Count it even if the relay
+    // reports a transient failure. On the last interruption a still-bound
+    // offscreen return remains available for Retry without a full reveal.
+    mutating func deferTransientFailure(dragStarted: Bool) {
+      lastAttempt = dragStarted ? .interrupted : nil
+      if !dragStarted { attempts = max(0, attempts - 1) }
+    }
+
+    mutating func cancelAttempt(for item: ClassifiedSourceItem, displayChanged: Bool, dragStarted: Bool) {
+      guard (displayChanged || dragStarted), matches(item) else { return }
+      deferTransientFailure(dragStarted: dragStarted)
+    }
   }
 
   func environmentChanged(_ reason: String) {
@@ -1173,22 +2037,20 @@ final class AppModel: ObservableObject {
     if sessionSuspended {
       guard !wasSuspended else { return }
       recoveryScheduler.cancel()
-      let shouldRestore = layout.items.contains { $0.placement != .menuBar }
-        && (concealed || native.isConcealed || reapplyNotBefore != nil || !attemptedLaunchRestore
-          || ((applyingFullLayout || placementOperationRunning) && operationTask?.isCancelled == false))
+      let suspended = recovery.interrupted(concealed: concealed || native.isConcealed,
+        hasHidden: !layout.hiddenKeys.isEmpty, suspending: true,
+        placementInProgress: placementOperationRunning && operationTask?.isCancelled == false)
       cancelScan()
       reveal(cause: .environmentChange)
-      restoreAfterResume = shouldRestore
+      transition(to: suspended)
       scanComplete = false
       diagnosticHistory.record(.lifecycle, outcome: .suspended)
       modelLog.notice("session suspended: \(reason, privacy: .public); waiting for wake and active session")
       return
     }
     if wasSuspended {
-      let shouldRestore = restoreAfterResume
-      restoreAfterResume = false
+      renewDropdownSelections()
       revalidateDisplayInventory()
-      if shouldRestore && !recoveryRequired { reapplyNotBefore = Date() }
       diagnosticHistory.record(.lifecycle, outcome: .resumed)
       modelLog.notice("session resumed: \(reason, privacy: .public); requesting fresh inventory")
       refresh(showProgress: false)
@@ -1201,17 +2063,16 @@ final class AppModel: ObservableObject {
       modelLog.notice("display parameters changed; retaining concealment while inventory settles")
       return
     }
+    guard recovery != .paused, recovery != .temporary else { return }
     modelLog.notice("environment changed: \(reason, privacy: .public); revealing, re-applying in 10 s")
     reveal(cause: .environmentChange)
     message = L("Display or session changed. Items are revealed; the saved layout is applied again shortly.")
     if layout.items.contains(where: { $0.placement != .menuBar }) {
-      reapplyNotBefore = Date().addingTimeInterval(10)
+      transition(to: .waiting(Date().addingTimeInterval(10), .environmentChange))
     }
   }
 
   private func revalidateDisplayInventory(rowChangedDuringScan: Bool = false) {
-    let shouldResumeLayout = applyingFullLayout && operationTask?.isCancelled == false
-      && layout.items.contains { $0.placement != .menuBar }
     displayChangeRevision &+= 1
     observationRevision &+= 1
     if !rowChangedDuringScan { cancelScan() }
@@ -1230,13 +2091,11 @@ final class AppModel: ObservableObject {
     rankedDisplayCandidate = nil
     rankedDisplayScans = 0
     scanComplete = false
-    if concealed {
-      attemptedLaunchRestore = true
-      reapplyNotBefore = nil
-      message = NativeMenuActionError.inventoryUnavailable.localizedDescription
-    } else if shouldResumeLayout {
-      reapplyNotBefore = Date().addingTimeInterval(0.4)
+    if !recoveryRequired {
+      transition(to: recovery.interrupted(concealed: concealed, hasHidden: !layout.hiddenKeys.isEmpty,
+        suspending: false))
     }
+    if concealed { message = NativeMenuActionError.inventoryUnavailable.localizedDescription }
     scheduleRecovery(after: 0.4, displayChanged: true)
   }
 
@@ -1254,13 +2113,13 @@ final class AppModel: ObservableObject {
   }
 
   func takeLayoutRecovery(now: Date = Date(), inputIsIdle: @autoclosure () -> Bool) -> Bool {
-    guard let notBefore = reapplyNotBefore, now >= notBefore, canApplyLayout, !concealed else { return false }
+    guard let reservation = recovery.reservation(at: now), canApplyLayout, !concealed else { return false }
     guard deferredPlacements.requests.isEmpty else { return false }
     guard !dropdownShown, inputIsIdle() else {
       scheduleRecovery(after: 0.25)
       return false
     }
-    reapplyNotBefore = nil
+    transition(to: reservation)
     return true
   }
 
@@ -1281,14 +2140,35 @@ final class AppModel: ObservableObject {
       finishReveal(cancelLaunchRestore: false)
     }
     // A transient scan failure must not permanently turn off the saved layout.
-    if shouldRecover { reapplyNotBefore = Date() }
+    if shouldRecover {
+      let reason: DiagnosticHistory.Reason
+      switch cause {
+      case .geometryUnavailable: reason = .geometryUnavailable
+      case .identityChanged: reason = .identityChanged
+      case .inventoryUnavailable(.permissionDenied, _, _, _): reason = .permissionDenied
+      default: reason = .inventoryUnavailable
+      }
+      transition(to: .waiting(Date().addingTimeInterval(reason == .geometryUnavailable ? 3 : 0), reason))
+    }
   }
 
-  func reveal() { reveal(cause: .userReveal) }
+  func reveal(keepingVisible: Bool = false) {
+    renewDropdownSelections()
+    reveal(cause: .userReveal)
+    if keepingVisible { transition(to: .paused) }
+  }
 
   private func reveal(cause: RevealCause, affectedBundles: [String] = [], cancelLaunchRestore: Bool = true) {
     let reason = recordConcealmentReveal(cause, affectedBundles: affectedBundles)
     recordReveal(reason, affectedBundles: affectedBundles)
+    if cancelLaunchRestore {
+      switch cause {
+      case .identityReview: transition(to: .review(.identityReview))
+      case .operationFailure: transition(to: .review(.operationFailure))
+      case .userReveal: transition(to: .temporary)
+      default: break
+      }
+    }
     finishReveal(cancelLaunchRestore: cancelLaunchRestore)
   }
 
@@ -1322,9 +2202,6 @@ final class AppModel: ObservableObject {
     cancelPanelWatch()
     if cancelLaunchRestore {
       discardDeferredPlacements()
-      attemptedLaunchRestore = true
-      reapplyNotBefore = nil
-      restoreAfterResume = false
     }
     operationTask?.cancel(); native.reveal(); concealed = false
   }
@@ -1372,11 +2249,11 @@ final class AppModel: ObservableObject {
   func dropdownOpened() {
     dropdownShown = true
     guard !native.hasPendingActivation, !concealed, deferredPlacements.requests.isEmpty,
-      reapplyNotBefore == nil, !layout.hiddenKeys.isEmpty else { return }
+      recovery.resumesOnOpen, !layout.hiddenKeys.isEmpty else { return }
     guard canApplyLayout else {
-      if lastReveal?.reason == .userReveal, layoutReadiness == .unavailable, permissionGranted,
+      if recovery == .temporary, layoutReadiness == .unavailable, permissionGranted,
         !busy, !observingMenu, !recoveryRequired, !waitingForDisplayInventory, !sessionSuspended {
-        reapplyNotBefore = Date()
+        transition(to: .waiting(Date(), .inventoryUnavailable))
       }
       return
     }
@@ -1423,7 +2300,7 @@ final class AppModel: ObservableObject {
       guard request.matches(liveItem(key), destination: destination),
         let item = liveItem(key), isManageable(item) else {
         discardDeferredPlacements()
-        reapplyNotBefore = nil
+        transition(to: .review(.identityReview))
         message = L("Menu-bar items changed. Review the layout before hiding again.")
         return
       }
@@ -1438,7 +2315,8 @@ final class AppModel: ObservableObject {
   func retryPlacement(_ key: String, priorInterruptions: Int = 0) {
     guard canEditPlacement(key), let item = liveItem(key), isManageable(item) else { return }
     if visibleMirrorKeys.contains(key), layout.hiddenKeys.contains(key) {
-      native.refreshConcealedMirrors()
+      mirrorRefresh.invalidate(key)
+      updateVisibleMirrors(visibleMirrors)
       refresh(showProgress: false)
       return
     }
@@ -1446,7 +2324,7 @@ final class AppModel: ObservableObject {
     var visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost
     if let index = menuBar.firstIndex(where: { $0.id == key }), index > 0 {
       let next = menuBar.dropFirst(index + 1).compactMap { liveItem($0.id) }
-        .first { native.isBehindBoundary($0) == false }
+        .first { native.isVerifiedVisible($0) }
       visiblePlacement = next.map { .before($0) } ?? .beforeLauncher
     }
     enqueuePlacement(key, visiblePlacement: visiblePlacement, priorInterruptions: priorInterruptions)
@@ -1463,6 +2341,10 @@ final class AppModel: ObservableObject {
       return
     }
     enqueuePlacement(key, visiblePlacement: visiblePlacement)
+  }
+
+  private struct HiddenReturnInterrupted: Error {
+    let snapshot: InventorySnapshot
   }
 
   private func enqueuePlacement(_ key: String,
@@ -1485,7 +2367,7 @@ final class AppModel: ObservableObject {
     else { automaticPlacementKeys.remove(key) }
     guard !placementOperationRunning else { return }
     placementOperationRunning = true
-    attemptedLaunchRestore = true
+    if !attemptedLaunchRestore { transition(to: .idle) }
     message = nil
     runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "placement", cleanup: {
       self.placementOperationRunning = false
@@ -1523,18 +2405,48 @@ final class AppModel: ObservableObject {
               guard Self.takePlacementAttempt(automatic: automatic.contains(saved.id),
                 repair: &self.hiddenSourceRepairs[saved.id], source: item, now: Date()) else { return false }
               failedSource = item
+              let dragRevision = self.native.targetedDragRevision
               let moved: ClassifiedSourceItem
               do {
-                moved = try await (toHidden
-                  ? self.native.hideWhileConcealed(item)
-                  : self.native.showWhileConcealed(item, placement: visiblePlacements[saved.id] ?? .leftmost,
-                    returningMenuBarItem: automatic.contains(saved.id) || self.offscreenMenuBarKeys.contains(saved.id)))
-              } catch is CancellationError { throw CancellationError() }
-              catch let error as NativeMenuActionError {
+                if toHidden {
+                  let repair = automatic.contains(saved.id) ? self.hiddenSourceRepairs[saved.id] : nil
+                  moved = try await self.native.hideWhileConcealed(item, requireSingleWindow: repair?.hadAXGap == true) {
+                    if repair?.acceptsDragInventory($0.items, windows: $0.statusWindows) == false {
+                      throw HiddenReturnInterrupted(snapshot: $0)
+                    }
+                  }
+                } else {
+                  // Retry can supersede an automatic move while its replacement
+                  // is still ambiguous. It needs the same proof before pressing.
+                  let repair = self.hiddenSourceRepairs[saved.id]
+                  moved = try await self.native.showWhileConcealed(item, placement: visiblePlacements[saved.id] ?? .leftmost,
+                    returningMenuBarItem: automatic.contains(saved.id) || self.offscreenMenuBarKeys.contains(saved.id),
+                    requireSingleWindow: repair?.replacesLanding == true) {
+                    if let repair, repair.replacesLanding,
+                      !repair.acceptsDragInventory($0.items, windows: $0.statusWindows) {
+                      throw NativeMenuActionError.inventoryUnavailable
+                    }
+                  }
+                }
+              } catch let interruption as HiddenReturnInterrupted {
+                let snapshot = interruption.snapshot
+                self.hiddenSourceRepairs[saved.id] = self.hiddenSourceRepairs[saved.id]?.interruptedBeforeDrag(
+                  in: snapshot.items, windows: snapshot.statusWindows, now: Date())
+                failedSource = nil
+                return false
+              } catch is CancellationError {
+                if automatic.contains(saved.id) {
+                  self.hiddenSourceRepairs[saved.id]?.cancelAttempt(for: item,
+                    displayChanged: self.operationDisplayRevision != self.displayChangeRevision,
+                    dragStarted: dragRevision != self.native.targetedDragRevision)
+                }
+                throw CancellationError()
+              } catch let error as NativeMenuActionError {
                 self.recordOperationFailure(error, context: "placement",
                   affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
                 if automatic.contains(saved.id),
-                  Self.deferAutomaticPlacementFailure(error, repair: &self.hiddenSourceRepairs[saved.id]) {
+                  Self.deferAutomaticPlacementFailure(error, repair: &self.hiddenSourceRepairs[saved.id],
+                    dragStarted: dragRevision != self.native.targetedDragRevision) {
                   deferredWarnings.append(error.localizedDescription)
                   failedSource = nil
                   return false
@@ -1582,7 +2494,10 @@ final class AppModel: ObservableObject {
               throw NativeMenuActionError.inventoryUnavailable
             }
             let restoring = Set(requested.items.filter { keys.contains($0.id) && $0.placement == .menuBar }.map(\.id))
-            try await self.applyAndConceal(menuBarMoves: .only(restoring), layout: requested)
+            let attempt = self.beginLayoutAttempt(automatic: false)
+            try await self.performLayoutAttempt(attempt) {
+              try await self.applyAndConceal(menuBarMoves: .only(restoring), layout: requested)
+            }
           }
         } catch where Self.shouldRetryPlacement(after: error) {
           try Task.checkCancellation()
@@ -1638,11 +2553,12 @@ final class AppModel: ObservableObject {
       repairBoundary: { try verifyConcealed() }, conceal: { try verifyConcealed() }, reorder: reorder)
   }
 
-  static func deferAutomaticPlacementFailure(_ error: Error, repair: inout HiddenSourceRepair?) -> Bool {
+  static func deferAutomaticPlacementFailure(_ error: Error, repair: inout HiddenSourceRepair?,
+    dragStarted: Bool) -> Bool {
     guard let error = error as? NativeMenuActionError,
       [.inputNotIdle, .inputInterrupted, .placementInterrupted, .inventoryUnavailable].contains(error),
       var pending = repair else { return false }
-    pending.deferTransientFailure()
+    pending.deferTransientFailure(dragStarted: dragStarted)
     repair = pending
     return true
   }
@@ -1657,41 +2573,76 @@ final class AppModel: ObservableObject {
     operation: @escaping @MainActor ((DiagnosticHistory.SavedLayoutFailure) -> Void) async throws -> Void) {
     guard canApplyLayout else { return }
     discardDeferredPlacements()
-    let shouldRecover = recovering || launchRestoreRunning
-    attemptedLaunchRestore = true
+    let attempt = beginLayoutAttempt(automatic: recovering || launchRestoreRunning)
     message = L("Applying placements…")
-    applyingFullLayout = true
-    recoveringLayout = shouldRecover
     var failure: DiagnosticHistory.SavedLayoutFailure?
     runOperation(revealOnFailure: false, deactivateApp: !fromDropdown, keepDropdown: fromDropdown,
-      diagnosticContext: "layout", savedLayoutFailure: { failure }, cleanup: {
-      self.applyingFullLayout = false
-      self.recoveringLayout = false
-    }) {
-      do { try await operation { failure = $0 } }
-      catch {
-        self.retryLayoutRecovery(after: error, recovering: shouldRecover)
-        throw error
+      diagnosticContext: "layout", savedLayoutFailure: { failure }) {
+      try await self.performLayoutAttempt(attempt) {
+        try await operation { failure = $0 }
       }
     }
   }
 
-  private func retryLayoutRecovery(after error: Error, recovering: Bool) {
-    guard recovering, !Task.isCancelled, permissionGranted, !recoveryRequired,
-      let error = error as? NativeMenuActionError,
-      [.inputNotIdle, .inputInterrupted, .placementInterrupted, .inventoryUnavailable].contains(error) else { return }
-    reapplyNotBefore = Date().addingTimeInterval(error == .inventoryUnavailable ? 3 : 0.4)
-    modelLog.notice("temporary layout failure; retrying after input and inventory settle: \(error.localizedDescription, privacy: .public)")
+  private func beginLayoutAttempt(automatic: Bool) -> UUID {
+    let attempt = UUID()
+    transition(to: .applying(attempt, automatic: automatic, retry: automatic ? recovery.obstacleRetry : nil))
+    return attempt
+  }
+
+  // Every full apply, including the fallback for an explicit placement,
+  // settles here. A retry is always a new Resume without visible reordering.
+  private func performLayoutAttempt(_ attempt: UUID, operation: () async throws -> Void) async throws {
+    var failure: Error?
+    defer {
+      transition(to: recovery.finishing(attempt, error: failure, concealed: native.isConcealed,
+        hasHidden: !layout.hiddenKeys.isEmpty, permission: permissionGranted, storageFailed: recoveryRequired))
+    }
+    do { try await operation() }
+    catch {
+      failure = error
+      if case let .applying(current, _, _) = recovery, current == attempt,
+        NativeMenuBarController.diagnosticReason(error) == .permissionDenied,
+        !currentAccessibilityPermission() {
+        acceptPermissionLoss(nil)
+      }
+      throw error
+    }
+  }
+
+  // Busy operations cannot rely on the queued background poll. Replace a
+  // superseded observation once, within the original scan budget, before
+  // it can change saved identities or authorize another placement.
+  func readOperationInventory(_ read: (ContinuousClock.Instant) async -> InventorySnapshot?) async throws
+    -> InventorySnapshot {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    for _ in 0..<2 {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { break }
+      operationScanChanges = []
+      let result = await read(deadline)
+      try Task.checkCancellation()
+      guard result?.permission != .denied, currentAccessibilityPermission() else {
+        acceptPermissionLoss(result)
+        throw AppError.message(message ?? NativeMenuActionError.inventoryUnavailable.localizedDescription)
+      }
+      guard let snapshot = result, ContinuousClock.now < deadline else { break }
+      guard let changes = operationScanChanges else { continue }
+      if !changes.isEmpty {
+        let sources = items + snapshot.items
+        if sources.contains(where: { $0.observation.bundleIdentifier.map(changes.contains) ?? true })
+          || layout.items.contains(where: { changes.contains(Self.bundle(ofKey: $0.id)) }) { continue }
+      }
+      return snapshot
+    }
+    scanComplete = false
+    throw NativeMenuActionError.inventoryUnavailable
   }
 
   private func freshOperationInventory(preservingConcealment: Bool = false) async throws {
-    let result = await inventoryService.operationScan()
-    try Task.checkCancellation()
-    guard let snapshot = result else { throw NativeMenuActionError.inventoryUnavailable }
+    let snapshot = try await readOperationInventory(inventoryService.operationScan)
     if preservingConcealment {
-      let granted = currentAccessibilityPermission() && snapshot.permission == .granted
-      if permissionGranted != granted { permissionGranted = granted }
-      guard granted, snapshot.layoutReadiness != .unavailable,
+      guard snapshot.layoutReadiness != .unavailable,
         Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
         scanComplete = false
         throw NativeMenuActionError.inventoryUnavailable
@@ -1730,10 +2681,7 @@ final class AppModel: ObservableObject {
 
   private func applyAndConceal(menuBarMoves: MenuBarMoves, layout requested: SavedLayout? = nil,
     markFailure: (DiagnosticHistory.SavedLayoutFailure) -> Void = { _ in }) async throws {
-    applyingFullLayout = true
-    defer { applyingFullLayout = false }
     let layout = requested ?? self.layout
-    reapplyNotBefore = nil
     let plan = LayoutMovePlan(layout, menuBarMoves: menuBarMoves, savedMenuBarKeys: savedMenuBarKeys)
     try await native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
       hiddenKeys: layout.hiddenKeys, inventoryRefused: markFailure)
@@ -1757,8 +2705,9 @@ final class AppModel: ObservableObject {
         let behind = inspection.behindBoundary
         let clipped = inspection.isClipped
         modelLog.notice("apply \(saved.id, privacy: .public) toHidden=\(hidden) behind=\(String(describing: behind), privacy: .public) clipped=\(clipped)")
-        // Only final concealment can safely rebind a clipped Menu Bar source.
-        if clipped { return false }
+        // Final concealment rebinds clipped Menu Bar items. An offscreen
+        // hidden source has no visible drag target, even outside the desktop.
+        if clipped || (hidden && item.observation.isOnscreen == false) { return false }
         if hidden ? behind == true : behind != true { return false }
         markFailure(.init(.sourcePlacement))
         do { try await self.native.move(item, toHidden: hidden) }
@@ -1805,8 +2754,14 @@ final class AppModel: ObservableObject {
         self.native.reveal()
       } else {
         let result = try await self.native.conceal(allowedKeys: hidden,
-          restoringClipped: plan.restoringClipped,
+          restoringClipped: plan.restoringClipped, previousItems: self.items,
+          onInterruptedReturns: self.rememberInterruptedReturns,
           readSourceStatusWindows: self.inventoryService.readSources)
+        if self.recoveringLayout {
+          for (key, repair) in self.pendingHiddenReturns where hidden.contains(key) {
+            self.hiddenSourceRepairs[key] = repair
+          }
+        }
         self.lastCompleteStatusWindows = result.baseline
         self.updateVisibleMirrors(result.visibleMirrors)
       }
@@ -1904,10 +2859,12 @@ final class AppModel: ObservableObject {
     }
 
     let revision = displayChangeRevision
+    let windowsBeforePreparation = lastCompleteStatusWindows
     do {
       canFollowActiveRow = true
       defer { canFollowActiveRow = false }
       return try await prepare(item) { snapshot in
+        try NativeMenuBarController.validateProxySelection(item, in: snapshot)
         if !self.layoutAvailable { try verify(snapshot) }
       }
     } catch NativeMenuActionError.inventoryUnavailable {
@@ -1921,13 +2878,17 @@ final class AppModel: ObservableObject {
     // for every owner again and could describe a different row.
     return try await prepare(item) { snapshot in
       guard self.concealed else { throw NativeMenuActionError.inventoryUnavailable }
+      try NativeMenuBarController.validateProxySelection(item, in: snapshot,
+        beforeRowChange: windowsBeforePreparation)
       try verify(snapshot)
       modelLog.notice("verified new active menu-bar row before promotion")
     }
   }
 
-  func activate(_ item: ClassifiedSourceItem, secondary: Bool = false) {
-    guard canActivate(item) else { return }
+  func activate(_ selection: DropdownSelection, secondary: Bool = false) {
+    guard canActivate(selection) else { return }
+    renewDropdownSelections()
+    let item = selection.item
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
     // A previous panel's lifetime must never restore this new interaction.
     cancelPanelWatch()
@@ -2001,7 +2962,7 @@ final class AppModel: ObservableObject {
       watchPanel(dismissed: true)
       return
     }
-    do { try await native.restoreActivation() }
+    do { try await native.restoreActivation(beforeNextActivation: !automatically) }
     catch {
       if NativeMenuBarController.shouldRetrySelectedReturn(after: error) {
         watchPanel(dismissed: true)
@@ -2102,6 +3063,8 @@ final class AppModel: ObservableObject {
     cleanup: (@MainActor () -> Void)? = nil,
     _ operation: @escaping @MainActor () async throws -> Void) {
     guard !busy, !sessionSuspended else { cleanup?(); return }
+    // A newer operation supersedes an order still waiting for a complete poll.
+    pendingMenuBarOrder = nil
     let previousReveal = lastReveal
     let diagnosticCategory: DiagnosticHistory.Category? = switch diagnosticContext {
     case "layout", "placement", "menuBarOrder": .layout
@@ -2125,9 +3088,9 @@ final class AppModel: ObservableObject {
     let affected = affectedBundles + (native.pendingActivationBundleIdentifier.map { [$0] } ?? [])
     busy = true
     cancelScan()
-    if !keepDropdown { closeDropdown?() }
     let wasActive = NSApp.isActive
-    if deactivateApp { NSApp.deactivate() }
+    // Closing the popover can synchronously trigger Stop or a session
+    // change. Register the task before either callback can cancel it.
     operationTask = Task {
       var failed = false
       var diagnosticOutcome = DiagnosticHistory.Outcome.completed
@@ -2169,7 +3132,7 @@ final class AppModel: ObservableObject {
             } else {
               modelLog.error("operation failed: \(error.localizedDescription, privacy: .public)")
             }
-            if launchRestoreRunning && reapplyNotBefore == nil { modelLog.notice("settings: launch restore failed"); showSettings?() }
+            if launchRestoreRunning && !awaitingLayoutRecovery { modelLog.notice("settings: launch restore failed"); showSettings?() }
           }
         }
       }
@@ -2195,6 +3158,8 @@ final class AppModel: ObservableObject {
         preservingRevealReason { showSettings?() }
       }
     }
+    if !keepDropdown { closeDropdown?() }
+    if deactivateApp { NSApp.deactivate() }
   }
 
   func restoreAll() {
@@ -2232,14 +3197,35 @@ final class AppModel: ObservableObject {
 
   private func applyPendingMenuBarOrder() {
     guard !busy, let ordered = pendingMenuBarOrder else { return }
+    // Undo and Redo remain available while an unrelated owner times out.
+    if usingProtectedTimeouts, canApplyLayout, concealed { return }
     pendingMenuBarOrder = nil
     guard canEdit else { return }
-    attemptedLaunchRestore = true
+    if !attemptedLaunchRestore { transition(to: .idle) }
     message = nil
     runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "menuBarOrder") {
       if self.native.hasPendingActivation { try await self.native.restoreActivation() }
       try await self.synchronizeMenuBarOrder(ordered)
     }
+  }
+
+  private func resumeMenuBarOrder(after inspection: NativeMenuBarController.Inspection) {
+    guard let ordered = pendingMenuBarOrder else { return }
+    let keys = ordered.compactMap(\.identity.persistentKey)
+    let scope = Set(keys)
+    let current = menuBarItems(in: layout, limitedTo: scope)
+    // Never add a timed-out owner to Undo or transfer it to a new window.
+    guard concealed, unsafeScans == 0, scope.count == ordered.count, current.count == ordered.count,
+      zip(ordered, current).allSatisfy({ original, item in
+        let request = PlacementBacklog.Request(source: original, destination: .menuBar, interruptions: 0)
+        return request.matches(item, destination: .menuBar)
+          && inspection.items[item.observation.runtimeID]?.isVerifiedVisible == true
+      }) else {
+      pendingMenuBarOrder = nil
+      message = L("Previous layout saved. Choose Apply Saved Layout when editing resumes.")
+      return
+    }
+    applyPendingMenuBarOrder()
   }
 
   private func synchronizeMenuBarOrder(_ ordered: [ClassifiedSourceItem],
@@ -2311,6 +3297,11 @@ final class AppModel: ObservableObject {
     applyingMenuBarOrder: Bool = false, restoringAll: Bool = false, originalKeys: Set<String>? = nil) -> Bool {
     let previous = layout
     guard previous != next else { return true }
+    if case .obstructed = recovery { transition(to: .review(.unsafeConcealment)) }
+    if next.hiddenKeys.isEmpty && reapplyNotBefore != nil { transition(to: .idle) }
+    for key in settledReturns.keys where next.items.first(where: { $0.id == key })?.placement != .menuBar {
+      settledReturns[key]?.blocked = nil
+    }
     for (key, request) in deferredPlacements.requests
       where next.items.first(where: { $0.id == key })?.placement != request.destination {
       deferredPlacements.remove(key)
@@ -2318,15 +3309,51 @@ final class AppModel: ObservableObject {
     for key in previous.hiddenKeys.symmetricDifference(next.hiddenKeys) {
       hiddenSourceRepairs.removeValue(forKey: key)
       offscreenMenuBarKeys.remove(key)
+      mirrorRefresh.invalidate(key)
       if visibleMirrorKeys.contains(key) { visibleMirrors = visibleMirrors.filter { $0.bundle != key } }
     }
     layout = next
     guard persist() else { return false }
+    let priorSlots = skippedReturns
+    if !skippedReturns.isEmpty {
+      let menuBar = next.items.filter { $0.placement == .menuBar }
+      let remaining = Set(menuBar.map(\.id))
+      Self.retireSlots(Set(skippedReturns.keys).subtracting(remaining),
+        repairs: &hiddenSourceRepairs, slots: &skippedReturns)
+      if applyingMenuBarOrder, menuBar != previous.items.filter({ $0.placement == .menuBar }) {
+        // A reorder (including Undo) preserves offline slots. Change where
+        // a late return will land without adding it to the native reorder.
+        let eligible = Set(menuBar.filter { canChoosePlacement(for: $0) }.map(\.id))
+        var predecessors = Set<String>()
+        for item in menuBar {
+          skippedReturns[item.id]?.predecessors = predecessors
+          skippedReturns[item.id]?.reorderedKeys = eligible
+          if eligible.contains(item.id) { predecessors.insert(item.id) }
+        }
+      } else {
+        // A forgotten key can be discovered again as a new Menu Bar item.
+        for key in skippedReturns.keys {
+          skippedReturns[key]?.predecessors.formIntersection(remaining)
+          skippedReturns[key]?.reorderedKeys.formIntersection(remaining)
+        }
+      }
+    }
     savedMenuBarKeys.formUnion(previous.hiddenKeys)
     savedMenuBarKeys.formIntersection(next.items.filter { $0.placement == .menuBar }.map(\.id))
     if undoable {
       // Keep the original scope through successive Undo/Redo registrations.
       let orderKeys = originalKeys ?? Set(items.filter { isManageable($0) }.compactMap(\.identity.persistentKey))
+      let revision = concealmentRevision
+      let removedSlots = priorSlots.filter { skippedReturns[$0.key] == nil }.map { key, slot in
+        let successors = priorSlots.compactMap { $1.predecessors.contains(key) ? $0 : nil }
+        return (key, slot, successors)
+      }
+      let removedPeers = priorSlots.compactMap { key, slot -> (String, Set<String>, Set<String>)? in
+        guard !applyingMenuBarOrder, let remaining = skippedReturns[key] else { return nil }
+        let removed = slot.reorderedKeys.subtracting(remaining.reorderedKeys)
+        guard !removed.isEmpty else { return nil }
+        return (key, removed, slot.predecessors.intersection(removed))
+      }
       undoManager.registerUndo(withTarget: self) { target in
         MainActor.assumeIsolated {
           let restored = target.layout.undoingChange(from: previous, to: next)
@@ -2337,6 +3364,22 @@ final class AppModel: ObservableObject {
           if merge || (!changed.isEmpty && target.busy) { target.reveal() }
           guard target.replaceLayout(restored, undoable: true, applyingMenuBarOrder: applyingMenuBarOrder,
             restoringAll: restoringAll, originalKeys: orderKeys), !applyingMenuBarOrder else { return }
+          // Undo of Forget or a lane change can restore an offline slot,
+          // including its position relative to other still-absent owners.
+          // Never revive a native request or carry a slot across a reveal.
+          if target.concealed, target.concealmentRevision == revision {
+            for (key, slot, successors) in removedSlots where target.liveItem(key) == nil
+              && restored.items.contains(SavedItem(id: key)) {
+              target.skippedReturns[key] = slot
+              for peer in successors { target.skippedReturns[peer]?.predecessors.insert(key) }
+            }
+            // An ordinary peer may have had no slot of its own. Only an
+            // explicit Undo restores its membership in the earlier edit.
+            for (key, removed, predecessors) in removedPeers {
+              target.skippedReturns[key]?.reorderedKeys.formUnion(removed)
+              target.skippedReturns[key]?.predecessors.formUnion(predecessors)
+            }
+          }
           if merge {
             target.applyRestoredMenuBarOrder(limitedTo: orderKeys)
           } else if !changed.isEmpty {
@@ -2357,8 +3400,18 @@ final class AppModel: ObservableObject {
     if applyingMenuBarOrder {
       let ordered = menuBarItems(in: next, limitedTo: originalKeys)
       let prior = menuBarItems(in: previous, limitedTo: originalKeys)
-      if ordered.count > 1,
-        ordered.compactMap(\.identity.persistentKey) != prior.compactMap(\.identity.persistentKey) {
+      let keys = ordered.compactMap(\.identity.persistentKey)
+      if ordered.count > 1, keys != prior.compactMap(\.identity.persistentKey) {
+        // Undo can have a narrower scope than the interrupted sequence.
+        // Keep its other slots in place without adding native move targets.
+        let scope = Set(keys)
+        let returnOrder = next.items.compactMap { item -> String? in
+          // A skipped slot has its own destination and can follow a visible
+          // neighbour. Only the remaining leftmost insertions need pruning.
+          guard skippedReturns[item.id] == nil else { return nil }
+          return scope.contains(item.id) || hiddenSourceRepairs[item.id]?.clippedReturnOrder != nil ? item.id : nil
+        }
+        Self.reorderInterruptedReturns(returnOrder, repairs: &hiddenSourceRepairs)
         pendingMenuBarOrder = ordered
         applyPendingMenuBarOrder()
       }
@@ -2428,6 +3481,11 @@ final class AppModel: ObservableObject {
   }
 
   func runningApplicationsChanged(bundles: Set<String>? = nil) {
+    if case .obstructed = recovery { invalidateRecoveryObservation() }
+    if busy {
+      if let bundles { operationScanChanges?.formUnion(bundles) }
+      else { operationScanChanges = nil }
+    }
     observationRevision &+= 1
     if let bundles {
       for bundle in bundles { applicationIcons.invalidate(bundle: bundle) }
@@ -2447,7 +3505,7 @@ final class AppModel: ObservableObject {
       recoveryRequired: recoveryRequired,
       concealed: concealed, screenRecordingGranted: screenRecordingGranted,
       proxyGlyphsEnabled: ProxyImageCapture.prefersGlyphs, lastReveal: lastReveal,
-      reapplyNotBefore: reapplyNotBefore, recoveringLayout: recoveringLayout, busy: busy, scanning: scanning,
+      recoveryStatus: recovery.status, reapplyNotBefore: reapplyNotBefore, recoveringLayout: recoveringLayout, busy: busy, scanning: scanning,
       nativeBusy: native.isBusy, incompleteScans: incompleteScans, unsafeScans: unsafeScans,
       hasPendingActivation: native.hasPendingActivation,
       pendingActivationBundle: native.pendingActivationBundleIdentifier,
@@ -2674,8 +3732,6 @@ final class AppModel: ObservableObject {
       let arranging = launchModel()
       arranging.launchRestoreRunning = false
       arranging.runLayoutOperation(recovering: false) { _ in
-        arranging.applyingFullLayout = true
-        defer { arranging.applyingFullLayout = false }
         native.reveal()
         if revealBefore { arranging.reveal() }
         if rowOnly { native.onMenuBarRowChange?() }
@@ -2851,7 +3907,7 @@ final class AppModel: ObservableObject {
     recovering.layout.items = [SavedItem(id: "example.pair#w0", placement: .dropdown),
       SavedItem(id: "example.pair#w1", placement: .alwaysHidden)]
     recovering.previousItems = siblings(firstWindow: 1)
-    recovering.reapplyNotBefore = .distantPast
+    recovering.transition(to: .waiting(.distantPast, .inventoryUnavailable))
     recovering.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
       items: siblings(firstWindow: 3), warnings: [],
       metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 2)))
@@ -2869,7 +3925,7 @@ final class AppModel: ObservableObject {
       recovering.layout.items = [SavedItem(id: "example.hidden", placement: .dropdown)]
       if alreadyKnown { recovering.layout.items.append(SavedItem(id: "example.bar")) }
       recovering.previousItems = IdentityAssessor().classify([hiddenSource])
-      recovering.reapplyNotBefore = .distantPast
+      recovering.transition(to: .waiting(.distantPast, .inventoryUnavailable))
       recovering.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
         items: IdentityAssessor().classify([hiddenSource, returnedSource]), warnings: [],
         metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 2)))
@@ -2880,31 +3936,13 @@ final class AppModel: ObservableObject {
       }
     }
 
-    // Recovery is consumed before attempting native work. A transient failure
-    // at any stage must re-arm it, while user actions and permanent errors stop.
+    // A superseded operation must not publish even a retry after Show All.
     for error in [NativeMenuActionError.inputNotIdle, .inputInterrupted, .inventoryUnavailable] {
-      recovering.retryLayoutRecovery(after: error, recovering: true)
-      guard let retry = recovering.reapplyNotBefore,
-        !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
-        recovering.takeLayoutRecovery(now: retry, inputIsIdle: true) else { return false }
-      recovering.retryLayoutRecovery(after: error, recovering: false)
-      guard recovering.reapplyNotBefore == nil else { return false }
+      let attempt = recovering.beginLayoutAttempt(automatic: true)
+      recovering.reveal()
+      guard recovering.recovery.finishing(attempt, error: error, concealed: false,
+        hasHidden: true, permission: true, storageFailed: false) == .temporary else { return false }
     }
-    recovering.retryLayoutRecovery(after: NativeMenuActionError.responseTimedOut, recovering: true)
-    recovering.retryLayoutRecovery(after: CancellationError(), recovering: true)
-    recovering.retryLayoutRecovery(after: AppError.message("placement mismatch"), recovering: true)
-    guard recovering.reapplyNotBefore == nil else { return false }
-    recovering.permissionGranted = false
-    recovering.retryLayoutRecovery(after: NativeMenuActionError.inventoryUnavailable, recovering: true)
-    guard recovering.reapplyNotBefore == nil else { return false }
-    recovering.permissionGranted = true
-    recovering.recoveryRequired = true
-    recovering.retryLayoutRecovery(after: NativeMenuActionError.inventoryUnavailable, recovering: true)
-    guard recovering.reapplyNotBefore == nil else { return false }
-    recovering.recoveryRequired = false
-    recovering.retryLayoutRecovery(after: NativeMenuActionError.inventoryUnavailable, recovering: true)
-    recovering.reveal()
-    guard recovering.reapplyNotBefore == nil else { return false }
 
     // Replacing an activation with no observed windows must retire the prior
     // watcher, just like either model-initiated or native-initiated reveals.

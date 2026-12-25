@@ -9,6 +9,90 @@ import Testing
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct ConcealmentRecoveryTests {
+  @Test("A divider lost during verification requests one fresh layout unless the user cancelled",
+    arguments: ["cleanup", "external", "keep"])
+  func dividerLostDuringVerification(_ event: String) {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+    #expect(model.diagnosticsReport().recoveryStatus == "checkingVisibility")
+    model.native.reveal()
+    if event == "external" { model.native.onExternalReveal?() }
+    if event == "keep" { model.performVisibilityAction(.keepVisible) }
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    #expect(model.acceptScanStatus(fixture.snapshot()))
+    #expect(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) == (event == "cleanup"))
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+  }
+
+  @Test("Stop, Keep Visible and safety review survive a dropdown reopen and a display change",
+    arguments: ["stop", "keep", "timeout", "cancellation", "apply"])
+  func recoveryIntent(_ event: String) async throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    scanner.set(fixture.snapshot(complete: false))
+    model.reveal()
+    model.runLayoutOperation(recovering: event != "apply") { _ in
+      await Task.yield()
+      if event == "stop" { model.performVisibilityAction(.stop) }
+      if event == "timeout" { throw NativeMenuActionError.responseTimedOut }
+      if event == "cancellation" { throw CancellationError() }
+      throw NativeMenuActionError.inventoryUnavailable
+    }
+    try await waitUntil { !model.busy }
+    if event == "keep" {
+      try #require(model.visibilityAction == .keepVisible)
+      model.performVisibilityAction(.keepVisible)
+    }
+    model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+    try #require(model.acceptScanStatus(fixture.snapshot()))
+    model.dropdownOpened()
+    #expect(!model.busy && !model.concealed)
+    model.dropdownClosed()
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: false))
+    let expected = ["cancellation", "apply"].contains(event)
+    #expect(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) == expected)
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    #expect(model.layout == saved)
+    if !expected { #expect(model.visibilityAction == .resume) }
+  }
+
+  @Test("An expired scan during a horizontal relayout rechecks the full row once",
+    arguments: ["settled", "persistent", "stop"])
+  func horizontalRecovery(_ event: String) async throws {
+    let metadata = HeldSourceMetadata(blocked: true)
+    defer { metadata.release(); metadata.release() }
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil), sourceStatusSnapshot: metadata.read)
+    defer { fixture.close() }
+    let model = fixture.model
+    let original = fixture.windows
+    model.accept(fixture.snapshot())
+    model.concealed = true
+    let peer = try #require(original.last)
+    let shifted = StatusWindowState(processIdentifier: peer.processIdentifier, windowIdentifier: peer.windowIdentifier,
+      frame: ItemFrame(x: peer.frame.x + 7, y: peer.frame.y, width: peer.frame.width, height: peer.frame.height),
+      isOnscreen: peer.isOnscreen)
+    metadata.set(Array(original.dropLast()) + [shifted])
+    let stale = fixture.snapshot(complete: true, windows: original, capturedAt: .distantPast)
+    let pending = Task { await model.acceptLatest(stale) }
+    try await waitUntil { metadata.calls == 1 }
+    if event != "persistent" { metadata.set(original) }
+    metadata.release()
+    try await waitUntil { metadata.calls == 2 }
+    if event == "stop" { model.performVisibilityAction(.stop) }
+    metadata.release()
+    #expect(await pending.value == false)
+    #expect(model.concealed == (event == "settled"))
+    #expect((model.reapplyNotBefore != nil) == (event == "persistent"))
+    #expect(!model.canEdit && model.pendingPlacementKeys.isEmpty)
+    #expect(metadata.calls == 2)
+  }
+
   @Test("The gear opens immediately during native work without enabling a second action")
   func openWhileBusy() {
     let fixture = Fixture()
@@ -85,6 +169,47 @@ struct ConcealmentRecoveryTests {
     model.layout.items = []
     model.dropdownOpened()
     #expect(model.dropdownShown && !model.busy)
+  }
+
+  @Test("A split AX and window observation at final concealment leaves one idle retry")
+  func recoveryAfterRowShift() async throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let before = IdentityAssessor().classify([boundSource(Fixture.hidden, 100, 10, 1040, visible: true)])
+    let split = IdentityAssessor().classify([
+      RawSourceItemObservation(runtimeID: "100:window:10", processIdentifier: 100,
+        bundleIdentifier: Fixture.hidden, applicationName: nil, role: "UnverifiedStatusWindow",
+        frame: before[0].observation.frame, actions: [], metadata: LiveAccessibilityMetadata(),
+        observedOrder: 0, isOnscreen: true, statusWindowIdentifier: 10),
+      RawSourceItemObservation(runtimeID: "100:0", processIdentifier: 100, bundleIdentifier: Fixture.hidden,
+        applicationName: nil, role: "AXMenuBarItem", frame: ItemFrame(x: 1088, y: 6.5, width: 32, height: 24),
+        actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 1),
+    ])
+    let start = ContinuousClock.now
+    model.validateConcealment(now: start) { _ in nil }
+    model.validateConcealment(now: start.advanced(by: .seconds(3))) { _ in nil }
+    scanner.set(fixture.snapshot())
+    #expect(model.acceptScanStatus(fixture.snapshot()))
+    try #require(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    model.runLayoutOperation(recovering: true) { markFailure in
+      markFailure(.init(.finalConcealment))
+      try NativeMenuBarController.validateConcealment(split, allowedKeys: saved.hiddenKeys,
+        boundary: ItemFrame(x: 1124, y: 7.5, width: 2, height: 22),
+        safeFrame: ItemFrame(x: 956, y: -1, width: 772, height: 39), previousItems: before)
+    }
+    try await waitUntil { !model.busy }
+    let retry = try #require(model.reapplyNotBefore)
+    #expect(!model.acceptScanStatus(fixture.snapshot(complete: false)))
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    #expect(model.acceptScanStatus(fixture.snapshot()))
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: false))
+    #expect(model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
+    #expect(model.layout == saved)
   }
 
   @Test("Resume Layout survives a transient native refusal and still honors Keep All Visible")
@@ -222,10 +347,10 @@ struct ConcealmentRecoveryTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let url = directory.appendingPathComponent("history.jsonl")
     let history = DiagnosticHistory(url: url)
-    let fixture = Fixture(diagnosticHistory: history)
+    let fixture = Fixture(boundWindows: true, diagnosticHistory: history)
     defer { fixture.close() }
     let model = fixture.model
-    let item = try #require(model.liveItem(Fixture.hidden))
+    let item = try #require(model.dropdownSelections.first { $0.item.identity.persistentKey == Fixture.hidden })
     // Missing native controls make readiness fail before any input can be posted.
     model.native.remove()
     model.activate(item)
@@ -266,13 +391,13 @@ struct ConcealmentRecoveryTests {
   @Test("A healthy dropdown click requests fresh verification after a timeout or an exhausted poll",
     arguments: ["mirror", "budget"])
   func clickDuringSlowDiscovery(_ change: String) async throws {
-    let fixture = Fixture()
+    let fixture = Fixture(boundWindows: true)
     defer { fixture.close() }
     let model = fixture.model
     let saved = model.layout
     let snapshot = TimeoutInventory.snapshot(change)
     if model.acceptScanStatus(snapshot) { model.items = snapshot.items }
-    let item = try #require(model.dropdownItems.first)
+    let item = try #require(model.dropdownSelections.first)
     model.dropdownOpened()
     #expect(!model.canEdit)
     #expect(model.canApplyLayout == (change == "mirror"))
@@ -288,13 +413,105 @@ struct ConcealmentRecoveryTests {
     #expect(model.busy && closed == 1)
     try await waitUntil { !model.busy }
     #expect(failures == 1)
+    #expect(!model.canActivate(item))
+    #expect(model.layout == saved)
+  }
+
+  @Test("A previous menu cannot choose a proxy after access or visibility changes",
+    arguments: ["permission", "sleep", "session", "show", "keep", "stop", "separator", "duplicateWake"])
+  func interruptedDropdownSelection(_ event: String) throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner, boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    scanner.set(fixture.snapshot())
+    let model = fixture.model
+    let original = try #require(model.dropdownSelections.first)
+    try #require(model.canActivate(original))
+    switch event {
+    case "permission":
+      model.permissionGranted = false
+      #expect(!model.canActivate(original))
+      model.permissionGranted = true
+    case "sleep", "session":
+      let sleep = event == "sleep"
+      model.environmentChanged((sleep ? NSWorkspace.willSleepNotification : NSWorkspace.sessionDidResignActiveNotification).rawValue)
+      #expect(!model.canActivate(original))
+      model.environmentChanged((sleep ? NSWorkspace.didWakeNotification : NSWorkspace.sessionDidBecomeActiveNotification).rawValue)
+    case "stop": model.performVisibilityAction(.stop)
+    case "keep": model.performVisibilityAction(.keepVisible)
+    case "show": model.performVisibilityAction(.show)
+    case "separator":
+      model.native.reveal()
+      model.native.onExternalReveal?()
+    default: model.environmentChanged(NSWorkspace.didWakeNotification.rawValue)
+    }
+    let fresh = try #require(model.dropdownSelections.first)
+    #expect(fresh.item == original.item)
+    #expect(model.canActivate(original) == (event == "duplicateWake"))
+    #expect(model.canActivate(fresh))
+  }
+
+  @Test("Closing Dropdown retires the grid even before focus or while another operation is busy",
+    arguments: ["escape", "failedFocus", "busy", "reopened", "sizing"])
+  func abandonedDropdownSelection(_ event: String) throws {
+    let fixture = Fixture(boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let host = model.dropdownPresentation
+    let original = try #require(model.dropdownSelections(for: host).first)
+    if event != "failedFocus", event != "sizing" { model.dropdownOpened() }
+    try #require(model.canActivate(original))
+    if event == "busy" { model.busy = true }
+    if event == "sizing" { model.invalidateDropdownPresentation(host) }
+    else { model.dropdownClosed() }
+    model.busy = false
+    #expect(!model.canActivate(original))
+    #expect(model.dropdownSelections(for: host).isEmpty)
+    if event == "reopened" {
+      model.dropdownOpened()
+      model.dropdownClosed()
+    }
+    let next = model.dropdownPresentation
+    let fresh = try #require(model.dropdownSelections(for: next).first)
+    model.dropdownOpened()
+    model.invalidateDropdownPresentation(host)
+    #expect(model.dropdownShown && model.dropdownPresentation == next)
+    #expect(model.canActivate(fresh))
+    #expect(fresh.item == original.item)
+    #expect(!model.canActivate(original))
+    #expect(model.dropdownSelections(for: host).isEmpty)
+    #expect(model.layout == saved)
+  }
+
+  @Test("Stop during synchronous popover dismissal cancels the operation before it can start")
+  func stopWhileClosingDropdown() async throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner, boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    scanner.set(fixture.snapshot())
+    let model = fixture.model
+    let saved = model.layout
+    var started = false, cleaned = 0
+    model.closeDropdown = { [weak model] in
+      model?.dropdownClosed()
+      model?.performVisibilityAction(.stop)
+    }
+    model.runOperation(revealOnFailure: false, deactivateApp: false, cleanup: { cleaned += 1 }) {
+      started = true
+    }
+    try await waitUntil { !model.busy }
+    #expect(!started && cleaned == 1)
+    #expect(!model.concealed && !model.awaitingLayoutRecovery)
     #expect(model.layout == saved)
   }
 
   @Test("An exhausted background scan grants no input until the selected source is freshly verified",
     arguments: ["mirror", "budget", "mirrorHidden", "sibling", "stale", "denied"])
   func slowClickRevalidation(_ change: String) async throws {
-    let fixture = Fixture()
+    let fixture = Fixture(boundWindows: true)
     defer { fixture.close() }
     let model = fixture.model
     let item = try #require(model.dropdownItems.first)
@@ -323,7 +540,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("A retry cannot bypass permission, recovery, placement, or active-operation checks")
   func activationGates() throws {
-    let fixture = Fixture()
+    let fixture = Fixture(boundWindows: true)
     defer { fixture.close() }
     let model = fixture.model
     let item = try #require(model.dropdownItems.first)
@@ -351,7 +568,7 @@ struct ConcealmentRecoveryTests {
   func activationFollowsActiveRow(_ change: ActivationChange) async throws {
     let scanner = HeldConcealmentScanner()
     defer { scanner.release() }
-    let fixture = Fixture(scanner: scanner)
+    let fixture = Fixture(scanner: scanner, boundWindows: true)
     defer { fixture.close() }
     let model = fixture.model
     let item = try #require(model.liveItem(Fixture.hidden))
@@ -457,7 +674,7 @@ struct ConcealmentRecoveryTests {
     for _ in 0..<4 { #expect(!model.acceptScanStatus(incomplete)) }
     let retry = try #require(model.reapplyNotBefore)
 
-    try await fixture.waitForStableControls()
+    try await fixture.model.native.waitForStableControls()
     #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
     for _ in 0..<3 {
       #expect(await model.acceptLatest(fixture.snapshot()))
@@ -513,7 +730,7 @@ struct ConcealmentRecoveryTests {
     let saved = model.layout
     for _ in 0..<4 { _ = model.acceptScanStatus(fixture.snapshot(complete: false, windows: nil)) }
     let retry = try #require(model.reapplyNotBefore)
-    try await fixture.waitForStableControls()
+    try await fixture.model.native.waitForStableControls()
     let partial = TimeoutInventory.snapshot()
     #expect(await model.acceptLatest(partial))
     #expect(!model.scanComplete && !model.canEdit)
@@ -526,9 +743,13 @@ struct ConcealmentRecoveryTests {
     #expect(await model.acceptLatest(partial))
     #expect(model.takeLayoutRecovery(now: retry, inputIsIdle: true))
     #expect(!model.takeLayoutRecovery(now: retry, inputIsIdle: true))
-    let slow = try #require(model.liveItem("example.slow"))
+    let slow = try #require(model.items.first { $0.observation.bundleIdentifier == "example.slow" })
+    #expect(model.liveItem("example.slow") == nil)
+    #expect(model.status(for: SavedItem(id: "example.slow", placement: .dropdown)) == L("Protected — kept visible"))
     #expect(!model.isManageable(slow))
-    model.activate(slow)
+    #expect(!model.canActivate(slow))
+    #expect(!model.dropdownSelections.contains { $0.item == slow })
+    model.activate(.init(id: UUID(), item: slow))
     #expect(!model.busy)
     model.reveal()
     #expect(await model.acceptLatest(partial))
@@ -554,7 +775,7 @@ struct ConcealmentRecoveryTests {
     model.items = []
     model.scanComplete = false
     model.concealed = false
-    try await fixture.waitForStableControls()
+    try await fixture.model.native.waitForStableControls()
     let partial = TimeoutInventory.snapshot()
     #expect(await model.acceptLatest(partial))
     #expect(model.canApplyLayout && !model.canEdit)
@@ -577,6 +798,86 @@ struct ConcealmentRecoveryTests {
     #expect(model.concealed && model.layout == saved)
     model.reveal() // Cancel before the queued fixture operation can post input.
     try await waitUntil { !model.busy }
+  }
+
+  @Test("A layout scan superseded during discovery gets one replacement within the original deadline",
+    arguments: ["exit", "arriving", "offline", "unknown", "burst", "twice", "unrelated", "capacity"])
+  func supersededLayoutScan(_ change: String) async throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    model.busy = true
+    model.layout.items.append(SavedItem(id: "example.offline#ax:item", placement: .alwaysHidden))
+    let expected = model.layout.items
+    let fresh = fixture.snapshot()
+    let old = InventorySnapshot(capturedAt: Date(), permission: .granted,
+      items: IdentityAssessor().classify([boundSource("example.arriving", 201, 202, 1310, visible: true)]),
+      warnings: [], metrics: fresh.metrics)
+    var deadlines = [ContinuousClock.Instant]()
+    let unchanged = ["unrelated", "capacity"].contains(change)
+    do {
+      let accepted = try await model.readOperationInventory { deadline in
+        deadlines.append(deadline)
+        await Task.yield()
+        if deadlines.count == 2 && change != "twice" { return fresh }
+        switch change {
+        case "exit": model.runningApplicationsChanged(bundles: [Fixture.hidden])
+        case "offline": model.runningApplicationsChanged(bundles: ["example.offline"])
+        case "unknown": model.runningApplicationsChanged()
+        case "burst":
+          model.runningApplicationsChanged(bundles: ["example.arriving"])
+          model.runningApplicationsChanged(bundles: ["example.other"])
+        case "unrelated": model.runningApplicationsChanged(bundles: ["example.other"])
+        case "capacity": model.setRowCapacity(9)
+        default: model.runningApplicationsChanged(bundles: ["example.arriving"])
+        }
+        return old
+      }
+      #expect(change != "twice")
+      #expect(accepted == (unchanged ? old : fresh))
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(change == "twice" && !model.scanComplete)
+    }
+    #expect(deadlines.count == (unchanged ? 1 : 2))
+    #expect(deadlines.first == deadlines.last)
+    #expect(model.layout.items == expected)
+    if change == "capacity" { #expect(model.layout.rowCapacity == 9) }
+  }
+
+  @Test("A revoked grant wins over obsolete operation results and incomplete follow-up polls",
+    arguments: ["complete", "superseded", "timeout", "replacement", "partial"])
+  func revokedDuringLayoutScan(_ change: String) async throws {
+    final class Permission { var granted = true }
+    let access = Permission()
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil), currentPermission: { access.granted })
+    defer { fixture.close() }
+    let model = fixture.model
+    let original = model.layout
+    let scan = fixture.snapshot()
+    if change != "partial" {
+      model.busy = true
+      var attempts = 0
+      do {
+        _ = try await model.readOperationInventory { _ in
+          attempts += 1
+          if change == "replacement" && attempts == 1 {
+            model.runningApplicationsChanged()
+            return scan
+          }
+          if change == "superseded" { model.runningApplicationsChanged() }
+          access.granted = false
+          return change == "timeout" ? nil : scan
+        }
+        Issue.record("The scan allowed a placement after revocation")
+      } catch is AppError {}
+      #expect(attempts == (change == "replacement" ? 2 : 1))
+      #expect(!model.permissionGranted && !model.concealed)
+      model.busy = false
+    }
+    access.granted = false
+    _ = await model.acceptLatest(fixture.snapshot(complete: false))
+    #expect(!model.permissionGranted && !model.canApplyLayout && !model.concealed)
+    #expect(model.layout == original && model.pendingPlacementKeys.isEmpty)
   }
 
   @Test("An operation's own failed scan records the actual reveal without scheduling recovery",
@@ -714,9 +1015,10 @@ struct ConcealmentRecoveryTests {
     if reason == "userReveal" {
       model.reveal()
     } else {
-      model.validateConcealment { _ in reason == "identityReview" ? true : nil }
+      let start = ContinuousClock.now
+      model.validateConcealment(now: start) { _ in reason == "identityReview" ? true : nil }
       #expect(try await history.read().isEmpty)
-      model.validateConcealment { _ in reason == "identityReview" ? true : nil }
+      model.validateConcealment(now: start.advanced(by: .seconds(3))) { _ in reason == "identityReview" ? true : nil }
     }
     #expect(!model.concealed)
     #expect((model.reapplyNotBefore != nil) == (reason == "geometryUnavailable"))
@@ -862,6 +1164,36 @@ struct ConcealmentRecoveryTests {
     #expect(model.layout == saved && model.pendingPlacementKeys.isEmpty)
   }
 
+  @Test("Preparing a replacement process leaves the accepted native owner intact",
+    arguments: [Placement.dropdown, .alwaysHidden])
+  func stagesHiddenProcessUntilAcceptance(_ placement: Placement) {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    let key = "example.display-change"
+    let pid = ProcessInfo.processInfo.processIdentifier
+    func snapshot(_ process: Int32) -> InventorySnapshot {
+      let items = IdentityAssessor().classify([boundSource(key, process, 10, -1020, visible: false)])
+      let window = StatusWindowState(processIdentifier: process, windowIdentifier: 10,
+        frame: ItemFrame(x: -1020, y: 0, width: 32, height: 37), isOnscreen: false)
+      return InventorySnapshot(capturedAt: Date(), permission: .granted, items: items,
+        statusWindowRuntimeIDs: [10], statusWindows: [window], warnings: [],
+        metrics: ScanMetrics(durationMilliseconds: 1, inspectedApplicationCount: 1, sourceItemCount: 1))
+    }
+    model.layout.items = [SavedItem(id: key, placement: placement)]
+    model.accept(snapshot(pid))
+    let saved = model.layout
+    // The smoke fixture checks its original native binding after the callback.
+    // Discard the proposed replacement just as a cancelled inspection would.
+    #expect(model.native.verifyDisplayChangeBehavior(afterScreenChange: {
+      guard let pending = model.prepareInventory(snapshot(pid + 1), publishCompletion: false),
+        pending.proposedOwners == [key: pid + 1],
+        let current = model.prepareInventory(snapshot(pid), publishCompletion: false) else { return false }
+      return current.proposedOwners.isEmpty && model.liveItem(key)?.observation.processIdentifier == pid
+    }))
+    #expect(model.layout == saved && model.pendingPlacementKeys.isEmpty)
+  }
+
   @Test("Display recovery keeps a newly expanded native boundary before the model catches up")
   func screenChangesDuringNativeConcealment() {
     let fixture = Fixture()
@@ -877,6 +1209,274 @@ struct ConcealmentRecoveryTests {
       }
       return model.lastReveal == nil
     }))
+  }
+
+  @Test("A display interruption resumes only unverified clipped returns, in insertion order",
+    arguments: ["both", "landed", "mirror", "switchedMirror", "expiredMirror", "show"])
+  func interruptedClippedReturns(_ scenario: String) throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    // Cancel any queued task synchronously, before it can request native input.
+    defer { model.reveal(); fixture.close() }
+    let left = "example.bar", right = "example.right"
+    model.layout.items.append(SavedItem(id: right))
+    let saved = model.layout
+    let compact = IdentityAssessor().classify([
+      boundSource(left, 200, 20, 837, visible: false),
+      boundSource(right, 300, 30, 873, visible: false),
+    ])
+    model.items = compact
+    let pending = try NativeMenuBarController.validateConcealment(compact, allowedKeys: saved.hiddenKeys,
+      boundary: ItemFrame(x: 1131, y: 7.5, width: 2, height: 22),
+      safeFrame: ItemFrame(x: 956, y: -1, width: 772, height: 39),
+      displayFrame: ItemFrame(x: 0, y: 0, width: 1728, height: 1117),
+      statusWindows: compact.map { item in
+        StatusWindowState(processIdentifier: item.observation.processIdentifier,
+          windowIdentifier: item.observation.statusWindowIdentifier!, frame: item.observation.frame!, isOnscreen: false)
+      }, restoringClipped: [left, right])
+    try #require(pending.map(\.identity.persistentKey) == [right, left])
+    model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+    model.rememberInterruptedReturns(pending)
+    #expect(!model.acceptScanStatus(fixture.snapshot(complete: false)))
+    #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+    let landed = scenario == "landed"
+    let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
+      "200:0": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: false),
+      "300:0": .init(behindBoundary: false, isClipped: false, isVerifiedVisible: landed),
+    ], expandedBoundary: ItemFrame(x: -597, y: 7.5, width: 1730, height: 22))
+    var window: UInt32 = 30
+    func poll(mirror: Bool) {
+      let observed = IdentityAssessor().classify([
+        boundSource(left, 200, 20, -891, visible: false),
+        boundSource(right, 300, window, landed ? 1240 : -855, visible: landed),
+      ])
+      var windows = observed.map { item in
+        StatusWindowState(processIdentifier: item.observation.processIdentifier,
+          windowIdentifier: item.observation.statusWindowIdentifier!, frame: item.observation.frame!,
+          isOnscreen: item.observation.isOnscreen == true)
+      }
+      if mirror {
+        windows.append(StatusWindowState(processIdentifier: 300, windowIdentifier: 31,
+          frame: ItemFrame(x: 2700, y: -356, width: 32, height: 24), isOnscreen: true,
+          menuBarRow: ItemFrame(x: 1728, y: -356, width: 1728, height: 24)))
+      }
+      let prepared = AppModel.PreparedInventory(observed: observed, statusWindows: windows,
+        changes: AppModel.keyedChanges(from: model.items, to: observed),
+        known: Set(saved.items.map(\.id)), hidden: saved.hiddenKeys)
+      model.scanComplete = true
+      model.applyInventory(prepared, inspection: inspection)
+    }
+    if scenario == "switchedMirror" || scenario == "expiredMirror" {
+      model.dropdownOpened()
+      poll(mirror: false)
+      model.dropdownClosed()
+      model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+      if scenario == "switchedMirror" { window = 32 }
+    }
+    if ["mirror", "switchedMirror", "expiredMirror"].contains(scenario) {
+      poll(mirror: true)
+      #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+    }
+    if scenario == "expiredMirror" {
+      model.repairReturnedHiddenSources([], inspection: inspection, hidden: saved.hiddenKeys,
+        verifiedVisible: [], now: .distantFuture)
+      poll(mirror: false)
+      #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+      #expect(model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
+      #expect(model.offscreenMenuBarKeys == [left, right])
+      #expect(saved.items.filter { $0.placement == .menuBar }.allSatisfy { model.placementMismatch($0) })
+      #expect(model.layout == saved && model.reapplyNotBefore == nil)
+      return
+    }
+    if scenario == "show" { model.performVisibilityAction(.show) }
+    poll(mirror: false)
+    if scenario == "show" {
+      #expect(!model.concealed && model.pendingPlacementKeys.isEmpty)
+      #expect(model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
+    } else {
+      #expect(model.concealed && model.pendingPlacementKeys == [landed ? left : right])
+      #expect(model.diagnosticsReport().automaticPlacementBundles == [landed ? left : right])
+    }
+    #expect(model.layout == saved && model.reapplyNotBefore == nil)
+  }
+
+  @Test("A relaunched clipped item waits for the earlier insertion across a missing poll",
+    arguments: ["replaced", "relaunched", "sameWindow", "quit", "expired", "lateTimeout"])
+  func clippedReturnRelaunch(_ scenario: String) {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    // Cancel queued work before yielding to the native operation.
+    defer { model.reveal(); fixture.close() }
+    let left = "example.bar", middle = "example.middle", right = "example.right"
+    model.layout.items += [SavedItem(id: middle), SavedItem(id: right)]
+    let saved = model.layout
+    let a = boundSource(left, 200, 20, -927, visible: false)
+    let b = boundSource(middle, 300, 30, -891, visible: false)
+    let c = boundSource(right, 400, 40, -855, visible: false)
+    let replacement = boundSource(middle, 500, 50, -891, visible: false)
+    let mirror = StatusWindowState(processIdentifier: 400, windowIdentifier: 41,
+      frame: ItemFrame(x: 2700, y: -356, width: 32, height: 24), isOnscreen: true,
+      menuBarRow: ItemFrame(x: 1728, y: -356, width: 1728, height: 24))
+    let boundary = ItemFrame(x: -597, y: 7.5, width: 1730, height: 22)
+    func poll(_ current: RawSourceItemObservation?, waiting: Bool = true, landed: Bool = false) {
+      let last = landed ? boundSource(right, 400, 40, 1300, visible: true) : c
+      fixture.poll([a, current, last].compactMap { $0 }, extra: waiting ? [mirror] : [],
+        boundary: boundary, offscreenBehindBoundary: false)
+    }
+    model.items = IdentityAssessor().classify([a, b, c])
+    model.rememberInterruptedReturns(Array(model.items.reversed()))
+    poll(b)
+    if scenario == "lateTimeout" {
+      let landed = boundSource(right, 400, 40, 1300, visible: true)
+      fixture.poll([a, landed], boundary: boundary, offscreenBehindBoundary: false, protectedTimeout: true)
+      #expect(model.usingProtectedTimeouts && model.pendingPlacementKeys.isEmpty)
+      poll(replacement, waiting: false, landed: true)
+      #expect(model.pendingPlacementKeys == [middle])
+      #expect(model.layout == saved && model.concealed)
+      return
+    }
+    if scenario != "replaced" { poll(nil) }
+    let current = scenario == "quit" ? nil : (scenario == "sameWindow" ? b : replacement)
+    poll(current)
+    #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
+    if scenario == "expired" {
+      model.repairReturnedHiddenSources([], inspection: .init(setupMessage: nil, items: [:], expandedBoundary: boundary),
+        hidden: saved.hiddenKeys, verifiedVisible: [], now: .distantFuture)
+      poll(current, waiting: false)
+      #expect(model.pendingPlacementKeys.isEmpty && model.offscreenMenuBarKeys == [left, middle, right])
+      #expect(model.diagnosticsReport().hiddenSourceRepairs.isEmpty)
+    } else {
+      poll(current, waiting: false, landed: true)
+      #expect(model.pendingPlacementKeys == [scenario == "quit" ? left : middle])
+    }
+    #expect(model.layout == saved && model.concealed && model.reapplyNotBefore == nil)
+  }
+
+  @Test("A skipped clipped return follows edits to its slot until visibility or a placement change",
+    arguments: ["sameWindow", "relaunch", "visible", "hidden", "reorder", "undo", "redo"])
+  func skippedClippedReturn(_ scenario: String) throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    // Cancel synchronously before any queued task can request native input.
+    defer { model.reveal(); fixture.close() }
+    let left = "example.bar", middle = "example.middle", right = "example.right"
+    model.layout.items.insert(SavedItem(id: middle), at: 0) // Saved and physical orders differ.
+    model.layout.items.append(SavedItem(id: right))
+    var saved = model.layout
+    let a = boundSource(left, 200, 20, -927, visible: false)
+    let b = boundSource(middle, 300, 30, -891, visible: false)
+    let c = boundSource(right, 400, 40, 1300, visible: true)
+    let mirror = StatusWindowState(processIdentifier: 200, windowIdentifier: 21,
+      frame: ItemFrame(x: 2700, y: -356, width: 32, height: 24), isOnscreen: true,
+      menuBarRow: ItemFrame(x: 1728, y: -356, width: 1728, height: 24))
+    model.items = IdentityAssessor().classify([a, b, c])
+    let remaining = Array(model.items.prefix(2).reversed())
+    try #require(remaining.compactMap(\.identity.persistentKey) == [middle, left])
+    model.rememberInterruptedReturns(remaining)
+    // The middle owner disappears on its turn. A mirror defers the left insertion.
+    fixture.poll([a, c], extra: [mirror], offscreenBehindBoundary: false)
+    try #require(model.concealed && model.pendingPlacementKeys.isEmpty)
+    let landed = boundSource(left, 200, 20, 1220, visible: true)
+    fixture.poll([landed, c], offscreenBehindBoundary: false)
+    if ["reorder", "undo", "redo"].contains(scenario) {
+      // Only the offline slot changes. Neither live neighbour should move.
+      let order = [left, middle, right]
+      model.undoManager.groupsByEvent = false
+      model.undoManager.beginUndoGrouping()
+      model.setOrder(order, undoable: true)
+      model.undoManager.endUndoGrouping()
+      if scenario != "reorder" { model.undoManager.undo() }
+      if scenario == "redo" { model.undoManager.redo() }
+      if scenario != "undo" { saved = try #require(saved.reordering(order)) }
+      try #require(!model.busy && model.pendingMenuBarOrder == nil && model.layout == saved)
+    }
+    if scenario == "hidden" { model.setPlacement(middle, .alwaysHidden) }
+    if scenario == "visible" {
+      fixture.poll([landed, boundSource(middle, 300, 30, 1260, visible: true), c])
+      fixture.poll([landed, c])
+    }
+    let late = scenario == "relaunch" ? boundSource(middle, 500, 50, -891, visible: false) : b
+    fixture.poll([landed, late, c], offscreenBehindBoundary: false)
+    #expect(model.concealed && model.reapplyNotBefore == nil)
+    if scenario == "hidden" {
+      #expect(model.layout.hiddenKeys.contains(middle) && model.pendingPlacementKeys.isEmpty)
+      return
+    }
+    #expect(model.pendingPlacementKeys == [middle] && model.layout == saved)
+    let placement = try #require(model.pendingVisiblePlacements[middle])
+    switch placement {
+    case .afterClippedPeers(let peers):
+      #expect(scenario != "visible")
+      #expect(peers == (scenario == "undo" ? [] : [left]))
+    case .leftmost: #expect(scenario == "visible")
+    default: Issue.record("Unexpected destination for the late return")
+    }
+  }
+
+  @Test("Undo preserves two skipped slots while a returning icon has a visible copy",
+    arguments: ["dropdown", "alwaysHidden", "forget", "redo", "successor", "reveal", "unknownRow"])
+  func pairedClippedReturn(_ scenario: String) throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    // Cancel any queued return before yielding to its native operation.
+    defer { model.reveal(); fixture.close() }
+    let left = "example.bar", middle = "example.middle", right = "example.right"
+    model.layout.items += [SavedItem(id: middle), SavedItem(id: right)]
+    let saved = model.layout
+    let a = boundSource(left, 200, 20, -927, visible: false)
+    let b = boundSource(middle, 300, 30, -891, visible: false)
+    let c = boundSource(right, 400, 40, -855, visible: false)
+    func mirror(_ pid: Int32, _ id: UInt32, measured: Bool = true) -> StatusWindowState {
+      StatusWindowState(processIdentifier: pid, windowIdentifier: id,
+        frame: ItemFrame(x: 2700, y: -356, width: 32, height: 24), isOnscreen: true,
+        menuBarRow: measured ? ItemFrame(x: 1728, y: -356, width: 1728, height: 24) : nil)
+    }
+    model.items = IdentityAssessor().classify([a, b, c])
+    model.rememberInterruptedReturns(Array(model.items.reversed()))
+    fixture.poll([a], extra: [mirror(200, 21)], offscreenBehindBoundary: false)
+    let landed = boundSource(left, 200, 20, 1220, visible: true)
+    fixture.poll([landed], offscreenBehindBoundary: false)
+    try #require(model.canEdit && model.concealed)
+
+    model.undoManager.groupsByEvent = false
+    model.undoManager.beginUndoGrouping()
+    if scenario == "forget" { model.forget(middle) }
+    else { model.setPlacement(middle, scenario == "dropdown" ? .dropdown : .alwaysHidden) }
+    model.undoManager.endUndoGrouping()
+    try #require(model.layout != saved)
+    if scenario == "reveal" {
+      model.reveal()
+      model.concealed = true // A new expansion cannot inherit the old positions.
+    }
+    let successor = scenario == "successor"
+    let incoming = successor ? c : b
+    let key = successor ? right : middle
+    let copy = successor ? mirror(400, 41) : mirror(300, 31, measured: scenario != "unknownRow")
+    if successor {
+      fixture.poll([landed, c], extra: [copy], offscreenBehindBoundary: false, protectedTimeout: true)
+      try #require(model.usingProtectedTimeouts && model.concealed && model.pendingPlacementKeys.isEmpty)
+    }
+    model.undoManager.undo()
+    if scenario == "redo" { model.undoManager.redo(); model.undoManager.undo() }
+    try #require(model.layout == saved && !model.busy)
+    if scenario != "reveal" {
+      fixture.poll([landed, incoming], extra: [copy], offscreenBehindBoundary: false)
+      #expect(model.pendingPlacementKeys.isEmpty)
+      if scenario == "unknownRow" {
+        #expect(!model.concealed && model.reapplyNotBefore != nil)
+        return
+      }
+      try #require(model.concealed && model.reapplyNotBefore == nil)
+    }
+    fixture.poll([landed, incoming], offscreenBehindBoundary: false)
+    #expect(model.pendingPlacementKeys == [key] && model.layout == saved && model.concealed)
+    switch model.pendingVisiblePlacements[key] {
+    case .afterClippedPeers(let peers):
+      #expect(scenario != "reveal")
+      #expect(peers == (successor ? [left, middle] : [left]))
+    case .leftmost: #expect(scenario == "reveal")
+    default: Issue.record("Missing or unexpected destination for the late return")
+    }
   }
 
   @Test("Display changes preserve concealment through incomplete scans with recreated mirror windows")
@@ -925,8 +1525,9 @@ struct ConcealmentRecoveryTests {
     #expect(model.acceptScanStatus(fixture.snapshot()))
     model.validateConcealment { $0.identity.persistentKey == Fixture.hidden }
     #expect(model.concealed && model.canEdit)
-    model.validateConcealment { _ in nil }
-    model.validateConcealment { _ in nil }
+    let start = ContinuousClock.now
+    model.validateConcealment(now: start) { _ in nil }
+    model.validateConcealment(now: start.advanced(by: .seconds(3))) { _ in nil }
     #expect(!model.concealed)
     #expect(model.lastReveal?.reason == .geometryUnavailable)
   }
@@ -1252,7 +1853,7 @@ struct ConcealmentRecoveryTests {
   private func beginSlowScan(_ fixture: Fixture, scanner: HeldConcealmentScanner,
     metadata: HeldSourceMetadata) async throws {
     fixture.model.reveal()
-    try await fixture.waitForStableControls()
+    try await fixture.model.native.waitForStableControls()
     let baseline = fixture.snapshot()
     fixture.model.accept(baseline)
     fixture.model.concealed = true
@@ -1494,6 +2095,113 @@ struct ConcealmentRecoveryTests {
     poll(nil, visible: false)
     #expect(!model.placementMismatch(saved))
     #expect(model.status(for: saved) == L("Hidden — available in dropdown"))
+  }
+
+  @Test("Retry for an unresolved visible mirror only refreshes the divider",
+    arguments: [Placement.dropdown, .alwaysHidden])
+  func alignedMirrorRetry(_ placement: Placement) throws {
+    let scanner = HeldConcealmentScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner)
+    let model = fixture.model
+    defer { model.reveal(); fixture.close() }
+    model.layout.place(Fixture.hidden, in: placement)
+    let saved = model.layout
+    let target = try #require(saved.items.first { $0.id == Fixture.hidden })
+    let primary = boundSource(Fixture.hidden, 100, 100, -1020, visible: false)
+    let copy = RawSourceItemObservation(runtimeID: "100:window:102", processIdentifier: 100,
+      bundleIdentifier: Fixture.hidden, applicationName: nil, role: "UnverifiedStatusWindow",
+      frame: ItemFrame(x: 1830, y: 6.5, width: 32, height: 24), actions: [],
+      metadata: LiveAccessibilityMetadata(), observedOrder: 1, isOnscreen: true, statusWindowIdentifier: 102)
+    let row = ItemFrame(x: 1728, y: 0, width: 1920, height: 37)
+    let observed = IdentityAssessor().classify([primary, copy])
+    model.items = observed
+    scanner.set(fixture.snapshot())
+    let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
+      primary.runtimeID: .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
+      copy.runtimeID: .init(behindBoundary: false, isClipped: false, isVerifiedVisible: false),
+    ], expandedBoundary: ItemFrame(x: -790, y: 7.5, width: 1922, height: 22))
+    for measurement in [row, nil] {
+      let windows = [StatusWindowState(processIdentifier: 100, windowIdentifier: 100,
+        frame: ItemFrame(x: -1020, y: 0, width: 32, height: 37), isOnscreen: false),
+        StatusWindowState(processIdentifier: 100, windowIdentifier: 102,
+          frame: ItemFrame(x: 1830, y: 0, width: 32, height: 37), isOnscreen: true, menuBarRow: measurement)]
+      model.applyInventory(.init(observed: observed, statusWindows: windows, changes: [],
+        known: Set(saved.items.map(\.id)), hidden: saved.hiddenKeys), inspection: inspection)
+      #expect(model.placementMismatch(target))
+      #expect(model.status(for: target) == L("Currently in Menu Bar — retry placement"))
+    }
+    try #require(model.canEditPlacement(target.id))
+    model.retryPlacement(target.id)
+    #expect(model.concealed && !model.busy && model.pendingPlacementKeys.isEmpty)
+    #expect(model.layout == saved && model.lastReveal == nil)
+  }
+
+  @Test("Overlapping status windows cannot displace a hidden app before its AX item returns",
+    arguments: [Placement.dropdown, .alwaysHidden])
+  func unverifiedRelaunch(_ placement: Placement) throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    defer { model.reveal(); fixture.close() }
+    let key = Fixture.hidden
+    model.layout.place(key, in: placement)
+    let saved = model.layout
+    let peer = boundSource("example.bar", 101, 101, 1300, visible: true)
+    fixture.poll([boundSource(key, 100, 100, -1020, visible: false), peer])
+    let original = try #require(model.liveItem(key))
+    func window(_ pid: Int32, x: Double) -> RawSourceItemObservation {
+      RawSourceItemObservation(runtimeID: "\(pid):window:\(pid)", processIdentifier: pid,
+        bundleIdentifier: key, applicationName: nil, role: "UnverifiedStatusWindow",
+        frame: ItemFrame(x: x, y: 6.5, width: 32, height: 24), actions: [],
+        metadata: LiveAccessibilityMetadata(), observedOrder: Int(pid - 200),
+        isOnscreen: true, statusWindowIdentifier: UInt32(pid))
+    }
+    let first = window(200, x: 1200)
+    for obstacles in [[first, window(201, x: 1240)], [first]] {
+      fixture.poll(obstacles + [peer])
+      #expect(model.concealed && model.lastReveal == nil)
+      #expect(model.liveItem(key) == nil && !model.canActivate(original))
+      #expect(model.pendingPlacementKeys.isEmpty && model.layout == saved)
+    }
+    fixture.poll([boundSource(key, 200, 200, 1200, visible: true), peer])
+    #expect(model.concealed && model.lastReveal == nil)
+    #expect(model.pendingPlacementKeys == [key] && model.layout == saved)
+    #expect(model.liveItem(key)?.observation.processIdentifier == 200)
+  }
+
+  @Test("A sibling returning after an offscreen gap stops recovery before inheriting a singleton",
+    arguments: [Placement.dropdown, .alwaysHidden])
+  func offscreenSiblingRecovery(_ placement: Placement) throws {
+    let fixture = Fixture(diagnosticHistory: DiagnosticHistory(url: nil))
+    let model = fixture.model
+    defer { model.reveal(); fixture.close() }
+    let owner = Fixture.hidden
+    model.layout.place(owner, in: placement)
+    model.layout.items += [SavedItem(id: "\(owner)#ax:first"), SavedItem(id: "\(owner)#ax:second")]
+    let saved = model.layout
+    func sibling(_ index: Int) -> RawSourceItemObservation {
+      RawSourceItemObservation(runtimeID: "100:\(index)", processIdentifier: 100, bundleIdentifier: owner,
+        applicationName: nil, role: "AXMenuBarItem",
+        frame: ItemFrame(x: 1200 + Double(index) * 40, y: 6.5, width: 32, height: 24), actions: ["AXPress"],
+        metadata: LiveAccessibilityMetadata(identifierCandidate: index == 0 ? "first" : "second"),
+        observedOrder: index, isOnscreen: true, statusWindowIdentifier: UInt32(10 + index))
+    }
+    let peer = boundSource("example.bar", 101, 101, 1300, visible: true)
+    fixture.poll([sibling(0), sibling(1), peer])
+    fixture.poll([peer], extra: [StatusWindowState(processIdentifier: 100, windowIdentifier: 11,
+      frame: ItemFrame(x: -960, y: 0, width: 32, height: 37), isOnscreen: false)])
+    fixture.poll([peer])
+    try #require(model.concealed && model.lastReveal == nil && model.liveItem(owner) == nil)
+    model.environmentChanged("fixture")
+    try #require(model.reapplyNotBefore != nil)
+    let returned = IdentityAssessor().classify([sibling(1), peer])
+    let windows = returned.map { StatusWindowState(processIdentifier: $0.observation.processIdentifier,
+      windowIdentifier: $0.observation.statusWindowIdentifier!, frame: $0.observation.frame!, isOnscreen: true) }
+    model.accept(InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
+      items: returned, statusWindows: windows, warnings: [],
+      metrics: ScanMetrics(durationMilliseconds: 1, inspectedApplicationCount: 2, sourceItemCount: 2)))
+    #expect(model.lastReveal?.reason == .identityReview && model.reapplyNotBefore == nil)
+    #expect(model.pendingPlacementKeys.isEmpty && model.layout == saved)
   }
 
   @Test("A visible hidden-app restart queues only that source without revealing other icons")
@@ -1794,7 +2502,7 @@ struct ConcealmentRecoveryTests {
     #expect(model.layout == saved)
   }
 
-  @Test("Two scans with unknown geometry reveal temporarily and retain saved-layout recovery")
+  @Test("A burst of missing row geometry waits for a settled scan before temporary recovery")
   func unknownGeometryRecovers() throws {
     let fixture = Fixture()
     defer { fixture.close() }
@@ -1802,13 +2510,19 @@ struct ConcealmentRecoveryTests {
     let saved = model.layout
 
     var reads = 0
-    model.validateConcealment { _ in reads += 1; return nil }
+    let start = ContinuousClock.now
+    model.validateConcealment(now: start) { _ in reads += 1; return nil }
     #expect(model.concealed)
     #expect(model.reapplyNotBefore == nil)
     #expect(reads == model.items.count)
 
+    for delay in [103, 243, 499] {
+      #expect(model.acceptScanStatus(fixture.snapshot()))
+      model.validateConcealment(now: start.advanced(by: .milliseconds(delay))) { _ in nil }
+      #expect(model.concealed && !model.canApplyLayout && model.reapplyNotBefore == nil)
+    }
     let beforeReveal = Date()
-    model.validateConcealment { _ in nil }
+    model.validateConcealment(now: start.advanced(by: .milliseconds(500))) { _ in nil }
     #expect(!model.concealed)
     let retry = try #require(model.reapplyNotBefore)
     #expect(retry >= beforeReveal.addingTimeInterval(3))
@@ -1938,6 +2652,22 @@ struct ConcealmentRecoveryTests {
   }
 }
 
+extension NativeMenuBarController {
+  // AppKit still creates and removes mirrored launcher windows after the fixture
+  // hides its controls. Settle them before testing an unrelated inventory change.
+  func waitForStableControls() async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while true {
+      try await Task.sleep(for: .milliseconds(50))
+      switch await inspectLatest([]) {
+      case .success: return
+      case .failure(let failure):
+        guard failure.refusal == .environmentChanged, ContinuousClock.now < deadline else { throw failure }
+      }
+    }
+  }
+}
+
 @MainActor
 private final class Fixture {
   static let hidden = "example.hidden"
@@ -1947,7 +2677,8 @@ private final class Fixture {
   private let previousPreferences: [String: Any]
 
   func poll(_ sources: [RawSourceItemObservation], extra: [StatusWindowState] = [], missingBinding: Bool = false,
-    boundary: ItemFrame = ItemFrame(x: -790, y: 7.5, width: 1922, height: 22)) {
+    boundary: ItemFrame = ItemFrame(x: -790, y: 7.5, width: 1922, height: 22),
+    offscreenBehindBoundary: Bool = true, protectedTimeout: Bool = false) {
     let observed = IdentityAssessor().classify(sources)
     var windows = sources.map {
       StatusWindowState(processIdentifier: $0.processIdentifier, windowIdentifier: $0.statusWindowIdentifier!,
@@ -1960,25 +2691,12 @@ private final class Fixture {
     var states = [String: NativeMenuBarController.ItemInspection]()
     for source in sources {
       let visible = source.isOnscreen == true
-      states[source.runtimeID] = .init(behindBoundary: !visible, isClipped: !visible && source.frame!.x >= 0,
-        isVerifiedVisible: visible)
+      states[source.runtimeID] = .init(behindBoundary: !visible && offscreenBehindBoundary,
+        isClipped: !visible && source.frame!.x >= 0, isVerifiedVisible: visible)
     }
-    model.scanComplete = true
+    if protectedTimeout { #expect(model.acceptScanStatus(TimeoutInventory.snapshot())) }
+    else { model.scanComplete = true }
     model.applyInventory(prepared, inspection: .init(setupMessage: nil, items: states, expandedBoundary: boundary))
-  }
-
-  // AppKit still creates and removes mirrored launcher windows after the fixture
-  // hides its controls. Settle them before testing an unrelated inventory change.
-  func waitForStableControls() async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while true {
-      try await Task.sleep(for: .milliseconds(50))
-      switch await model.native.inspectLatest([]) {
-      case .success: return
-      case .failure(let failure):
-        guard failure.refusal == .environmentChanged, ContinuousClock.now < deadline else { throw failure }
-      }
-    }
   }
 
   var windows: [StatusWindowState] {
@@ -2003,7 +2721,7 @@ private final class Fixture {
         sourceItemCount: complete ? model.items.count : 0))
   }
 
-  init(scanner: any InventoryScanning = AccessibilityInventoryScanner(),
+  init(scanner: any InventoryScanning = AccessibilityInventoryScanner(), boundWindows: Bool = false,
     diagnosticHistory: DiagnosticHistory = .shared,
     sourceStatusSnapshot: @escaping @Sendable () -> [StatusWindowState]? = AccessibilityInventoryScanner.sourceStatusSnapshot,
     currentPermission: @escaping @MainActor () -> Bool = { true }) {
@@ -2031,7 +2749,7 @@ private final class Fixture {
         bundleIdentifier: saved.id, applicationName: saved.id, role: "AXMenuBarItem",
         frame: ItemFrame(x: index == 0 ? -100 : 1200, y: 6, width: 24, height: 24),
         actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
-        isOnscreen: index != 0)
+        isOnscreen: index != 0, statusWindowIdentifier: boundWindows ? UInt32(100 + index) : nil)
     })
     model.concealed = true
   }

@@ -29,6 +29,7 @@ struct DiagnosticsReport: Equatable {
   var screenRecordingGranted = false
   var proxyGlyphsEnabled = false
   var lastReveal: Event?
+  var recoveryStatus: String?
   var reapplyNotBefore: Date?
   var recoveringLayout = false
   var busy = false
@@ -74,7 +75,7 @@ struct DiagnosticsReport: Equatable {
     Last reveal/recovery at: \(timestamp(lastReveal?.timestamp))
     Last failure: \(lastReveal?.failure ?? "none")
     Affected sources: \(bundles(lastReveal?.affectedBundles ?? []))
-    reapplyNotBefore: \(timestamp(reapplyNotBefore))
+    \(recoveryStatus.map { "Saved layout state: \($0)\n" } ?? "")reapplyNotBefore: \(timestamp(reapplyNotBefore))
     recoveringLayout: \(recoveringLayout)
     busy: \(busy)
     scanning: \(scanning)
