@@ -2671,9 +2671,7 @@ extension NativeMenuBarController {
 private final class Fixture {
   static let hidden = "example.hidden"
   let model: AppModel
-  private let launcher: NSStatusItem
-  private let preferenceKeys: [String]
-  private let previousPreferences: [String: Any]
+  private let controls: StatusBarFixture
 
   func poll(_ sources: [RawSourceItemObservation], extra: [StatusWindowState] = [], missingBinding: Bool = false,
     boundary: ItemFrame = ItemFrame(x: -790, y: 7.5, width: 1922, height: 22),
@@ -2724,22 +2722,12 @@ private final class Fixture {
     diagnosticHistory: DiagnosticHistory = .shared,
     sourceStatusSnapshot: @escaping @Sendable () -> [StatusWindowState]? = AccessibilityInventoryScanner.sourceStatusSnapshot,
     currentPermission: @escaping @MainActor () -> Bool = { true }) {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    preferenceKeys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let defaults = UserDefaults.standard
-    previousPreferences = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    model = AppModel(native: NativeMenuBarController(launcher: launcher), store: nil,
+    controls = StatusBarFixture()
+    model = AppModel(native: controls.native, store: nil,
       currentAccessibilityPermission: currentPermission, inventoryScanner: scanner,
       diagnosticHistory: diagnosticHistory,
       sourceStatusSnapshot: sourceStatusSnapshot)
-    launcher.isVisible = false
+    controls.launcher.isVisible = false
     model.permissionGranted = true
     model.scanComplete = true
     model.layout.items = [SavedItem(id: Self.hidden, placement: .dropdown), SavedItem(id: "example.bar")]
@@ -2754,14 +2742,7 @@ private final class Fixture {
   }
 
   func close() {
-    model.stop()
-    NativeMenuBarController.removePreservingPosition(launcher)
-    let defaults = UserDefaults.standard
-    for key in preferenceKeys {
-      if let value = previousPreferences[key] { defaults.set(value, forKey: key) }
-      else { defaults.removeObject(forKey: key) }
-    }
-    defaults.synchronize()
+    controls.close(stopping: model)
   }
 }
 

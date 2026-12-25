@@ -13,31 +13,10 @@ struct ScrollPerformanceTests {
   // Measures synchronous work and main-loop scheduling gaps, not display FPS. No native input is posted.
   @Test("Measure Settings scrolling concurrently with background inventory inspection")
   func settingsScroll() async throws {
-    for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
-      try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before creating the isolated visible test controls.")
-    }
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let defaults = UserDefaults.standard
-    let keys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let previous = Dictionary(uniqueKeysWithValues: keys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    let launcher = NSStatusBar.system.statusItem(withLength: 24)
-    let native = NativeMenuBarController(launcher: launcher)
-    native.reveal(keepBoundaryVisible: true)
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-      for key in keys {
-        if let value = previous[key] { defaults.set(value, forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-      }
-      defaults.synchronize()
-    }
+    try StatusBarFixture.requireAppClosed()
+    let controls = StatusBarFixture(length: 24)
+    controls.native.reveal(keepBoundaryVisible: true)
+    defer { controls.close() }
 
     let bundles = installedBundles()
     let observations = (0..<30).map { index in
@@ -50,7 +29,7 @@ struct ScrollPerformanceTests {
         observedOrder: index)
     }
     let inventory = IdentityAssessor().classify(observations)
-    let model = AppModel(native: native, store: nil, currentAccessibilityPermission: { true })
+    let model = AppModel(native: controls.native, store: nil, currentAccessibilityPermission: { true })
     model.permissionGranted = true
     model.scanComplete = true
     model.layout = SavedLayout(rowCapacity: 9, items: inventory.enumerated().compactMap { index, item in

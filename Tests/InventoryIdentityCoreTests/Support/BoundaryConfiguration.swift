@@ -1,7 +1,5 @@
 import Foundation
 
-import InventoryIdentityCore
-
 struct BoundaryConfiguration: Equatable, Sendable {
   static let defaultExpandedWidth = 400.0
   static let allowedExpandedWidth = 80.0...2_000.0
@@ -60,62 +58,31 @@ struct BoundaryConfiguration: Equatable, Sendable {
   }
 
   init(arguments: [String]) throws {
-    var arguments = Array(arguments.dropFirst())
-    var expandedWidth = Self.defaultExpandedWidth
-    var targetBundleIdentifier: String?
-    var executeCorrection = false
-    var pollingInterval = Self.defaultPollingInterval
+    var options = arguments.dropFirst().makeIterator()
+    var width = Self.defaultExpandedWidth
+    var interval = Self.defaultPollingInterval
+    var target: String?
+    var execute = false
 
-    while !arguments.isEmpty {
-      let option = arguments.removeFirst()
+    func number(_ option: String) throws -> Double {
+      guard let raw = options.next(), let value = Double(raw) else {
+        throw BoundaryConfigurationError("\(option) requires a numeric value.")
+      }
+      return value
+    }
+    while let option = options.next() {
       switch option {
-      case "--expanded-width":
-        guard
-          let rawValue = arguments.first,
-          let value = Double(rawValue)
-        else {
-          throw BoundaryConfigurationError(
-            "--expanded-width requires a numeric value."
-          )
-        }
-        arguments.removeFirst()
-        expandedWidth = value
-
+      case "--expanded-width": width = try number(option)
+      case "--poll-interval": interval = try number(option)
+      case "--execute-correction": execute = true
       case "--target-bundle-id":
-        guard let value = arguments.first else {
-          throw BoundaryConfigurationError(
-            "--target-bundle-id requires a value."
-          )
-        }
-        arguments.removeFirst()
-        targetBundleIdentifier = value
-
-      case "--execute-correction":
-        executeCorrection = true
-
-      case "--poll-interval":
-        guard
-          let rawValue = arguments.first,
-          let value = Double(rawValue)
-        else {
-          throw BoundaryConfigurationError(
-            "--poll-interval requires a numeric value."
-          )
-        }
-        arguments.removeFirst()
-        pollingInterval = value
-
-      default:
-        throw BoundaryConfigurationError("Unknown option: \(option)")
+        guard let value = options.next() else { throw BoundaryConfigurationError("\(option) requires a value.") }
+        target = value
+      default: throw BoundaryConfigurationError("Unknown option: \(option)")
       }
     }
-
-    try self.init(
-      expandedWidth: expandedWidth,
-      targetBundleIdentifier: targetBundleIdentifier,
-      executeCorrection: executeCorrection,
-      pollingInterval: pollingInterval
-    )
+    try self.init(expandedWidth: width, targetBundleIdentifier: target,
+      executeCorrection: execute, pollingInterval: interval)
   }
 }
 

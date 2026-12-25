@@ -10,20 +10,14 @@ struct DetailReorderTests {
   @Test("Crossing rows edits a local draft, then saves once with one Undo",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
   func doesNotSaveDuringDrag() throws {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    let native = NativeMenuBarController(launcher: launcher)
-    defer {
-      native.remove()
-      NSStatusBar.system.removeStatusItem(launcher)
-    }
+    let controls = StatusBarFixture()
+    defer { controls.close() }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = LayoutStore(url: directory.appendingPathComponent("layout.json"))
     let original = SavedLayout(items: (0..<24).map { SavedItem(id: "example.app\($0)") })
     try store.save(original)
-    let model = AppModel(native: native, store: store)
+    let model = AppModel(native: controls.native, store: store)
     model.permissionGranted = true
     model.scanComplete = true
     model.undoManager.groupsByEvent = false

@@ -477,22 +477,10 @@ private final class Fixture {
   let model: AppModel
   let recorder = OrderRecorder()
   let store: LayoutStore
-  private let launcher: NSStatusItem
-  private let native: NativeMenuBarController
+  private let controls: StatusBarFixture
   private let directory: URL
-  private let preferenceKeys: [String]
-  private let previousPreferences: [String: Any]
 
   init(restoreLayout: Bool = false) throws {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    preferenceKeys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let defaults = UserDefaults.standard
-    previousPreferences = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
     directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     store = LayoutStore(url: directory.appendingPathComponent("layout.json"))
     var layout = SavedLayout(items: [
@@ -505,14 +493,12 @@ private final class Fixture {
       layout.items.insert(SavedItem(id: Self.dropdownSecond, placement: .alwaysHidden), at: 0)
     }
     try store.save(layout)
-    launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    native = NativeMenuBarController(launcher: launcher)
+    controls = StatusBarFixture()
     let recorder = recorder
-    model = AppModel(native: native, store: store, applyMenuBarOrder: { try await recorder.apply($0) })
+    model = AppModel(native: controls.native, store: store, applyMenuBarOrder: { try await recorder.apply($0) })
     recorder.model = model
-    let onReveal = native.onReveal
-    native.onReveal = { recorder.reveals += 1; onReveal?() }
+    let onReveal = controls.native.onReveal
+    controls.native.onReveal = { recorder.reveals += 1; onReveal?() }
     model.permissionGranted = true
     model.scanComplete = true
     model.undoManager.groupsByEvent = false
@@ -543,18 +529,11 @@ private final class Fixture {
   }
 
   func notifyExternalReveal() {
-    native.onExternalReveal?()
+    controls.native.onExternalReveal?()
   }
 
   func close() {
-    model.stop()
-    NativeMenuBarController.removePreservingPosition(launcher)
-    let defaults = UserDefaults.standard
-    for key in preferenceKeys {
-      if let value = previousPreferences[key] { defaults.set(value, forKey: key) }
-      else { defaults.removeObject(forKey: key) }
-    }
-    defaults.synchronize()
+    controls.close(stopping: model)
     try? FileManager.default.removeItem(at: directory)
   }
 }

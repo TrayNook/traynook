@@ -9,27 +9,9 @@ import Testing
 struct DisplayChangeTests {
   @Test("A screen notification does not reveal or remove the native boundary")
   func screenNotificationPreservesBoundary() {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let preferenceKeys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let defaults = UserDefaults.standard
-    let previousPreferences = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    let launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    let native = NativeMenuBarController(launcher: launcher)
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-      for key in preferenceKeys {
-        if let value = previousPreferences[key] { defaults.set(value, forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-      }
-      defaults.synchronize()
-    }
+    let controls = StatusBarFixture()
+    let native = controls.native
+    defer { controls.close() }
     #expect(native.verifyDisplayChangeBehavior(),
       "An expanded boundary, selected handoff, and invalidated operation must survive screen changes.")
     native.reveal(keepBoundaryVisible: true)

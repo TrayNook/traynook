@@ -302,24 +302,11 @@ struct DragRenderingTests {
 @MainActor
 final class PreviewFixture {
   let model: AppModel
-  private let launcher: NSStatusItem
-  private let native: NativeMenuBarController
-  private let keys: [String]
-  private let previous: [String: Any]
+  private let controls: StatusBarFixture
 
   init() {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let defaults = UserDefaults.standard
-    keys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)", "NSStatusItem VisibleCC \(name)"]
-    }
-    previous = Dictionary(uniqueKeysWithValues: keys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    native = NativeMenuBarController(launcher: launcher)
-    model = AppModel(native: native, store: nil)
+    controls = StatusBarFixture()
+    model = AppModel(native: controls.native, store: nil)
     model.permissionGranted = true
     model.scanComplete = true
     model.layout = SavedLayout(rowCapacity: 10, items: (0..<24).map {
@@ -335,14 +322,7 @@ final class PreviewFixture {
   }
 
   func close() {
-    native.remove()
-    NativeMenuBarController.removePreservingPosition(launcher)
-    let defaults = UserDefaults.standard
-    for key in keys {
-      if let value = previous[key] { defaults.set(value, forKey: key) }
-      else { defaults.removeObject(forKey: key) }
-    }
-    defaults.synchronize()
+    controls.close()
   }
 }
 

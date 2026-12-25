@@ -1762,28 +1762,9 @@ struct AppModelInventoryTests {
   @Test("Live lookup follows inventory mutations and excludes duplicate or ambiguous identities",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
   func liveLookupTracksInventory() throws {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let defaults = UserDefaults.standard
-    let preferenceKeys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let previous = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    let launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    let native = NativeMenuBarController(launcher: launcher)
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-      for key in preferenceKeys {
-        if let value = previous[key] { defaults.set(value, forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-      }
-      defaults.synchronize()
-    }
-    let model = AppModel(native: native, store: nil)
+    let controls = StatusBarFixture()
+    defer { controls.close() }
+    let model = AppModel(native: controls.native, store: nil)
     let assessor = IdentityAssessor()
     let original = try #require(assessor.classify([item(window: 1)]).first)
     let replacement = try #require(assessor.classify([item(pid: 20, window: 2)]).first)

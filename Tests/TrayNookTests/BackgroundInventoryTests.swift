@@ -366,38 +366,23 @@ private final class InventoryFixture {
   let model: AppModel
   let history: DiagnosticHistory
   private let historyDirectory: URL
-  private let launcher: NSStatusItem
-  private let preferenceKeys: [String]
-  private let previousPreferences: [String: Any]
+  private let controls: StatusBarFixture
 
   init(metadataTimeout: Duration = WindowMetadataReader.defaultReadTimeout,
     sourceWindows: [WindowMetadata] = [],
     sourceStatusSnapshot: @escaping @Sendable () -> [StatusWindowState]? = { nil }) async throws {
-    for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
-      try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before creating the isolated inventory test controls.")
-    }
-    NSApplication.shared.setActivationPolicy(.accessory)
-    preferenceKeys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let defaults = UserDefaults.standard
-    previousPreferences = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    launcher = NSStatusBar.system.statusItem(withLength: 24)
-    let native = NativeMenuBarController(launcher: launcher,
+    try StatusBarFixture.requireAppClosed()
+    controls = StatusBarFixture(length: 24,
       metadataReader: WindowMetadataReader(timeout: metadataTimeout) { [load] ids in
         let sourceIDs = Set(sourceWindows.map(\.id))
         return load.read(ids.filter { !sourceIDs.contains($0) }) + sourceWindows.filter { ids.contains($0.id) }
       })
-    native.reveal(keepBoundaryVisible: true)
+    controls.native.reveal(keepBoundaryVisible: true)
     let permission = Permission()
     self.permission = permission
     historyDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("inventory-\(UUID())")
     history = DiagnosticHistory(url: historyDirectory.appendingPathComponent("history.jsonl"))
-    model = AppModel(native: native, store: nil,
+    model = AppModel(native: controls.native, store: nil,
       loginItemStatus: LoginItemStatus(read: { .notRegistered }, register: {}, unregister: {}),
       currentAccessibilityPermission: { permission.granted }, diagnosticHistory: history,
       sourceStatusSnapshot: sourceStatusSnapshot)
@@ -430,15 +415,8 @@ private final class InventoryFixture {
   }
 
   func close() {
-    model.stop()
-    NativeMenuBarController.removePreservingPosition(launcher)
+    controls.close(stopping: model)
     load.release(4)
-    let defaults = UserDefaults.standard
-    for key in preferenceKeys {
-      if let value = previousPreferences[key] { defaults.set(value, forKey: key) }
-      else { defaults.removeObject(forKey: key) }
-    }
-    defaults.synchronize()
     let history = self.history
     let directory = historyDirectory
     Task {

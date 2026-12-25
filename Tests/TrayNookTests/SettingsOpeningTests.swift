@@ -15,31 +15,10 @@ struct SettingsOpeningTests {
   // Measures content construction, excluding production frame restoration/activation; not display FPS.
   @Test("Measure first opening, retained content, and entry refresh")
   func settingsOpening() async throws {
-    for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
-      try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before creating the isolated Settings window.")
-    }
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let defaults = UserDefaults.standard
-    let keys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let previous = Dictionary(uniqueKeysWithValues: keys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    let launcher = NSStatusBar.system.statusItem(withLength: 24)
-    let native = NativeMenuBarController(launcher: launcher)
-    launcher.isVisible = false
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-      for key in keys {
-        if let value = previous[key] { defaults.set(value, forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-      }
-      defaults.synchronize()
-    }
+    try StatusBarFixture.requireAppClosed()
+    let controls = StatusBarFixture(length: 24)
+    controls.launcher.isVisible = false
+    defer { controls.close() }
 
     let bundles = try #require(installedBundles().nilIfEmpty,
       "The opening benchmark needs at least one installed application icon.")
@@ -53,7 +32,7 @@ struct SettingsOpeningTests {
         observedOrder: index)
     }
     let inventory = IdentityAssessor().classify(observations)
-    let model = AppModel(native: native, store: nil,
+    let model = AppModel(native: controls.native, store: nil,
       loginItemStatus: LoginItemStatus(read: { .notRegistered }, register: {}, unregister: {}),
       currentAccessibilityPermission: { true })
     model.permissionGranted = true

@@ -142,32 +142,17 @@ private final class IdleInventoryFixture {
   final class Permission { var reads = 0 }
   let permission = Permission()
   let model: AppModel
-  private let launcher: NSStatusItem
-  private let preferenceKeys: [String]
-  private let previousPreferences: [String: Any]
+  private let controls: StatusBarFixture
 
   init(scanner: any InventoryScanning = AccessibilityInventoryScanner()) throws {
-    for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
-      try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before creating the isolated inventory test controls.")
-    }
-    NSApplication.shared.setActivationPolicy(.accessory)
-    preferenceKeys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let defaults = UserDefaults.standard
-    previousPreferences = Dictionary(uniqueKeysWithValues: preferenceKeys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
+    try StatusBarFixture.requireAppClosed()
+    controls = StatusBarFixture()
     let permission = permission
-    model = AppModel(native: NativeMenuBarController(launcher: launcher), store: nil,
+    model = AppModel(native: controls.native, store: nil,
       loginItemStatus: LoginItemStatus(read: { .notRegistered }, register: {}, unregister: {}),
       currentAccessibilityPermission: { permission.reads += 1; return true },
       inventoryScanner: scanner)
-    launcher.isVisible = false
+    controls.launcher.isVisible = false
   }
 
   func snapshot(bundles: [String]) -> InventorySnapshot {
@@ -185,14 +170,7 @@ private final class IdleInventoryFixture {
   }
 
   func close() {
-    model.stop()
-    NativeMenuBarController.removePreservingPosition(launcher)
-    let defaults = UserDefaults.standard
-    for key in preferenceKeys {
-      if let value = previousPreferences[key] { defaults.set(value, forKey: key) }
-      else { defaults.removeObject(forKey: key) }
-    }
-    defaults.synchronize()
+    controls.close(stopping: model)
   }
 }
 

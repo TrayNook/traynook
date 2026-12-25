@@ -68,18 +68,12 @@ struct LoginItemStatusTests {
   @Test("Inventory polling reuses cached login state while General refreshes external changes",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
   func modelRefreshTriggers() {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    let native = NativeMenuBarController(launcher: launcher)
-    launcher.isVisible = false
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-    }
+    let controls = StatusBarFixture()
+    controls.launcher.isVisible = false
+    defer { controls.close() }
     let fixture = Fixture(status: .enabled)
     let login = fixture.makeStatus()
-    let model = AppModel(native: native, store: nil, loginItemStatus: login)
+    let model = AppModel(native: controls.native, store: nil, loginItemStatus: login)
     #expect(fixture.reads == 1)
     #expect(model.loginEnabled)
 

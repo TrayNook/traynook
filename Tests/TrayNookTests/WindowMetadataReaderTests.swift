@@ -247,34 +247,14 @@ private final class BlockingWindowLoad: @unchecked Sendable {
 struct LatestNativeInspectionTests {
   @Test("Control or source visibility changes discard outdated inspections")
   func outdatedReadsNeverProduceInspection() async throws {
-    for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
-      try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before creating the isolated visible controls.")
-    }
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let defaults = UserDefaults.standard
-    let keys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let previous = Dictionary(uniqueKeysWithValues: keys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
+    try StatusBarFixture.requireAppClosed()
     let probe = BlockingWindowLoad()
-    let reader = WindowMetadataReader(load: probe.load)
-    let launcher = NSStatusBar.system.statusItem(withLength: 24)
-    let native = NativeMenuBarController(launcher: launcher, metadataReader: reader)
+    defer { probe.release(4) }
+    let controls = StatusBarFixture(length: 24, metadataReader: WindowMetadataReader(load: probe.load))
+    let launcher = controls.launcher
+    let native = controls.native
     native.reveal(keepBoundaryVisible: true)
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-      probe.release(4)
-      for key in keys {
-        if let value = previous[key] { defaults.set(value, forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-      }
-      defaults.synchronize()
-    }
+    defer { controls.close() }
     try await Task.sleep(for: .milliseconds(250))
     let unchanged = Task { await native.inspectLatest([]) }
     try await waitUntil { probe.calls.count == 1 }

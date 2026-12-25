@@ -153,14 +153,8 @@ struct ProxyImageCaptureTests {
 
   @MainActor
   private func withNativeController(_ test: (NativeMenuBarController) -> Void) {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    let native = NativeMenuBarController(launcher: launcher)
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-    }
-    test(native)
+    let controls = StatusBarFixture()
+    defer { controls.close() }
+    test(controls.native)
   }
 }

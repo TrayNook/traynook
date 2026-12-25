@@ -61,36 +61,13 @@ struct LayoutPreviewTests {
   func rendersPreview() throws {
     let output = URL(fileURLWithPath: try #require(
       ProcessInfo.processInfo.environment["TRAYNOOK_PREVIEW_SNAPSHOT"]))
-    let productionIDs = ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"]
-    try #require(!productionIDs.contains(Bundle.main.bundleIdentifier ?? ""))
-    for id in productionIDs {
-      try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before rendering this isolated GUI test.")
+    try StatusBarFixture.requireAppClosed()
+    let controls = StatusBarFixture(length: 24) { launcher in
+      launcher.button?.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: nil)
     }
-
-    let application = NSApplication.shared
-    application.setActivationPolicy(.accessory)
-    let defaults = UserDefaults.standard
-    let keys = ["TrayNookLauncher", "TrayNook.HiddenBoundary"].flatMap { name in
-      ["NSStatusItem Preferred Position \(name)", "NSStatusItem Visible \(name)",
-       "NSStatusItem VisibleCC \(name)"]
-    }
-    let previous = Dictionary(uniqueKeysWithValues: keys.compactMap { key in
-      defaults.object(forKey: key).map { (key, $0) }
-    })
-    let launcher = NSStatusBar.system.statusItem(withLength: 24)
-    launcher.button?.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: nil)
-    let native = NativeMenuBarController(launcher: launcher)
-    defer {
-      native.remove()
-      NativeMenuBarController.removePreservingPosition(launcher)
-      for key in keys {
-        if let value = previous[key] { defaults.set(value, forKey: key) }
-        else { defaults.removeObject(forKey: key) }
-      }
-      defaults.synchronize()
-    }
-    let model = AppModel(native: native, store: nil)
+    let launcher = controls.launcher
+    defer { controls.close() }
+    let model = AppModel(native: controls.native, store: nil)
     model.permissionGranted = true
     model.scanComplete = true
     // Use familiar installed icons when available, but keep all observations

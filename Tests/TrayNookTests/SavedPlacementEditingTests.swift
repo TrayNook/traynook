@@ -10,21 +10,15 @@ struct SavedPlacementEditingTests {
   @Test("A closed app can change its saved placement without a native operation",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
   func editsClosedApp() throws {
-    NSApplication.shared.setActivationPolicy(.accessory)
-    let launcher = NSStatusBar.system.statusItem(withLength: 0)
-    launcher.isVisible = false
-    let native = NativeMenuBarController(launcher: launcher)
-    defer {
-      native.remove()
-      NSStatusBar.system.removeStatusItem(launcher)
-    }
+    let controls = StatusBarFixture()
+    defer { controls.close() }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = LayoutStore(url: directory.appendingPathComponent("layout.json"))
     let original = SavedLayout(items: [SavedItem(id: "us.zoom.xos"), SavedItem(id: "example.other"),
       SavedItem(id: "com.apple.controlcenter")])
     try store.save(original)
-    let model = AppModel(native: native, store: store)
+    let model = AppModel(native: controls.native, store: store)
     model.permissionGranted = true
     model.scanComplete = true
     model.undoManager.groupsByEvent = false
