@@ -136,7 +136,7 @@ final class NativeMenuInteraction {
   }
 
   private nonisolated static func snapshot(of pid: Int32, rows: [CGRect]) -> WindowSnapshot? {
-    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [NSDictionary]
     return windowSnapshot(in: windows, owner: pid, menuBarRows: rows)
   }
 
@@ -146,21 +146,19 @@ final class NativeMenuInteraction {
     let normalWindowIDs: Set<UInt32>
   }
 
-  nonisolated static func windowSnapshot(in windows: [[String: Any]]?, owner pid: Int32,
+  nonisolated static func windowSnapshot(in windows: [NSDictionary]?, owner pid: Int32,
     menuBarRows: [CGRect]) -> WindowSnapshot? {
     guard let windows else { return nil }
     var visible: Set<UInt32> = []
     var panels: Set<UInt32> = []
     var normalWindows: Set<UInt32> = []
     for window in windows {
-      guard let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { return nil }
+      guard let owner = window.windowPID else { return nil }
       guard owner == pid else { continue }
-      guard let id = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { return nil }
+      guard let id = window.windowID else { return nil }
       // Once observed, presence is independent of later window shape or level.
       visible.insert(id)
-      guard let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
-        let bounds = window[kCGWindowBounds as String] as? [String: Any],
-        let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+      guard let layer = window.windowLayer, let frame = window.windowBounds,
         isPanelWindow(frame: frame, layer: layer, menuBarRows: menuBarRows) else { continue }
       if layer == Int(CGWindowLevelForKey(.normalWindow)) {
         normalWindows.insert(id)
@@ -172,8 +170,7 @@ final class NativeMenuInteraction {
   }
 
   nonisolated static func isPanelWindow(frame: CGRect, layer: Int, menuBarRows: [CGRect]) -> Bool {
-    guard frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.height.isFinite,
-      frame.width > 0, frame.height > 0 else { return false }
+    guard ItemFrame(frame).isUsable else { return false }
     guard layer == Int(CGWindowLevelForKey(.statusWindow)) else { return true }
     guard !menuBarRows.isEmpty else { return false }
     return !menuBarRows.contains {

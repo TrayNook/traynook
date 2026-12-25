@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import InventoryIdentityCore
 
 struct WindowMetadata: Equatable, Sendable {
   let id: UInt32
@@ -14,20 +15,16 @@ struct WindowMetadata: Equatable, Sendable {
     guard let array = values.withUnsafeMutableBufferPointer({ values in
       CFArrayCreate(kCFAllocatorDefault, values.baseAddress, values.count, nil)
     }) else { return [] }
-    let dictionaries = CGWindowListCreateDescriptionFromArray(array) as? [[String: Any]] ?? []
+    let dictionaries = CGWindowListCreateDescriptionFromArray(array) as? [NSDictionary] ?? []
     return decode(dictionaries, requestedIDs: Set(ids))
   }
 
-  static func decode(_ dictionaries: [[String: Any]], requestedIDs: Set<UInt32>) -> [WindowMetadata] {
+  static func decode(_ dictionaries: [NSDictionary], requestedIDs: Set<UInt32>) -> [WindowMetadata] {
     dictionaries.compactMap { item in
-      guard let id = item[kCGWindowNumber as String] as? UInt32, requestedIDs.contains(id),
-        let pid = (item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-        let bounds = item[kCGWindowBounds as String] as? [String: Any],
-        let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-        frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.height.isFinite,
-        frame.width > 0, frame.height > 0 else { return nil }
-      return WindowMetadata(id: id, pid: pid, frame: frame,
-        isVisible: item[kCGWindowIsOnscreen as String] as? Bool == true)
+      guard let id = item.windowID, requestedIDs.contains(id),
+        let pid = item.windowPID, let visible = item.windowIsOnscreen,
+        let frame = item.windowBounds, ItemFrame(frame).isUsable else { return nil }
+      return WindowMetadata(id: id, pid: pid, frame: frame, isVisible: visible)
     }
   }
 }
@@ -51,15 +48,15 @@ final class LatestRead<Input: Sendable, Output: Sendable> {
     let input: Input
     let deadline: ContinuousClock.Instant
     let deadlineTask: Task<Void, Never>
-    var continuation: CheckedContinuation<Output?, Never>?
+    let continuation: CheckedContinuation<Output?, Never>
   }
   private let queue: DispatchQueue
   private let load: Load
   private let timeout: Duration
-  private var active: Request?
-  private var pending: Request?
+  // There is only one possible recipient, even while an obsolete load is blocked.
+  private var latest: Request?
+  private var loading = false
   private var stopped = false
-  private var latestRequestID: UUID?
 
   init(label: String, timeout: Duration, qos: DispatchQoS = .utility, load: @escaping Load) {
     queue = DispatchQueue(label: label, qos: qos)
@@ -79,15 +76,10 @@ final class LatestRead<Input: Sendable, Output: Sendable> {
           catch { return }
           self?.cancel(id)
         }
-        let request = Request(id: id, input: input, deadline: deadline,
+        cancelAll()
+        latest = Request(id: id, input: input, deadline: deadline,
           deadlineTask: deadlineTask, continuation: continuation)
-        latestRequestID = id
-        if active == nil { start(request) }
-        else {
-          pending?.deadlineTask.cancel()
-          pending?.continuation?.resume(returning: nil)
-          pending = request
-        }
+        if !loading { startLatest() }
       }
     } onCancel: {
       Task { @MainActor [weak self] in self?.cancel(id) }
@@ -96,13 +88,9 @@ final class LatestRead<Input: Sendable, Output: Sendable> {
   }
 
   func cancelAll() {
-    latestRequestID = nil
-    active?.deadlineTask.cancel()
-    active?.continuation?.resume(returning: nil)
-    active?.continuation = nil
-    pending?.deadlineTask.cancel()
-    pending?.continuation?.resume(returning: nil)
-    pending = nil
+    latest?.deadlineTask.cancel()
+    latest?.continuation.resume(returning: nil)
+    latest = nil
   }
 
   func shutdown() {
@@ -111,42 +99,24 @@ final class LatestRead<Input: Sendable, Output: Sendable> {
   }
 
   private func cancel(_ id: UUID) {
-    if active?.id == id {
-      active?.deadlineTask.cancel()
-      active?.continuation?.resume(returning: nil)
-      active?.continuation = nil
-    }
-    if pending?.id == id {
-      pending?.deadlineTask.cancel()
-      pending?.continuation?.resume(returning: nil)
-      pending = nil
-    }
+    if latest?.id == id { cancelAll() }
   }
 
-  private func start(_ request: Request) {
-    guard ContinuousClock.now < request.deadline else {
-      request.deadlineTask.cancel()
-      request.continuation?.resume(returning: nil)
-      return
-    }
-    active = request
+  private func startLatest() {
+    guard let request = latest else { return }
+    guard ContinuousClock.now < request.deadline else { cancelAll(); return }
+    loading = true
     let id = request.id
-    let input = request.input
-    let load = load
-    queue.async { [weak self] in
+    queue.async { [weak self, input = request.input, load] in
       let result = autoreleasepool { load(input) }
-      Task { @MainActor [weak self] in self?.finish(id, result: result) }
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.loading = false
+        guard let recipient = self.latest, recipient.id == id else { self.startLatest(); return }
+        self.latest = nil
+        recipient.deadlineTask.cancel()
+        recipient.continuation.resume(returning: ContinuousClock.now < recipient.deadline ? result : nil)
+      }
     }
-  }
-
-  private func finish(_ id: UUID, result: Output) {
-    guard active?.id == id else { return }
-    active?.deadlineTask.cancel()
-    let fresh = active.map { ContinuousClock.now < $0.deadline } == true
-    active?.continuation?.resume(returning: !stopped && latestRequestID == id && fresh ? result : nil)
-    active = nil
-    guard !stopped, let next = pending else { return }
-    pending = nil
-    start(next)
   }
 }

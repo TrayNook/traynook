@@ -15,12 +15,24 @@ struct WindowMetadataTests {
       dictionary(id: 30, frame: CGRect(x: 0, y: 0, width: 0, height: 37), visible: true),
       dictionary(id: 99, frame: offscreen, visible: false),
     ]
-    let result = WindowMetadata.decode(dictionaries, requestedIDs: [10, 20, 30, 40])
+    let result = WindowMetadata.decode(dictionaries as [NSDictionary], requestedIDs: [10, 20, 30, 40])
     #expect(result.map(\.id) == [20, 10])
     #expect(result.first { $0.id == 10 }?.frame == offscreen)
     #expect(result.first { $0.id == 10 }?.isVisible == false)
     #expect(result.first { $0.id == 20 }?.pid == 100)
     #expect(WindowMetadata.read(ids: []).isEmpty)
+  }
+
+  @Test("Missing visibility means offscreen, but invalid visibility or owner cannot authorize a window")
+  func rejectsInvalidMetadata() {
+    var window = dictionary(id: 1, frame: CGRect(x: 0, y: 0, width: 20, height: 22), visible: false)
+    window.removeValue(forKey: kCGWindowIsOnscreen as String)
+    #expect(WindowMetadata.decode([window as NSDictionary], requestedIDs: [1]).first?.isVisible == false)
+    window[kCGWindowIsOnscreen as String] = 1
+    #expect(WindowMetadata.decode([window as NSDictionary], requestedIDs: [1]).isEmpty)
+    window[kCGWindowIsOnscreen as String] = true
+    window[kCGWindowOwnerPID as String] = Int(Int32.max) + 1
+    #expect(WindowMetadata.decode([window as NSDictionary], requestedIDs: [1]).isEmpty)
   }
 
   @Test("A changed source window or visibility invalidates the snapshot")
@@ -119,7 +131,11 @@ struct WindowMetadataReaderTests {
     let probe = BlockingWindowLoad()
     let reader = WindowMetadataReader(load: probe.load)
     defer { reader.shutdown(); probe.release(3) }
-    let first = Task { await reader.read([1]) }
+    var firstFinished = false
+    let first = Task {
+      defer { firstFinished = true }
+      return await reader.read([1])
+    }
     try await waitUntil { probe.calls == [[1]] }
     var middleFinished = false
     let middle = Task {
@@ -129,7 +145,7 @@ struct WindowMetadataReaderTests {
     }
     await Task.yield()
     let last = Task { await reader.read([3]) }
-    try await waitUntil { middleFinished }
+    try await waitUntil { firstFinished && middleFinished }
     #expect(await middle.value == nil)
     #expect(probe.calls == [[1]])
     probe.release()

@@ -36,7 +36,13 @@ struct SelectivePlacementTests {
         frame: ItemFrame(x: x, y: 0, width: 24, height: 24), isOnscreen: visible)
     }
     let bound = window(10)
-    #expect(NativeMenuBarController.isOffscreenReturn(source, boundary: boundary, windows: [bound]))
+    var reads = 0
+    func displays() -> [CGRect] { reads += 1; return [] }
+    // Evaluate outside #expect, which eagerly captures the autoclosure argument.
+    let canReturn = NativeMenuBarController.isOffscreenReturn(source, boundary: boundary, windows: [bound],
+      displays: displays())
+    #expect(canReturn)
+    #expect(reads == 0)
     #expect(!NativeMenuBarController.isOffscreenReturn(source, boundary: nil, windows: [bound]))
     for windows: [StatusWindowState]? in [nil, [], [bound, bound], [window(11)], [window(10, pid: 101)],
       [window(10, x: -1700)], [window(10, visible: true)], [bound, window(11, x: 2000, visible: true)]] {

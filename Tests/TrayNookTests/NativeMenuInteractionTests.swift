@@ -176,17 +176,17 @@ struct NativeMenuInteractionTests {
   @Test("An observed panel remains open when the same window moves into source-row geometry")
   func panelShapeChangeIsNotClosure() throws {
     let row = CGRect(x: 0, y: 0, width: 1728, height: 37)
-    func metadata(_ bounds: [String: Any]) -> [[String: Any]] {
+    func metadata(_ bounds: NSDictionary) -> [NSDictionary] {
       [[kCGWindowOwnerPID as String: NSNumber(value: 100),
         kCGWindowNumber as String: NSNumber(value: 2),
         kCGWindowLayer as String: NSNumber(value: CGWindowLevelForKey(.statusWindow)),
         kCGWindowBounds as String: bounds]]
     }
     let panel = try #require(NativeMenuInteraction.windowSnapshot(in: metadata(
-      CGRect(x: 900, y: 30, width: 420, height: 300).dictionaryRepresentation as NSDictionary as! [String: Any]),
+      CGRect(x: 900, y: 30, width: 420, height: 300).dictionaryRepresentation as NSDictionary),
       owner: 100, menuBarRows: [row]))
     let moved = try #require(NativeMenuInteraction.windowSnapshot(in: metadata(
-      CGRect(x: 1100, y: 0, width: 38, height: 37).dictionaryRepresentation as NSDictionary as! [String: Any]),
+      CGRect(x: 1100, y: 0, width: 38, height: 37).dictionaryRepresentation as NSDictionary),
       owner: 100, menuBarRows: [row]))
     let malformed = try #require(NativeMenuInteraction.windowSnapshot(in: metadata([:]),
       owner: 100, menuBarRows: [row]))
@@ -226,7 +226,7 @@ struct NativeMenuInteractionTests {
 
   private func dismissed(_ state: inout NativeMenuInteraction.DismissalState,
     windows: [[String: Any]], at now: ContinuousClock.Instant) throws -> Bool {
-    let snapshot = try #require(NativeMenuInteraction.windowSnapshot(in: windows, owner: 100,
+    let snapshot = try #require(NativeMenuInteraction.windowSnapshot(in: windows as [NSDictionary], owner: 100,
       menuBarRows: [CGRect(x: 0, y: 0, width: 1728, height: 37)]))
     return state.dismissed(currentWindows: snapshot.visibleIDs, candidatePanels: snapshot.panelIDs,
       candidateNormalWindows: snapshot.normalWindowIDs, at: now)

@@ -280,6 +280,12 @@ struct NativeGeometryTests {
         frame: ItemFrame(x: 1200, y: y, width: 24, height: 24), actions: ["AXPress"],
         metadata: LiveAccessibilityMetadata(), observedOrder: 0, isOnscreen: onscreen)
     }
+    var screenReads = 0
+    func readScreens() -> [(id: UInt32, bounds: CGRect)] { screenReads += 1; return screens }
+    let hidden = NativeMenuBarController.inventoryDisplay(for: [source(y: 6.5, onscreen: false)], screens: readScreens())
+    #expect(hidden == nil && screenReads == 0)
+    let visible = NativeMenuBarController.inventoryDisplay(for: [source(y: 6.5), source(y: 8)], screens: readScreens())
+    #expect(visible == 1 && screenReads == 1)
     #expect(NativeMenuBarController.inventoryDisplay(for: [source(y: 6.5)], screens: screens) == 1)
     #expect(NativeMenuBarController.inventoryDisplay(for: [source(y: -1692)], screens: screens) == 2)
     #expect(NativeMenuBarController.inventoryDisplay(for: [source(y: 6.5), source(y: -1692)], screens: screens) == nil)

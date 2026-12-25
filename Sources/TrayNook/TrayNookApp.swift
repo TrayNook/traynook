@@ -15,17 +15,15 @@ enum TrayNookApp {
       print("Scan milliseconds: \(Int(snapshot.metrics.durationMilliseconds))")
       print("Screen Recording: \(ProxyImageCapture.isAuthorized ? "granted" : "not granted")")
       if ProxyImageCapture.isAuthorized {
-        let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
-        let status = windows.filter { ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.statusWindow)) }
+        let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] ?? []
+        let layer = Int(CGWindowLevelForKey(.statusWindow))
+        let status = windows.filter { $0.windowLayer == layer }
         var onscreen = 0, captured = 0, offscreenCaptured = 0
         for window in status {
-          let isOnscreen = window[kCGWindowIsOnscreen as String] as? Bool == true
+          let isOnscreen = window.windowIsOnscreen == true
           if isOnscreen { onscreen += 1 }
-          guard let id = window[kCGWindowNumber as String] as? UInt32,
-            let bounds = window[kCGWindowBounds as String] as? [String: Any],
-            let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
-          let frame = ItemFrame(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
-          guard ProxyImageCapture.capture(windowID: id, frame: frame) != nil else { continue }
+          guard let id = window.windowID, let rect = window.windowBounds,
+            ProxyImageCapture.capture(windowID: id, frame: ItemFrame(rect)) != nil else { continue }
           captured += 1
           if !isOnscreen { offscreenCaptured += 1 }
         }
