@@ -180,6 +180,23 @@ private struct MenuBarEnvironment: Equatable {
   let launcher: ItemFrame
   let boundaryWindowID: UInt32
   let launcherWindowID: UInt32
+
+  var boundaryWindow: NativeMenuBarController.StatusWindowBinding { control(boundaryWindowID) }
+  var launcherWindow: NativeMenuBarController.StatusWindowBinding { control(launcherWindowID) }
+
+  private func control(_ id: UInt32) -> NativeMenuBarController.StatusWindowBinding {
+    .init(id: id, pid: ProcessInfo.processInfo.processIdentifier, bundle: Bundle.main.bundleIdentifier)
+  }
+
+  func sameDisplay(as other: Self) -> Bool {
+    display == other.display && displayFrame == other.displayFrame && safeFrame == other.safeFrame
+      && occlusionFrame == other.occlusionFrame
+  }
+
+  func sameControls(as other: Self) -> Bool {
+    sameDisplay(as: other) && boundaryWindowID == other.boundaryWindowID
+      && launcherWindowID == other.launcherWindowID && boundary.width == other.boundary.width
+  }
 }
 
 private struct RestorationState: Equatable {
@@ -847,9 +864,7 @@ final class NativeMenuBarController: NSObject {
           previousBoundaryEdge = current.boundary.maxX
           if alignHiddenRun || (!requiredFits && unchangedRequests >= 2 && !triedNativePlacement) {
             triedNativePlacement = true
-            let pid = ProcessInfo.processInfo.processIdentifier
-            let bundle = Bundle.main.bundleIdentifier
-            let control = StatusWindowBinding(id: current.boundaryWindowID, pid: pid, bundle: bundle)
+            let control = current.boundaryWindow
             // AppKit can clamp preferred positions at the edge of its slots.
             // Command-drag only our separator, using the fixed item as an anchor.
             try await waitForIdleInput(token: token)
@@ -858,7 +873,7 @@ final class NativeMenuBarController: NSObject {
                 && snapshot.statusWindows == AccessibilityInventoryScanner.sourceStatusSnapshot())
             else { throw NativeMenuActionError.inventoryUnavailable }
             let anchor = try firstRequiredSource.map { try statusWindow(for: $0, requiringOnscreen: true) }
-              ?? StatusWindowBinding(id: current.launcherWindowID, pid: pid, bundle: bundle)
+              ?? current.launcherWindow
             try await moveTargeted(source: control, anchor: anchor, fallback: control, token: token)
             try await pause(0.25, token: token)
             snapshot = try await scan(.repositionedNativeInventory)
@@ -1403,25 +1418,18 @@ final class NativeMenuBarController: NSObject {
         throw MenuBarFailure(L("The menu bar changed before the action. Try again."))
       }
       let sourceWindow = try statusWindow(for: source, requiringOnscreen: true)
-      let ownPID = ProcessInfo.processInfo.processIdentifier
-      let boundaryWindow = StatusWindowBinding(id: before.boundaryWindowID, pid: ownPID,
-        bundle: Bundle.main.bundleIdentifier)
-      let launcherWindow = StatusWindowBinding(id: before.launcherWindowID, pid: ownPID,
-        bundle: Bundle.main.bundleIdentifier)
+      let boundaryWindow = before.boundaryWindow
       try checkOperation(token)
       // Authorize the requested identity before delivery so a partial move remains recognized as hidden.
       concealedSourcePIDs[key] = source.processIdentifier
       try await moveTargeted(source: sourceWindow, anchor: boundaryWindow,
-        fallback: launcherWindow, token: token, hiding: prepared, requireSingleWindow: requireSingleWindow)
+        fallback: before.launcherWindow, token: token, hiding: prepared, requireSingleWindow: requireSingleWindow)
       let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
       while ContinuousClock.now < deadline {
         let verified = try await stableTarget(prepared.item, token: token,
           allowingClipped: true, allowingConcealed: true, deadline: deadline)
         let after = verified.environment
-        guard isConcealed, after.display == before.display, after.displayFrame == before.displayFrame,
-          after.safeFrame == before.safeFrame, after.occlusionFrame == before.occlusionFrame,
-          after.boundaryWindowID == before.boundaryWindowID,
-          after.launcherWindowID == before.launcherWindowID, after.boundary.width == before.boundary.width else {
+        guard isConcealed, after.sameControls(as: before) else {
           throw MenuBarFailure(L("The item's native window changed. Other hidden items remain hidden."))
         }
         let windows = statusWindows()
@@ -1577,14 +1585,11 @@ final class NativeMenuBarController: NSObject {
       let windows = statusWindows()
       if requireSingleWindow { try Self.verifySingleDragWindow(source, in: windows) }
       let sourceWindow = try statusWindow(for: source, in: windows)
-      let ownPID = ProcessInfo.processInfo.processIdentifier
-      let boundaryWindow = StatusWindowBinding(id: before.boundaryWindowID, pid: ownPID,
-        bundle: Bundle.main.bundleIdentifier)
       let anchorItem = try Self.visiblePlacementAnchor(for: placement, in: prepared.snapshot.items,
         excluding: source.runtimeID, boundary: before.boundary, launcher: before.launcher, safeFrame: before.safeFrame,
         displayFrame: before.displayFrame, occlusionFrame: before.occlusionFrame)
       let anchor = try anchorItem.map { try statusWindow(for: $0.observation, requiringOnscreen: true, in: windows) }
-        ?? StatusWindowBinding(id: before.launcherWindowID, pid: ownPID, bundle: Bundle.main.bundleIdentifier)
+        ?? before.launcherWindow
       let anchorFrame = try statusWindowFrame(anchor, in: windows)
       let sourceFrame = try statusWindowFrame(sourceWindow, in: windows)
       guard alreadyVisible || Self.canShowWhileConcealed(sourceWidth: sourceFrame.width,
@@ -1605,60 +1610,86 @@ final class NativeMenuBarController: NSObject {
         fallback = try visible.filter { $0.observation.frame!.minX > source.frame!.minX }
           .min { $0.observation.frame!.minX < $1.observation.frame!.minX }
           .map { try statusWindow(for: $0.observation, requiringOnscreen: true, in: windows) }
-          ?? StatusWindowBinding(id: before.launcherWindowID, pid: ownPID, bundle: Bundle.main.bundleIdentifier)
-      } else { fallback = boundaryWindow }
-      let windowBindings = windows.map(\.binding).sorted { $0.id < $1.id }
+          ?? before.launcherWindow
+      } else { fallback = before.boundaryWindow }
+      let windowBindings = Self.sortedBindings(windows)
       guard try checkedEnvironment(allowingExpanded: true) == before else {
         throw MenuBarFailure(L("The menu bar changed before the action. Try again."))
       }
       try await moveTargeted(source: sourceWindow, anchor: anchor, fallback: fallback, token: token,
         requireSingleWindow: requireSingleWindow, offscreenReturn: returningMenuBarItem ? (prepared, sourceFrame) : nil)
-      let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-      while ContinuousClock.now < deadline {
-        try checkOperation(token)
-        let after = try checkedEnvironment(allowingExpanded: true)
-        let beforeAX = statusWindows()
-        guard isConcealed, after.display == before.display, after.displayFrame == before.displayFrame,
-          after.safeFrame == before.safeFrame, after.occlusionFrame == before.occlusionFrame,
-          after.boundaryWindowID == before.boundaryWindowID,
-          after.launcherWindowID == before.launcherWindowID, after.boundary.width == before.boundary.width,
-          beforeAX.map(\.binding).sorted(by: { $0.id < $1.id }) == windowBindings else {
-          throw MenuBarFailure(L("The item's native window changed. Other hidden items remain hidden."))
-        }
-        let windowFrame = try statusWindowFrame(sourceWindow, in: beforeAX)
-        guard let frame = try? await Self.selectedFrame(source, expectedFrame: windowFrame, deadline: deadline)
-        else {
-          try await pause(0.02, token: token)
-          continue
-        }
-        try checkOperation(token)
-        let verified = statusWindows()
-        guard try checkedEnvironment(allowingExpanded: true) == after,
-          verified.map(\.binding).sorted(by: { $0.id < $1.id }) == windowBindings,
-          try statusWindowFrame(sourceWindow, in: verified) == windowFrame else {
-          throw NativeMenuActionError.inventoryUnavailable
-        }
-        let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
-          processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
-          applicationName: source.applicationName, role: source.role, subrole: source.subrole,
-          frame: frame, actions: source.actions, metadata: source.metadata,
-          observedOrder: source.observedOrder, isOnscreen: true, statusWindowIdentifier: sourceWindow.id)
-        if Self.isVerifiedVisible(moved, boundary: after.boundary, safeFrame: after.safeFrame,
-          displayFrame: after.displayFrame, occlusionFrame: after.occlusionFrame),
-          frame.maxX <= (try statusWindowFrame(anchor, in: verified)).minX + 2,
-          try predecessor.map({ frame.minX >= (try statusWindowFrame($0, in: verified)).maxX - 2 }) ?? true,
-          (try? statusWindow(for: moved, requiringOnscreen: true, in: verified)) == sourceWindow {
-          concealedSourcePIDs.removeValue(forKey: key)
-          return ClassifiedSourceItem(observation: moved, identity: prepared.item.identity,
-            manageability: prepared.item.manageability)
-        }
-        try await pause(0.02, token: token)
-      }
-      throw MenuBarFailure(L("macOS did not move this item to its saved section. Command-drag it to the right of the tray icon, then retry."))
+      let moved = try await visibleLanding(of: prepared, window: sourceWindow, bindings: windowBindings,
+        token: token, destination: .placement(anchor: anchor, predecessor: predecessor))
+      concealedSourcePIDs.removeValue(forKey: key)
+      return moved
     } catch {
       releasePointer()
       throw error
     }
+  }
+
+  private enum VisibleDestination {
+    case promotion
+    case placement(anchor: StatusWindowBinding, predecessor: StatusWindowBinding?)
+  }
+
+  /// AX can lag WindowServer after a drag. Bracket every AX lookup with fresh
+  /// window and control reads, including retries for a sibling at the old slot.
+  private func visibleLanding(of target: StableTarget, window: StatusWindowBinding,
+    bindings: [StatusWindowBinding], token: Int, destination: VisibleDestination) async throws -> ClassifiedSourceItem {
+    let source = target.item.observation
+    let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+    while ContinuousClock.now < deadline {
+      try checkOperation(token)
+      let current = try checkedEnvironment(allowingExpanded: true)
+      let beforeAX = statusWindows()
+      let stable: Bool
+      switch destination {
+      case .promotion: stable = current.sameDisplay(as: target.environment)
+      case .placement: stable = isConcealed && current.sameControls(as: target.environment)
+      }
+      guard stable, Self.sortedBindings(beforeAX) == bindings else {
+        throw MenuBarFailure(L("The item's native window changed. Other hidden items remain hidden."))
+      }
+      let windowFrame = try statusWindowFrame(window, in: beforeAX)
+      if let frame = try? await Self.selectedFrame(source, expectedFrame: windowFrame, deadline: deadline) {
+        try checkOperation(token)
+        let verified = statusWindows()
+        guard try checkedEnvironment(allowingExpanded: true) == current,
+          Self.sortedBindings(verified) == bindings, try statusWindowFrame(window, in: verified) == windowFrame
+        else { throw NativeMenuActionError.inventoryUnavailable }
+        let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
+          processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
+          applicationName: source.applicationName, role: source.role, subrole: source.subrole,
+          frame: frame, actions: source.actions, metadata: source.metadata,
+          observedOrder: source.observedOrder, isOnscreen: true, statusWindowIdentifier: window.id)
+        let landed: Bool
+        switch destination {
+        case .promotion:
+          landed = current.safeFrame.contains(frame)
+        case .placement(let anchor, let predecessor):
+          landed = try Self.isVerifiedVisible(moved, boundary: current.boundary, safeFrame: current.safeFrame,
+            displayFrame: current.displayFrame, occlusionFrame: current.occlusionFrame)
+            && frame.maxX <= statusWindowFrame(anchor, in: verified).minX + 2
+            && (predecessor.map { frame.minX >= (try statusWindowFrame($0, in: verified)).maxX - 2 } ?? true)
+        }
+        if landed, (try? statusWindow(for: moved, requiringOnscreen: true, in: verified)) == window {
+          return ClassifiedSourceItem(observation: moved, identity: target.item.identity,
+            manageability: target.item.manageability)
+        }
+      }
+      try await pause(0.02, token: token)
+    }
+    switch destination {
+    case .promotion:
+      throw MenuBarFailure(L("macOS could not show this item safely. Its return position is retained; other hidden items remain hidden."))
+    case .placement:
+      throw MenuBarFailure(L("macOS did not move this item to its saved section. Command-drag it to the right of the tray icon, then retry."))
+    }
+  }
+
+  private static func sortedBindings(_ windows: [StatusWindow]) -> [StatusWindowBinding] {
+    windows.map(\.binding).sorted { $0.id < $1.id }
   }
 
   /// A plain bundle identifies the saved placement. Until a new selection,
@@ -1748,7 +1779,6 @@ final class NativeMenuBarController: NSObject {
       return prepared.item
     }
     let source = prepared.item.observation
-    let identity = prepared.item.identity
     let environment = prepared.environment
     let sourceFrame = source.frame!
     // WindowServer can stay unchanged while the only AX item moves to a
@@ -1765,11 +1795,8 @@ final class NativeMenuBarController: NSObject {
     let beforeScan = prepared.windowsBeforeScan
     guard Self.promotionSourceStillMatches(sourceWindow, item: selected,
       before: beforeScan, live: windows) else { throw NativeMenuActionError.inventoryUnavailable }
-    let ownPID = ProcessInfo.processInfo.processIdentifier
-    let anchor = StatusWindowBinding(id: environment.launcherWindowID, pid: ownPID,
-      bundle: Bundle.main.bundleIdentifier)
-    let boundaryBinding = StatusWindowBinding(id: environment.boundaryWindowID, pid: ownPID,
-      bundle: Bundle.main.bundleIdentifier)
+    let anchor = environment.launcherWindow
+    let boundaryBinding = environment.boundaryWindow
     let anchorFrame = try statusWindowFrame(anchor, in: windows)
     let boundaryFrame = try statusWindowFrame(boundaryBinding, in: windows)
     let sourceOuterFrame = try statusWindowFrame(sourceWindow, in: windows)
@@ -1840,62 +1867,25 @@ final class NativeMenuBarController: NSObject {
         Self.isStatusWindowOnRow($0.frame, row: sourceOuterFrame)
       }.map(\.binding)),
       hiddenPromotion: hidden ? (environment.display, beforeDrag &+ 1) : nil)
-    let windowBindings = windows.map(\.binding).sorted { $0.id < $1.id }
+    let windowBindings = Self.sortedBindings(windows)
     do {
       try await moveTargeted(source: sourceWindow, anchor: anchor,
         fallback: obstacles.isEmpty ? returnBinding : sourceWindow, token: token,
         validatePromotion: { live in
           // The same binding list is required after landing. Refuse before
           // pressing if the new list would already invalidate that check.
-          live.map(\.binding).sorted { $0.id < $1.id } == windowBindings
+          Self.sortedBindings(live) == windowBindings
             && Self.promotionSourceStillMatches(sourceWindow, item: selected,
               before: beforeScan, live: live)
         })
-      let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-      while ContinuousClock.now < deadline {
-        try checkOperation(token)
-        let current = try checkedEnvironment(allowingExpanded: true)
-        let beforeAX = statusWindows()
-        guard current.display == environment.display, current.displayFrame == environment.displayFrame,
-          current.safeFrame == environment.safeFrame, current.occlusionFrame == environment.occlusionFrame,
-          beforeAX.map(\.binding).sorted(by: { $0.id < $1.id }) == windowBindings else {
-          throw MenuBarFailure(L("The item's native window changed. Other hidden items remain hidden."))
-        }
-        // Siblings of one app share the AX tree; the moved item is the one
-        // overlapping its bound window's current frame. AX geometry can lag
-        // WindowServer briefly, so no match yet just means "not yet".
-        let windowFrame = try statusWindowFrame(sourceWindow, in: beforeAX)
-        guard let frame = try? await Self.selectedFrame(source, expectedFrame: windowFrame, deadline: deadline)
-        else {
-          try await pause(0.02, token: token)
-          continue
-        }
-        try checkOperation(token)
-        let verified = statusWindows()
-        guard try checkedEnvironment(allowingExpanded: true) == current,
-          verified.map(\.binding).sorted(by: { $0.id < $1.id }) == windowBindings,
-          try statusWindowFrame(sourceWindow, in: verified) == windowFrame else {
-          throw NativeMenuActionError.inventoryUnavailable
-        }
-        let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
-          processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
-          applicationName: source.applicationName, role: source.role, subrole: source.subrole,
-          frame: frame, actions: source.actions, metadata: source.metadata,
-          observedOrder: source.observedOrder, isOnscreen: true,
-          statusWindowIdentifier: source.statusWindowIdentifier)
-        if current.safeFrame.contains(frame),
-          let window = try? statusWindow(for: moved, requiringOnscreen: true, in: verified), window.id == sourceWindow.id {
-          if isConcealed, source.statusWindowIdentifier == sourceWindow.id {
-            pendingActivation?.promotedCopies = PromotedCopies(source: prepared.item, display: current.display,
-              before: prepared.snapshot, after: AccessibilityInventoryScanner.sourceStatusSnapshot())
-          }
-          preparedForActivation = true
-          return ClassifiedSourceItem(observation: moved, identity: identity,
-            manageability: prepared.item.manageability)
-        }
-        try await pause(0.02, token: token)
+      let moved = try await visibleLanding(of: prepared, window: sourceWindow, bindings: windowBindings,
+        token: token, destination: .promotion)
+      if isConcealed, source.statusWindowIdentifier == sourceWindow.id {
+        pendingActivation?.promotedCopies = PromotedCopies(source: prepared.item, display: environment.display,
+          before: prepared.snapshot, after: AccessibilityInventoryScanner.sourceStatusSnapshot())
       }
-      throw MenuBarFailure(L("macOS could not show this item safely. Its return position is retained; other hidden items remain hidden."))
+      preparedForActivation = true
+      return moved
     } catch {
       releasePointer()
       // A refused press never moved this item. Restoring the reserved slot
@@ -1962,9 +1952,9 @@ final class NativeMenuBarController: NSObject {
     try await verifyPointerTarget(stable, token: token, allowingExpanded: true)
     let frame = stable.item.observation.frame!
     let point = CGPoint(x: frame.midX, y: frame.midY)
-    try await post([(.mouseMoved, point, false),
-      (secondary ? .rightMouseDown : .leftMouseDown, point, false),
-      (secondary ? .rightMouseUp : .leftMouseUp, point, false)], secondary: secondary, token: token,
+    try await post([.init(.mouseMoved, point),
+      .init(secondary ? .rightMouseDown : .leftMouseDown, point),
+      .init(secondary ? .rightMouseUp : .leftMouseUp, point)], secondary: secondary, token: token,
       interruption: .inputInterrupted, target: stable, allowingExpanded: true, deliveryStarted: deliveryStarted)
   }
 
@@ -1985,8 +1975,7 @@ final class NativeMenuBarController: NSObject {
     // back. On another row only the current expanded divider is an anchor.
     var target = original
     target.sourceWindow = binding
-    target.returnWindow = StatusWindowBinding(id: environment.boundaryWindowID,
-      pid: ProcessInfo.processInfo.processIdentifier, bundle: Bundle.main.bundleIdentifier)
+    target.returnWindow = environment.boundaryWindow
     target.originalGap = nil
     target.alternateReturn = nil
     target.returnObstacles = []
@@ -2044,10 +2033,7 @@ final class NativeMenuBarController: NSObject {
           outcome = .completed; reason = nil
           return
         }
-        let boundary = isConcealed
-          ? StatusWindowBinding(id: environment.boundaryWindowID,
-            pid: ProcessInfo.processInfo.processIdentifier, bundle: Bundle.main.bundleIdentifier)
-          : nil
+        let boundary = isConcealed ? environment.boundaryWindow : nil
         stage = .windowBindings
         let bindings = try restorationBindings()
         stage = .returnAnchor
@@ -2890,10 +2876,6 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
-  func move(_ item: ClassifiedSourceItem, toHidden: Bool) async throws {
-    try await interact(with: item, movingToHidden: toHidden, secondary: false)
-  }
-
   /// macOS slides the anchor out from under the dropped source. Overlap is
   /// only a hint to defer the scan, never proof that the move succeeded.
   static func reorderIsAnimating(source: StatusWindowBinding, anchor: StatusWindowBinding,
@@ -2946,9 +2928,7 @@ final class NativeMenuBarController: NSObject {
         let snapshot = try await freshInventory(token: token, deadline: deadline)
         let environment = try checkedEnvironment(allowingExpanded: true)
         let after = ReorderWindowSnapshot(row: environment.safeFrame, read: statusWindows)
-        guard environment == beforeEnvironment, before.elementsEqual(after.row, by: {
-          $0.binding == $1.binding && $0.frame == $1.frame && $0.isOnscreen == $1.isOnscreen
-        }) else { try await pause(0.02, token: token); continue }
+        guard environment == beforeEnvironment, Self.sameStatusRow(before, after.row) else { try await pause(0.02, token: token); continue }
         let current = try ordered.map { original in
           let matches = snapshot.items.filter { $0.identity.persistentKey == original.identity.persistentKey }
           guard matches.count == 1, let item = matches.first,
@@ -2978,11 +2958,8 @@ final class NativeMenuBarController: NSObject {
     let windowBindings = current.rowBindings
     func requireUnchangedRow(_ environment: MenuBarEnvironment, rowBindings: [StatusWindowBinding],
       bindings currentBindings: [String: StatusWindowBinding]?) throws {
-      guard isConcealed == wasConcealed, environment.display == before.display,
-        environment.displayFrame == before.displayFrame, environment.safeFrame == before.safeFrame,
-        environment.occlusionFrame == before.occlusionFrame, environment.boundary == before.boundary,
-        environment.boundaryWindowID == before.boundaryWindowID,
-        environment.launcherWindowID == before.launcherWindowID,
+      guard isConcealed == wasConcealed, environment.sameControls(as: before),
+        environment.boundary == before.boundary,
         Set(current.visible.compactMap(\.identity.persistentKey)) == visibleKeys,
         rowBindings == windowBindings, currentBindings == bindings else { throw failure }
     }
@@ -3090,93 +3067,47 @@ final class NativeMenuBarController: NSObject {
     item.actions.contains(secondary ? kAXShowMenuAction as String : kAXPressAction as String)
   }
 
-  private func interact(
-    with original: ClassifiedSourceItem, movingToHidden: Bool?, secondary: Bool
-  ) async throws {
+  func move(_ original: ClassifiedSourceItem, toHidden: Bool) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     isBusy = true
     var token = generation
     var didReveal = false
-    let accessibilityAction = movingToHidden == nil
-      && Self.offersAccessibilityAction(original.observation, secondary: secondary)
     defer { isBusy = false }
     do {
-      try await waitForIdleInput(token: token, checkingPointer: !accessibilityAction)
+      try await waitForIdleInput(token: token)
       reveal(keepBoundaryVisible: true)
       didReveal = true
       token = generation
-      if movingToHidden == nil { NSApp.deactivate() }
       try await pause(0.25, token: token)
-      let prepared = try await stableTarget(original, token: token, allowingClipped: movingToHidden == nil)
+      let prepared = try await stableTarget(original, token: token)
       let target = prepared.item
       let environment = prepared.environment
       let frame = target.observation.frame!
-      nativeLog.notice("interact \(original.identity.persistentKey ?? "?", privacy: .public) toHidden=\(String(describing: movingToHidden), privacy: .public) frame=\(String(describing: frame), privacy: .public) boundary=\(String(describing: environment.boundary), privacy: .public)")
-      try requireIdleInput(checkingPointer: !accessibilityAction)
-      if movingToHidden == nil && (accessibilityAction || Self.isClipped(target.observation,
-        boundary: environment.boundary, displayFrame: environment.displayFrame,
-        occlusionFrame: environment.occlusionFrame)) {
-        try await performAccessibilityAction(target.observation, secondary: secondary, token: token,
-          environment: environment)
-        return
-      }
-      // Window-addressed placement verifies its exact PID/window instead of the pointer hit target.
-      if movingToHidden != true {
+      try requireIdleInput()
+      // Window-addressed hiding verifies its PID/window instead of a pointer hit.
+      if !toHidden {
         try await verifyPointerTarget(prepared, token: token)
       } else if try checkedEnvironment() != environment {
         throw MenuBarFailure(L("The menu bar changed before the action. Try again."))
       }
-      let source = CGPoint(x: frame.midX, y: frame.midY)
-      let events: [(CGEventType, CGPoint, Bool)]?
-      if let toHidden = movingToHidden {
-        let alreadyHidden = try Self.checkedHiddenSide(frame, boundary: environment.boundary)
-        if alreadyHidden == toHidden { return }
-        if toHidden {
-          let sourceWindow = try statusWindow(for: target.observation, requiringOnscreen: true)
-          let ownPID = ProcessInfo.processInfo.processIdentifier
-          let boundaryWindow = StatusWindowBinding(id: environment.boundaryWindowID, pid: ownPID,
-            bundle: Bundle.main.bundleIdentifier)
-          let launcherWindow = StatusWindowBinding(id: environment.launcherWindowID, pid: ownPID,
-            bundle: Bundle.main.bundleIdentifier)
-          // Address the native window directly; the invisible boundary is too narrow for pointer hit-testing.
-          try await moveTargeted(source: sourceWindow, anchor: boundaryWindow,
-            fallback: launcherWindow, token: token, hiding: prepared)
-          events = nil
-        } else {
-          let disposition = try SafeDefaultCorrectionPlanner().plan(
-            target: target.identity.provisionalKey!, in: prepared.snapshot.items,
-            boundaryFrame: environment.boundary, launcherFrame: environment.launcher,
-            safeMenuBarFrame: environment.safeFrame)
-          guard case .move(let plan) = disposition else { return }
-          events = plan.events.map { event in
-            let type: CGEventType
-            switch event.kind {
-            case .move: type = .mouseMoved
-            case .leftMouseDown: type = .leftMouseDown
-            case .leftMouseDragged: type = .leftMouseDragged
-            case .leftMouseUp: type = .leftMouseUp
-            }
-            return (type, CGPoint(x: event.location.x, y: event.location.y), event.commandOnly)
-          }
-        }
+      guard try Self.checkedHiddenSide(frame, boundary: environment.boundary) != toHidden else { return }
+      if toHidden {
+        let source = try statusWindow(for: target.observation, requiringOnscreen: true)
+        try await moveTargeted(source: source, anchor: environment.boundaryWindow,
+          fallback: environment.launcherWindow, token: token, hiding: prepared)
       } else {
-        events = [(.mouseMoved, source, false),
-          (secondary ? .rightMouseDown : .leftMouseDown, source, false),
-          (secondary ? .rightMouseUp : .leftMouseUp, source, false)]
+        let disposition = try SafeDefaultCorrectionPlanner().plan(
+          target: target.identity.provisionalKey!, in: prepared.snapshot.items,
+          boundaryFrame: environment.boundary, launcherFrame: environment.launcher,
+          safeMenuBarFrame: environment.safeFrame)
+        guard case .move(let plan) = disposition else { return }
+        try await post(plan.events, secondary: false, token: token, interruption: .placementInterrupted, target: prepared)
       }
-      if let events {
-        try await post(events, secondary: secondary, token: token, interruption: .placementInterrupted,
-          target: prepared)
-        nativeLog.notice("posted \(events.count) events for \(original.identity.persistentKey ?? "?", privacy: .public)")
-      }
-      if let toHidden = movingToHidden {
-        try await pause(0.25, token: token)
-        // In a crowded bar the hidden side is under the notch, so an item
-        // dragged there is clipped. Clipped on the hidden side is success.
-        let result = try await stableTarget(original, token: token, allowingClipped: toHidden)
-        guard Self.hiddenSide(result.item.observation.frame!, boundary: result.environment.boundary) == toHidden else {
-          throw MenuBarFailure(L("macOS did not move this item to its saved section. Command-drag it to the right of the tray icon, then retry."))
-        }
+      try await pause(0.25, token: token)
+      // In a crowded bar the hidden side can be clipped under the notch.
+      let result = try await stableTarget(original, token: token, allowingClipped: toHidden)
+      guard Self.hiddenSide(result.item.observation.frame!, boundary: result.environment.boundary) == toHidden else {
+        throw MenuBarFailure(L("macOS did not move this item to its saved section. Command-drag it to the right of the tray icon, then retry."))
       }
     } catch {
       if (token == generation || !isConcealed),
@@ -3342,21 +3273,10 @@ final class NativeMenuBarController: NSObject {
       }
     }
     func geometry(of target: AXUIElement) throws -> ItemFrame {
-      guard let positionValue = try value(kAXPositionAttribute as CFString, of: target),
-        let sizeValue = try value(kAXSizeAttribute as CFString, of: target),
-        CFGetTypeID(positionValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID()
-      else { throw failure }
-      let position = unsafeDowncast(positionValue, to: AXValue.self)
-      let size = unsafeDowncast(sizeValue, to: AXValue.self)
-      var point = CGPoint.zero
-      var dimensions = CGSize.zero
       var pid: pid_t = 0
-      guard AXValueGetType(position) == .cgPoint, AXValueGetType(size) == .cgSize,
-        AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &dimensions),
-        AXUIElementGetPid(target, &pid) == .success, pid == item.processIdentifier
-      else { throw failure }
-      let frame = ItemFrame(x: point.x, y: point.y, width: dimensions.width, height: dimensions.height)
-      guard frame.isUsable else { throw failure }
+      guard let frame = try ItemFrame(axPosition: value(kAXPositionAttribute as CFString, of: target),
+        axSize: value(kAXSizeAttribute as CFString, of: target)), frame.isUsable,
+        AXUIElementGetPid(target, &pid) == .success, pid == item.processIdentifier else { throw failure }
       return frame
     }
     let matching = try candidates.filter { candidate in
@@ -3485,7 +3405,7 @@ final class NativeMenuBarController: NSObject {
     return snapshot
   }
 
-  private func post(_ specifications: [(CGEventType, CGPoint, Bool)], secondary: Bool, token: Int,
+  private func post(_ specifications: [PointerEventSpecification], secondary: Bool, token: Int,
     interruption: NativeMenuActionError, target: StableTarget, allowingExpanded: Bool = false,
     deliveryStarted: @MainActor () -> Void = {}) async throws {
     guard let eventSource = CGEventSource(stateID: .privateState),
@@ -3494,11 +3414,11 @@ final class NativeMenuBarController: NSObject {
     eventSource.localEventsSuppressionInterval = 0
     let button: CGMouseButton = secondary ? .right : .left
     // Build every event before pressing a button, including the emergency release.
-    let events = try specifications.map { type, point, command in
-      guard let event = CGEvent(mouseEventSource: eventSource, mouseType: type,
-        mouseCursorPosition: point, mouseButton: button)
+    let events = try specifications.map { spec in
+      guard let event = CGEvent(mouseEventSource: eventSource, mouseType: spec.kind,
+        mouseCursorPosition: spec.location, mouseButton: button)
       else { throw MenuBarFailure(L("macOS could not create a pointer event.")) }
-      event.flags = command ? [.maskCommand] : []
+      event.flags = spec.commandOnly ? [.maskCommand] : []
       event.setIntegerValueField(.mouseEventClickState, value: 1)
       return event
     }
