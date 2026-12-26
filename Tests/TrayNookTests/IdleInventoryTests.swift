@@ -117,8 +117,13 @@ struct IdleInventoryTests {
 
     model.refresh(showProgress: false)
     try await waitUntil { scanner.calls == 1 }
+    var publications = 0
+    let subscription = model.objectWillChange.sink { publications += 1 }
+    defer { subscription.cancel() }
+    model.setRowCapacity(model.layout.rowCapacity)
     if manualRequest { model.refresh(invalidateIcons: true) }
     for _ in 0..<3 { model.runningApplicationsChanged(bundles: ["example.accessory"]) }
+    #expect(publications == 0)
     #expect(!model.scanning)
     #expect(scanner.calls == 1)
 

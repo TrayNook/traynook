@@ -25,7 +25,7 @@ enum VisibilityAction: Equatable {
 extension AppModel {
   var visibilityAction: VisibilityAction? {
     VisibilityAction(busy: busy || observingMenu, concealed: concealed, recovering: awaitingLayoutRecovery,
-      hasHiddenItems: layout.items.contains { $0.placement != .menuBar })
+      hasHiddenItems: !hiddenKeys.isEmpty)
   }
 
   func performVisibilityAction(_ action: VisibilityAction) {

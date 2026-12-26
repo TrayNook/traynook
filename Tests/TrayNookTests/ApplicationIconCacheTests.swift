@@ -74,7 +74,9 @@ struct ApplicationIconCacheTests {
     let previous = cache.icon(bundle: "example.first")
     let unaffected = cache.icon(bundle: "example.second")
     state.url = newURL
-    cache.invalidate(bundle: "example.first")
+    #expect(!cache.invalidate(bundle: "unrelated"))
+    #expect(cache.invalidate(bundle: "example.first"))
+    #expect(!cache.invalidate(bundle: "example.first"))
     let reloaded = cache.icon(bundle: "example.first")
 
     #expect(reloaded !== previous)
@@ -82,7 +84,8 @@ struct ApplicationIconCacheTests {
     #expect(cache.icon(bundle: "example.second") === unaffected)
     #expect(resolutions == ["example.first", "example.second", "example.first"])
     #expect(loadedPaths == [oldURL, oldURL, newURL])
-    cache.invalidateAll()
+    #expect(cache.invalidateAll())
+    #expect(!cache.invalidateAll())
     #expect(cache.icon(bundle: "example.second") !== unaffected)
     #expect(cache.applicationURL(for: "example.second") == newURL)
   }
@@ -101,7 +104,8 @@ struct ApplicationIconCacheTests {
     #expect(cache.icon(bundle: "com.apple.controlcenter", systemSymbol: "wifi") !== clock)
     #expect(loadedSymbols == ["clock", "wifi"])
     #expect(resolutions == 0)
-    cache.invalidateAll()
+    #expect(cache.invalidateAll())
+    #expect(!cache.invalidateAll())
     #expect(cache.icon(bundle: "com.apple.controlcenter", systemSymbol: "clock") !== clock)
     #expect(loadedSymbols == ["clock", "wifi", "clock"])
   }

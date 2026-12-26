@@ -52,13 +52,15 @@ final class ApplicationIconCache {
     return symbol("app.dashed")!
   }
 
-  func invalidate(bundle: String) {
-    applications.removeValue(forKey: bundle)
+  @discardableResult func invalidate(bundle: String) -> Bool {
+    applications.removeValue(forKey: bundle) != nil
   }
 
-  func invalidateAll() {
+  @discardableResult func invalidateAll() -> Bool {
+    guard !applications.isEmpty || !symbols.isEmpty else { return false }
     applications.removeAll()
     symbols.removeAll()
+    return true
   }
 
   private func symbol(_ name: String) -> NSImage? {

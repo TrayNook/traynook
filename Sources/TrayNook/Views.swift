@@ -134,7 +134,7 @@ struct SettingsView: View {
           Button(L("Dropdown Settings…")) { model.selectedTab = 2 }
           Divider()
           Button(L("Move All to Menu Bar")) { model.restoreAll() }
-            .disabled(!model.canEdit || model.layout.hiddenKeys.isEmpty)
+            .disabled(!model.canEdit || model.hiddenKeys.isEmpty)
           Button(L("Reset Layout…"), role: .destructive) { confirmReset = true }.disabled(model.busy)
           Divider()
           Button(L("Quit TrayNook")) { NSApp.terminate(nil) }
@@ -380,7 +380,9 @@ struct DropdownView: View {
   }
 
   private func grid(_ selections: [AppModel.DropdownSelection], columns: Int) -> some View {
-    LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 8), count: columns), alignment: .center, spacing: 8) {
+    let refreshGlyphs = showGlyphs && model.screenRecordingGranted
+      && selections.contains { $0.item.observation.isOnscreen == true }
+    return LazyVGrid(columns: Array(repeating: GridItem(.fixed(36), spacing: 8), count: columns), alignment: .center, spacing: 8) {
       Button {
         if presentation == model.dropdownPresentation { model.showSettings?() }
       } label: {
@@ -419,9 +421,9 @@ struct DropdownView: View {
         }
       }
     }.buttonStyle(DropdownButtonStyle()).padding(2)
-    .task(id: showGlyphs && model.screenRecordingGranted) {
-      guard showGlyphs, model.screenRecordingGranted else { return }
-      while !Task.isCancelled {
+    .task(id: refreshGlyphs) {
+      guard refreshGlyphs else { return }
+      while !Task.isCancelled && presentation == model.dropdownPresentation {
         model.refreshProxyImages()
         try? await Task.sleep(for: .seconds(1))
       }

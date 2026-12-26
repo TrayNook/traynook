@@ -105,6 +105,13 @@ struct ProxyImageCaptureTests {
       model.refreshProxyImages(showGlyphs: true, authorized: true)
       #expect(model.proxyImages["example.source"] != nil)
 
+      model.setRowCapacity(8)
+      let cached = model.proxyImages
+      #expect(cached["example.source"] != nil)
+      model.layout.items = [SavedItem(id: "example.source", placement: .alwaysHidden)]
+      #expect(model.proxyImages.isEmpty)
+      model.layout.items = [SavedItem(id: "example.source", placement: .dropdown)]
+      model.proxyImages = cached
       model.refreshProxyImages(showGlyphs: false, authorized: true)
       #expect(model.screenRecordingGranted)
       #expect(model.proxyImages.isEmpty)
