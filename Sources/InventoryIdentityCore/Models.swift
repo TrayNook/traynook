@@ -263,6 +263,12 @@ public struct InventorySnapshot: Equatable, Sendable {
   public let statusWindows: [StatusWindowState]?
   public let warnings: [String]
   public let metrics: ScanMetrics
+  private var verifiedReadiness = LayoutReadiness.unavailable
+
+  /// The evidence is immutable. Its age can change while an operation is suspended.
+  public var layoutReadiness: LayoutReadiness {
+    Date().timeIntervalSince(capturedAt) <= 3 ? verifiedReadiness : .unavailable
+  }
 
   public init(
     capturedAt: Date,
@@ -282,6 +288,7 @@ public struct InventorySnapshot: Equatable, Sendable {
     self.statusWindows = statusWindows
     self.warnings = warnings
     self.metrics = metrics
+    verifiedReadiness = validateLayout()
   }
 }
 

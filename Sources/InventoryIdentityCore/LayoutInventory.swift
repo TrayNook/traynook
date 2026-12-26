@@ -22,9 +22,8 @@ extension InventorySnapshot {
     return failures
   }
 
-  public var layoutReadiness: LayoutReadiness {
-    guard permission == .granted, Date().timeIntervalSince(capturedAt) <= 3,
-      !metrics.budgetExceeded else { return .unavailable }
+  func validateLayout() -> LayoutReadiness {
+    guard permission == .granted, !metrics.budgetExceeded else { return .unavailable }
     if completeness == .complete { return .complete }
     guard let failures = timedOutOwners, let windows = statusWindows, !windows.isEmpty,
       Set(windows.map(\.windowIdentifier)).count == windows.count,

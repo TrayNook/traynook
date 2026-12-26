@@ -831,7 +831,7 @@ final class AppModel: ObservableObject {
     guard !busy, !Task.isCancelled, !sessionSuspended else { return false }
     guard Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
       invalidateRecoveryObservation()
-      recordInventoryDiagnostic(snapshot)
+      recordInventoryDiagnostic(snapshot, readiness: .unavailable)
       scanComplete = false
       if concealed { await verifyConcealmentDuringInventoryFailure(.staleSnapshot) }
       else { message = NativeMenuActionError.inventoryUnavailable.localizedDescription }
@@ -1626,12 +1626,12 @@ final class AppModel: ObservableObject {
   func acceptScanStatus(_ snapshot: InventorySnapshot, firstSnapshot: Bool = false,
     publishCompletion: Bool = true) -> Bool {
     guard !sessionSuspended else { return false }
-    recordInventoryDiagnostic(snapshot)
     let wasConcealed = concealed
     let wasGranted = permissionGranted
     let wasComplete = scanComplete
     let granted = snapshot.permission == .granted
     let readiness = snapshot.layoutReadiness
+    recordInventoryDiagnostic(snapshot, readiness: readiness)
     let usable = readiness != .unavailable
     if !usable { pendingHiddenReturns.removeAll() }
     if readiness != .complete {
@@ -1707,7 +1707,7 @@ final class AppModel: ObservableObject {
     return false
   }
 
-  private func recordInventoryDiagnostic(_ snapshot: InventorySnapshot) {
+  private func recordInventoryDiagnostic(_ snapshot: InventorySnapshot, readiness: LayoutReadiness) {
     let now = Date()
     let age = max(0, now.timeIntervalSince(snapshot.capturedAt))
     let complete = snapshot.permission == .granted && snapshot.completeness == .complete && age <= 3
@@ -1715,7 +1715,7 @@ final class AppModel: ObservableObject {
       : (snapshot.permission != .granted ? .permissionDenied
         : (snapshot.metrics.budgetExceeded ? .budgetExceeded
           : (snapshot.completeness != .complete ? .scanIncomplete : .inventoryUnavailable)))
-    let protectedTimeouts = snapshot.layoutReadiness == .protectedTimeouts
+    let protectedTimeouts = readiness == .protectedTimeouts
     if let last = lastDiagnosticInventory, last.reason == reason, last.protectedTimeouts == protectedTimeouts,
       complete || now.timeIntervalSince(last.recordedAt) < 60 { return }
     lastDiagnosticInventory = (reason, protectedTimeouts, now)
@@ -2607,12 +2607,9 @@ final class AppModel: ObservableObject {
 
   private func freshOperationInventory(preservingConcealment: Bool = false) async throws {
     let snapshot = try await readOperationInventory(inventoryService.operationScan)
-    if preservingConcealment {
-      guard snapshot.layoutReadiness != .unavailable,
-        Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
-        scanComplete = false
-        throw NativeMenuActionError.inventoryUnavailable
-      }
+    if preservingConcealment && snapshot.layoutReadiness == .unavailable {
+      scanComplete = false
+      throw NativeMenuActionError.inventoryUnavailable
     }
     accept(snapshot)
     try Task.checkCancellation() // identity review or a failed save cancels recovery
