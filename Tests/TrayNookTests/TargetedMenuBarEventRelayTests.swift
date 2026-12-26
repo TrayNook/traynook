@@ -107,7 +107,34 @@ struct TargetedMenuBarEventRelayTests {
     #expect(pointer == (["nearest", "row"].contains(scenario) ? origin : landing))
   }
 
-  @Test("An idle pointer at the left edge stays clear of the divider until the return is released",
+  @Test("Compact drags keep the separator or visible source on its verified row",
+    arguments: [18.0, 40.0, 52.0])
+  func compactPlacement(width: Double) {
+    typealias Controller = NativeMenuBarController
+    let origin = CGPoint(x: 1376, y: 785)
+    let row = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    func hold(x: Double, y: Double = 0) -> CGPoint {
+      let source = ItemFrame(x: x, y: y, width: width, height: 37)
+      return Controller.placementHoldPoint(origin, source: source, row: row)
+    }
+    #expect(hold(x: 1049) == CGPoint(x: 1049 + width / 2, y: 18))
+    #expect(hold(x: 950) == origin)
+    #expect(hold(x: 1049, y: -1692) == origin)
+    #expect(hold(x: -600) == origin)
+  }
+
+  @Test("A promoted icon stays in its visible slot while the return anchor is revalidated",
+    arguments: [CGPoint(x: 1376, y: 786), CGPoint(x: 0, y: 18)])
+  func visibleReturnHold(origin: CGPoint) {
+    let display = ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
+    let row = ItemFrame(x: 956, y: -1, width: 772, height: 39)
+    let source = ItemFrame(x: 1467, y: 0, width: 52, height: 37)
+    let point = NativeMenuBarController.placementHoldPoint(origin, source: source, row: row,
+      returningOn: display)
+    #expect(point == CGPoint(x: 1493, y: 18))
+  }
+
+  @Test("An idle pointer at the left edge stays clear of the divider during a clipped return",
     arguments: [false, true])
   func returnAtDisplayEdge(external: Bool) {
     typealias Controller = NativeMenuBarController
@@ -115,12 +142,13 @@ struct TargetedMenuBarEventRelayTests {
       : ItemFrame(x: 0, y: 0, width: 1728, height: 1117)
     let row = ItemFrame(x: display.x + 940, y: display.y - 1, width: 760, height: external ? 26 : 39)
     let origin = CGPoint(x: display.x, y: display.y + 18)
-    let point = Controller.returnHoldPoint(origin, display: display, row: row, sourceWidth: 38)
+    let clipped = ItemFrame(x: row.x - 20, y: display.y, width: 38, height: row.height - 2)
+    let point = Controller.placementHoldPoint(origin, source: clipped, row: row, returningOn: display)
     #expect(point.y > row.maxY && point.y < display.maxY)
     #expect(point.x > display.x && point.x < display.maxX)
     for ordinary in [CGPoint(x: origin.x + 80, y: origin.y), CGPoint(x: origin.x, y: origin.y + 100),
       CGPoint(x: origin.x - 1, y: origin.y)] {
-      #expect(Controller.returnHoldPoint(ordinary, display: display, row: row, sourceWidth: 38) == ordinary)
+      #expect(Controller.placementHoldPoint(ordinary, source: clipped, row: row, returningOn: display) == ordinary)
     }
 
     var cursor = origin

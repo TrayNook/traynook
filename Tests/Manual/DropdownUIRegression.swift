@@ -267,6 +267,10 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       print("PASS: visible owned fixture and sentinel preflight")
       guard let entries = layout["items"] as? [[String: Any]] else { throw CheckFailure("Missing layout items.") }
       let allowedKeys = Set(entries.compactMap { $0["id"] as? String })
+      // Removing the temporary capacity item slides the row. During that
+      // animation AX can already report the new positions while WindowServer
+      // still reports the old ones. As in prepareLayout, settle before scanning.
+      try await Task.sleep(for: .milliseconds(250))
       let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
       guard dropdownLayoutCoversSources(snapshot, allowedKeys: allowedKeys) else {
         throw CheckFailure("Cannot verify that the test layout covers every third-party source. The copied app was not launched.")

@@ -2580,13 +2580,19 @@ final class NativeMenuBarController: NSObject {
     return CGPoint(x: display.minX, y: point.y)
   }
 
-  // macOS lays out the lifted icon around the pointer. At the left edge it
-  // pushes the expanded divider completely off the row, moving the drop slot.
-  // Keep the hidden pointer clear of the bar for just this return gesture.
-  static func returnHoldPoint(_ point: CGPoint, display: ItemFrame, row: ItemFrame,
-    sourceWidth: Double) -> CGPoint {
-    guard display.isUsable, row.isUsable, sourceWidth > 0, sourceWidth.isFinite,
-      point.x >= display.minX, point.x <= display.minX + sourceWidth,
+  // The lifted window follows the hidden pointer. Leaving its slot can
+  // expose a clipped neighbour or slide visible icons past offscreen ones
+  // during the hold, invalidating the row just before release.
+  static func placementHoldPoint(_ point: CGPoint, source: ItemFrame, row: ItemFrame,
+    returningOn display: ItemFrame? = nil) -> CGPoint {
+    guard source.isUsable, row.isUsable else { return point }
+    if row.contains(source) {
+      return CGPoint(x: source.midX.rounded(.down), y: source.midY.rounded(.down))
+    }
+    // A clipped return has no safe slot. At the left edge the lifted icon
+    // can push the expanded divider completely offscreen.
+    guard let display, display.isUsable,
+      point.x >= display.minX, point.x <= display.minX + source.width,
       point.y >= row.y, point.y <= row.maxY else { return point }
     return CGPoint(x: display.midX.rounded(.down), y: display.midY.rounded(.down))
   }
@@ -2751,9 +2757,13 @@ final class NativeMenuBarController: NSObject {
       }
       return (target, Self.targetedRowEdge(at: point, on: initial.displayFrame, displays: displays))
     }
-    let pointer = alreadyRestored != nil && isConcealed
-      ? Self.returnHoldPoint(origin, display: initial.displayFrame, row: initial.safeFrame, sourceWidth: original.width)
-      : origin
+    let pointer: CGPoint
+    if !isConcealed && (source == initial.boundaryWindow || hiding != nil) {
+      pointer = Self.placementHoldPoint(origin, source: original, row: initial.safeFrame)
+    } else if alreadyRestored != nil && isConcealed {
+      pointer = Self.placementHoldPoint(origin, source: original, row: initial.safeFrame,
+        returningOn: initial.displayFrame)
+    } else { pointer = origin }
     hideCursor()
     var parked = false
     defer {

@@ -324,13 +324,14 @@ Cancelling the task or choosing Show All stops the retry. Run
 to check those decisions without sending input.
 
 Repeated `inventoryUnavailable` results at `selectedReturnRefusal: targetedMove`
-can occur when macOS slides the expanded divider completely offscreen
-while lifting the icon under a pointer at the left edge of the menu bar.
-For that return gesture TrayNook temporarily moves the hidden, idle
-pointer clear of the bar. It restores the original position only if
-the pointer stayed there and input is still idle. A missing divider
-still prevents a drop. Run `Scripts/test.sh --filter returnAtDisplayEdge`
-for the edge and interruption checks.
+can occur when lifting the icon shifts its neighbours past inactive windows.
+TrayNook holds the hidden, idle pointer in the icon's verified slot until
+release. If the icon is clipped and the pointer is at the left edge, it
+moves the pointer clear of the bar to keep the divider on the row.
+It restores the original position only if the pointer stayed there and
+input is still idle. A missing divider or changed order still prevents a
+drop. Run `Scripts/test.sh --filter 'visibleReturnHold|returnAtDisplayEdge'`
+for the placement and interruption checks.
 
 If an activation stops at `previousReturn`, the chosen app has not received
 the click. Check the preceding `selectedReturn` for the previous app. A new
