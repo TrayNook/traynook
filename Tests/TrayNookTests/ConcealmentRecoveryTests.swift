@@ -29,7 +29,7 @@ struct ConcealmentRecoveryTests {
   @Test("Stop, Keep Visible and safety review survive a dropdown reopen and a display change",
     arguments: ["stop", "keep", "timeout", "cancellation", "apply"])
   func recoveryIntent(_ event: String) async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner, diagnosticHistory: DiagnosticHistory(url: nil))
     defer { fixture.close() }
@@ -139,7 +139,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("A transient refusal during automatic resume waits for the dropdown to close and input to settle")
   func interruptedDropdownResume() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -173,7 +173,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("A split AX and window observation at final concealment leaves one idle retry")
   func recoveryAfterRowShift() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -214,7 +214,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Resume Layout survives a transient native refusal and still honors Keep All Visible")
   func interruptedExplicitResume() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -299,7 +299,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("A queued layout resumes after sleep unless explicit Reveal cancelled it", arguments: [false, true])
   func suspensionKeepsQueuedLayoutRequest(explicitReveal: Bool) async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -420,7 +420,7 @@ struct ConcealmentRecoveryTests {
   @Test("A previous menu cannot choose a proxy after access or visibility changes",
     arguments: ["permission", "sleep", "session", "show", "keep", "stop", "separator", "duplicateWake"])
   func interruptedDropdownSelection(_ event: String) throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner, boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
     defer { fixture.close() }
@@ -487,7 +487,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Stop during synchronous popover dismissal cancels the operation before it can start")
   func stopWhileClosingDropdown() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner, boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
     defer { fixture.close() }
@@ -566,7 +566,7 @@ struct ConcealmentRecoveryTests {
   @Test("Only a verified change of active row before promotion preserves the click",
     arguments: ActivationChange.allCases)
   func activationFollowsActiveRow(_ change: ActivationChange) async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner, boundWindows: true)
     defer { fixture.close() }
@@ -1036,7 +1036,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Sleep suspends scanning and rejects even complete late inventories")
   func suspensionBlocksInventory() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -1061,7 +1061,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Wake waits for session activation and duplicate lifecycle events resume only once")
   func resumeWaitsForActiveSession() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -1089,7 +1089,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Explicit Reveal during sleep prevents automatic restoration after wake")
   func explicitRevealCancelsSuspendedRecovery() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -1672,7 +1672,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("A display-change watchdog retains hiding with no remaining old window baseline")
   func screenChangesKeepSlowDiscoveryConcealed() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -1690,7 +1690,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Explicit Reveal ends display revalidation and a canceled background scan cannot rehide")
   func screenChangesRespectRevealDuringDiscovery() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     defer { fixture.close() }
@@ -1746,7 +1746,7 @@ struct ConcealmentRecoveryTests {
 
   @Test("Slow AX discovery keeps a verified unchanged native section hidden and pauses editing")
   func slowDiscoveryRetainsVerifiedConcealment() async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     let metadata = HeldSourceMetadata()
     defer { scanner.release(); metadata.release() }
     let fixture = Fixture(scanner: scanner, sourceStatusSnapshot: metadata.read)
@@ -1801,7 +1801,7 @@ struct ConcealmentRecoveryTests {
   @Test("Slow discovery still reveals for changed, missing, late, or permission-denied evidence",
     arguments: ["changed", "missing", "late", "permission"])
   func slowDiscoveryRejectsUnverifiedSources(_ condition: String) async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     let metadata = HeldSourceMetadata(blocked: condition == "late")
     defer { scanner.release(); metadata.release() }
     final class Permission { var granted = true }
@@ -1835,7 +1835,7 @@ struct ConcealmentRecoveryTests {
   @Test("Late watchdog evidence cannot change Reveal, shutdown, or a newer accepted inventory",
     arguments: ["reveal", "stop", "newer"])
   func slowDiscoveryDiscardsInvalidatedEvidence(_ change: String) async throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     let metadata = HeldSourceMetadata(blocked: true)
     defer { scanner.release(); metadata.release() }
     let fixture = Fixture(scanner: scanner, sourceStatusSnapshot: metadata.read)
@@ -1854,7 +1854,7 @@ struct ConcealmentRecoveryTests {
     #expect(!fixture.model.concealed)
   }
 
-  private func beginSlowScan(_ fixture: Fixture, scanner: HeldConcealmentScanner,
+  private func beginSlowScan(_ fixture: Fixture, scanner: HeldInventoryScanner,
     metadata: HeldSourceMetadata) async throws {
     fixture.model.reveal()
     try await fixture.model.native.waitForStableControls()
@@ -1867,11 +1867,6 @@ struct ConcealmentRecoveryTests {
     try await waitUntil { scanner.calls == 1 }
   }
 
-  private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
-    try #require(condition(), "The controlled discovery operation did not reach its expected state.")
-  }
 
   @Test("Changing unrelated panels cannot exhaust verified concealment during AX failures")
   func unrelatedPanelsKeepConcealment() throws {
@@ -2103,7 +2098,7 @@ struct ConcealmentRecoveryTests {
   @Test("Retry for an unresolved visible mirror only refreshes the divider",
     arguments: [Placement.dropdown, .alwaysHidden])
   func alignedMirrorRetry(_ placement: Placement) throws {
-    let scanner = HeldConcealmentScanner()
+    let scanner = HeldInventoryScanner()
     defer { scanner.release() }
     let fixture = Fixture(scanner: scanner)
     let model = fixture.model
@@ -2747,21 +2742,6 @@ private final class Fixture {
 
   func close() {
     controls.close(stopping: model)
-  }
-}
-
-private final class HeldConcealmentScanner: InventoryScanning, @unchecked Sendable {
-  private let lock = NSLock()
-  private let gate = DispatchSemaphore(value: 0)
-  private var count = 0
-  private var result: InventorySnapshot?
-  var calls: Int { lock.withLock { count } }
-  func set(_ snapshot: InventorySnapshot) { lock.withLock { result = snapshot } }
-  func release() { gate.signal() }
-  func scan(promptForPermission: Bool) -> InventorySnapshot {
-    lock.withLock { count += 1 }
-    gate.wait()
-    return lock.withLock { result! }
   }
 }
 

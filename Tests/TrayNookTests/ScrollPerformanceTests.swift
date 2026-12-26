@@ -18,25 +18,8 @@ struct ScrollPerformanceTests {
     controls.native.reveal(keepBoundaryVisible: true)
     defer { controls.close() }
 
-    let bundles = installedBundles()
-    let observations = (0..<30).map { index in
-      let bundle = bundles[index % bundles.count]
-      return RawSourceItemObservation(runtimeID: "fixture:\(index)", processIdentifier: 100,
-        bundleIdentifier: bundle, applicationName: "Fixture \(index)", role: "AXMenuBarItem",
-        frame: ItemFrame(x: 1000 + Double(index) * 28, y: 0, width: 24, height: 24),
-        actions: ["AXPress"],
-        metadata: LiveAccessibilityMetadata(identifierCandidate: "source-\(index)"),
-        observedOrder: index)
-    }
-    let inventory = IdentityAssessor().classify(observations)
-    let model = AppModel(native: controls.native, store: nil, currentAccessibilityPermission: { true })
-    model.permissionGranted = true
-    model.scanComplete = true
-    model.layout = SavedLayout(rowCapacity: 9, items: inventory.enumerated().compactMap { index, item in
-      guard let key = item.identity.persistentKey else { return nil }
-      return SavedItem(id: key, placement: index < 10 ? .menuBar : index < 25 ? .dropdown : .alwaysHidden)
-    })
-    model.items = inventory
+    let (model, bundleCount) = try controls.settingsBenchmark(includeSystemApps: false)
+    let inventory = model.items
     try await Task.sleep(for: .milliseconds(250))
     #expect(model.layout.items.count == 30)
     let host = NSHostingView(rootView: SettingsView(model: model, detailsExpanded: true))
@@ -80,7 +63,7 @@ struct ScrollPerformanceTests {
             model.scanning = true
             let snapshot = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
               items: inventory, warnings: [],
-              metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: bundles.count,
+              metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: bundleCount,
                 sourceItemCount: inventory.count))
             pollTask = Task { @MainActor in
               let pollStart = ContinuousClock.now
@@ -120,23 +103,6 @@ struct ScrollPerformanceTests {
       if polling { #expect(polls.accepted >= 2, "Both background inspection results must reach the model.") }
     }
   }
-
-  private func scrollViews(in view: NSView) -> [NSScrollView] {
-    let current = (view as? NSScrollView).map { [$0] } ?? []
-    return current + view.subviews.flatMap { scrollViews(in: $0) }
-  }
-
-  private func installedBundles() -> [String] {
-    let url = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support/io.github.mahenzon.TrayNook.dev/layout.json")
-    let layout = (try? LayoutStore(url: url).load()) ?? SavedLayout()
-    let candidates = layout.items.map { String($0.id.split(separator: "#")[0]) }
-      + ["com.raycast.macos", "org.mozilla.firefox", "com.microsoft.VSCode"]
-    let installed = Set(candidates.filter {
-      !$0.hasPrefix("com.apple.") && NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
-    }).sorted()
-    return installed.isEmpty ? ["example.fixture"] : Array(installed.prefix(10))
-  }
 }
 
 @MainActor
@@ -144,30 +110,4 @@ private final class PollMeasurements {
   var running = false
   var accepted = 0
   var latencies: [Double] = []
-}
-
-@MainActor
-private final class HeartbeatMeasurements {
-  var gaps: [Double] = []
-  var warmedGaps: [Double] = []
-  private var previous = ContinuousClock.now
-  private var warmed = false
-
-  func beginWarmed() {
-    previous = .now
-    warmed = true
-  }
-
-  func tick() {
-    let now = ContinuousClock.now
-    let gap = milliseconds(previous.duration(to: now))
-    gaps.append(gap)
-    if warmed { warmedGaps.append(gap) }
-    previous = now
-  }
-}
-
-private func milliseconds(_ duration: Duration) -> Double {
-  let parts = duration.components
-  return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
 }

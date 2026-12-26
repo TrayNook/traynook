@@ -20,28 +20,8 @@ struct SettingsOpeningTests {
     controls.launcher.isVisible = false
     defer { controls.close() }
 
-    let bundles = try #require(installedBundles().nilIfEmpty,
-      "The opening benchmark needs at least one installed application icon.")
-    let observations = (0..<30).map { index in
-      RawSourceItemObservation(runtimeID: "fixture:\(index)", processIdentifier: 100,
-        bundleIdentifier: bundles[index % bundles.count], applicationName: "Fixture \(index)",
-        role: "AXMenuBarItem",
-        frame: ItemFrame(x: 1000 + Double(index) * 28, y: 0, width: 24, height: 24),
-        actions: ["AXPress"],
-        metadata: LiveAccessibilityMetadata(identifierCandidate: "source-\(index)"),
-        observedOrder: index)
-    }
-    let inventory = IdentityAssessor().classify(observations)
-    let model = AppModel(native: controls.native, store: nil,
-      loginItemStatus: LoginItemStatus(read: { .notRegistered }, register: {}, unregister: {}),
-      currentAccessibilityPermission: { true })
-    model.permissionGranted = true
-    model.scanComplete = true
-    model.layout = SavedLayout(rowCapacity: 9, items: inventory.enumerated().compactMap { index, item in
-      guard let key = item.identity.persistentKey else { return nil }
-      return SavedItem(id: key, placement: index < 10 ? .menuBar : index < 25 ? .dropdown : .alwaysHidden)
-    })
-    model.items = inventory
+    let (model, bundleCount) = try controls.settingsBenchmark(includeSystemApps: true)
+    let inventory = model.items
     #expect(model.layout.items.count == 30)
 
     let window = NSWindow(contentRect: CGRect(x: 50, y: 50, width: 760, height: 590),
@@ -49,19 +29,19 @@ struct SettingsOpeningTests {
     window.isReleasedWhenClosed = false
     defer { window.close() }
     let manageable = inventory.filter { model.isManageable($0) }.count
-    print("SETTINGS_OPEN_FIXTURE savedItems=30 manageable=\(manageable) protected=\(30 - manageable) installedIconBundles=\(bundles.count) polling=false nativeControlsHidden=true")
+    print("SETTINGS_OPEN_FIXTURE savedItems=30 manageable=\(manageable) protected=\(30 - manageable) installedIconBundles=\(bundleCount) polling=false nativeControlsHidden=true")
 
     var phases: [String: Double] = [:]
     try await measure("firstRoot", window: window) {
       let creation = ContinuousClock.now
       let host = NSHostingView(rootView: SettingsView(model: model))
-      phases["hostCreation"] = openingMilliseconds(creation.duration(to: .now))
+      phases["hostCreation"] = milliseconds(creation.duration(to: .now))
       let assignment = ContinuousClock.now
       window.contentView = host
-      phases["contentAssignment"] = openingMilliseconds(assignment.duration(to: .now))
+      phases["contentAssignment"] = milliseconds(assignment.duration(to: .now))
       let presentation = ContinuousClock.now
       window.orderFront(nil)
-      phases["orderFront"] = openingMilliseconds(presentation.duration(to: .now))
+      phases["orderFront"] = milliseconds(presentation.duration(to: .now))
     }
     for key in phases.keys.sorted() {
       print("SETTINGS_OPEN_PHASE case=firstRoot phase=\(key) duration=\(phases[key]!)ms")
@@ -102,7 +82,7 @@ struct SettingsOpeningTests {
 
   private func measure(_ name: String, window: NSWindow,
     transition: (() -> Void)? = nil, prepare: () -> Void) async throws {
-    let heartbeat = OpeningHeartbeat()
+    let heartbeat = HeartbeatMeasurements()
     let heartbeatTask = Task { @MainActor in
       while !Task.isCancelled {
         do { try await Task.sleep(for: .milliseconds(2)) }
@@ -115,8 +95,8 @@ struct SettingsOpeningTests {
     prepare()
     let flushStart = ContinuousClock.now
     flush(window)
-    let firstFlush = openingMilliseconds(flushStart.duration(to: .now))
-    let initial = openingMilliseconds(start.duration(to: .now))
+    let firstFlush = milliseconds(flushStart.duration(to: .now))
+    let initial = milliseconds(start.duration(to: .now))
     // Captures construction even before the heartbeat task gets its first turn.
     heartbeat.tick()
     var work: [Double] = []
@@ -130,13 +110,13 @@ struct SettingsOpeningTests {
         transitioned = true
       }
       flush(window)
-      work.append(openingMilliseconds(frameStart.duration(to: .now)))
+      work.append(milliseconds(frameStart.duration(to: .now)))
     } while ContinuousClock.now < deadline
     heartbeatTask.cancel()
     await heartbeatTask.value
     let gaps = heartbeat.gaps.sorted()
     try #require(!work.isEmpty && !gaps.isEmpty)
-    print("SETTINGS_OPEN case=\(name) initial=\(initial)ms firstFlush=\(firstFlush)ms settleWorkMax=\(work.max()!)ms heartbeatP95=\(gaps[Int(Double(gaps.count - 1) * 0.95)])ms heartbeatMax=\(gaps.last!)ms samples=\(gaps.count) elapsed=\(openingMilliseconds(start.duration(to: .now)))ms")
+    print("SETTINGS_OPEN case=\(name) initial=\(initial)ms firstFlush=\(firstFlush)ms settleWorkMax=\(work.max()!)ms heartbeatP95=\(gaps[Int(Double(gaps.count - 1) * 0.95)])ms heartbeatMax=\(gaps.last!)ms samples=\(gaps.count) elapsed=\(milliseconds(start.duration(to: .now)))ms")
     #expect(([initial, firstFlush] + work + gaps).allSatisfy { $0.isFinite && $0 >= 0 })
     // A hang guard; this is not a display-frame or full production opening budget.
     #expect(gaps.last! < 500, "Settings content blocked the main actor for over 500 ms.")
@@ -148,38 +128,4 @@ struct SettingsOpeningTests {
     window.displayIfNeeded()
     CATransaction.flush()
   }
-
-  private func installedBundles() -> [String] {
-    // Read-only: use realistic locally installed icons without loading user preferences into the model.
-    let url = FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support/io.github.mahenzon.TrayNook.dev/layout.json")
-    let layout = (try? LayoutStore(url: url).load()) ?? SavedLayout()
-    let candidates = layout.items.map { String($0.id.split(separator: "#")[0]) }
-      + ["com.raycast.macos", "org.mozilla.firefox", "com.microsoft.VSCode",
-         "com.apple.finder", "com.apple.Safari", "com.apple.systempreferences"]
-    return Array(Set(candidates.filter {
-      NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
-    }).sorted().prefix(10))
-  }
-}
-
-@MainActor
-private final class OpeningHeartbeat {
-  var gaps: [Double] = []
-  private var previous = ContinuousClock.now
-
-  func tick() {
-    let now = ContinuousClock.now
-    gaps.append(openingMilliseconds(previous.duration(to: now)))
-    previous = now
-  }
-}
-
-private func openingMilliseconds(_ duration: Duration) -> Double {
-  let parts = duration.components
-  return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
-}
-
-private extension Array {
-  var nilIfEmpty: Self? { isEmpty ? nil : self }
 }

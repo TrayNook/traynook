@@ -221,12 +221,6 @@ struct WindowMetadataReaderTests {
     probe.release()
     #expect(await current.value?.map(\.id) == [2])
   }
-
-  private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
-    try #require(condition(), "The serial reader did not reach the expected state.")
-  }
 }
 
 private final class BlockingWindowLoad: @unchecked Sendable {
@@ -304,11 +298,5 @@ struct LatestNativeInspectionTests {
     #expect(await revealed.value == .failure(.init(.environmentChanged)))
     probe.release()
     #expect(probe.maximumConcurrent == 1)
-  }
-
-  private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
-    try #require(condition(), "The isolated native inspection did not reach the expected state.")
   }
 }

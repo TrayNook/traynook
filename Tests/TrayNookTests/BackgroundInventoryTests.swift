@@ -350,12 +350,6 @@ struct BackgroundInventoryTests {
       #expect(reveals.isEmpty)
     }
   }
-
-  private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
-    try #require(condition(), "The inventory acceptance did not reach the expected state within two seconds.")
-  }
 }
 
 @MainActor

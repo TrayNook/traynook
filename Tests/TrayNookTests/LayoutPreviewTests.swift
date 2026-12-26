@@ -275,11 +275,6 @@ struct LayoutPreviewTests {
     print("Preview snapshot: \(output.path)")
   }
 
-  private func scrollViews(in view: NSView) -> [NSScrollView] {
-    let current = (view as? NSScrollView).map { [$0] } ?? []
-    return current + view.subviews.flatMap { scrollViews(in: $0) }
-  }
-
   private func previewSurfaces(in view: NSView) -> [PreviewDragSurface.Surface] {
     let current = (view as? PreviewDragSurface.Surface).map { [$0] } ?? []
     return current + view.subviews.flatMap { previewSurfaces(in: $0) }

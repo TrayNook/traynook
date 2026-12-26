@@ -1,4 +1,5 @@
 import AppKit
+import InventoryIdentityCore
 import Testing
 
 @testable import TrayNook
@@ -40,4 +41,36 @@ struct StatusBarFixture {
     for (key, value) in preferences { defaults.set(value, forKey: key) }
     defaults.synchronize()
   }
+}
+
+@MainActor
+func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+  let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+  while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+  try #require(condition(), "Timed out waiting for the expected state.", sourceLocation: sourceLocation)
+}
+
+final class HeldInventoryScanner: InventoryScanning, @unchecked Sendable {
+  private let lock = NSLock()
+  private let gate = DispatchSemaphore(value: 0)
+  private var count = 0
+  private var result: InventorySnapshot?
+
+  var calls: Int { lock.withLock { count } }
+  func set(_ snapshot: InventorySnapshot) { lock.withLock { result = snapshot } }
+  func release(_ count: Int = 1) { for _ in 0..<count { gate.signal() } }
+
+  func scan(promptForPermission: Bool) -> InventorySnapshot {
+    lock.withLock { count += 1 }
+    gate.wait()
+    return lock.withLock { result } ?? InventorySnapshot(capturedAt: Date(), permission: .granted,
+      completeness: .complete, items: [], warnings: [],
+      metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
+  }
+}
+
+@MainActor
+func scrollViews(in view: NSView) -> [NSScrollView] {
+  let current = (view as? NSScrollView).map { [$0] } ?? []
+  return current + view.subviews.flatMap { scrollViews(in: $0) }
 }

@@ -154,12 +154,6 @@ struct IdleInventoryTests {
     try await waitUntil { fixture.permission.reads == 1 && model.scanComplete }
     #expect(scanner.calls == 2)
   }
-
-  private func waitUntil(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
-    try #require(condition(), "The inventory task did not reach the expected state within two seconds.")
-  }
 }
 
 @MainActor
@@ -196,31 +190,5 @@ private final class IdleInventoryFixture {
 
   func close() {
     controls.close(stopping: model)
-  }
-}
-
-private final class HeldInventoryScanner: InventoryScanning, @unchecked Sendable {
-  private let lock = NSLock()
-  private let gate = DispatchSemaphore(value: 0)
-  private var callCount = 0
-
-  var calls: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return callCount
-  }
-
-  func scan(promptForPermission: Bool) -> InventorySnapshot {
-    lock.lock()
-    callCount += 1
-    lock.unlock()
-    gate.wait()
-    return InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .complete,
-      items: [], warnings: [],
-      metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0))
-  }
-
-  func release(_ count: Int = 1) {
-    for _ in 0..<count { gate.signal() }
   }
 }
