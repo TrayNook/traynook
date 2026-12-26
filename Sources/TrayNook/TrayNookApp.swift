@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     launcher.button?.action = #selector(launcherClicked)
     launcher.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
     let native = NativeMenuBarController(launcher: launcher)
-    if smokeTest && (!native.verifyDisplayChangeBehavior() || !AppModel.verifyRecoveryBehavior(native: native)) {
+    if smokeTest && !native.verifyDisplayChangeBehavior() {
       native.remove()
       fputs("TRAYNOOK_MODEL_SMOKE_FAILED\n", stderr)
       exit(1)
@@ -90,10 +90,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       model.selectedTab = 1
       openSettings()
       Task { @MainActor in
-        guard await AppModel.verifyLaunchRecoveryBehavior(native: native) else {
-          fputs("TRAYNOOK_LAUNCH_RECOVERY_SMOKE_FAILED\n", stderr)
-          exit(1)
-        }
         try? await Task.sleep(for: .seconds(1))
         guard self.launcher.button?.window != nil, let window = self.settingsWindow,
           window.isVisible, window.contentView != nil, !self.model.native.isConcealed,

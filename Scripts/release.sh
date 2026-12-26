@@ -39,6 +39,7 @@ if [[ "$release_version" != *-* && ( -z "${TRAYNOOK_UPDATE_PRIVATE_KEY_FILE:-}" 
 fi
 
 "$root/Scripts/test.sh"
+TRAYNOOK_APPKIT_TESTS=1 "$root/Scripts/test.sh" --skip-build --no-parallel --filter ModelSmokeTests
 "$root/Scripts/build-app.sh" release
 app="$root/dist/TrayNook.app"
 "$root/Scripts/smoke-test.sh" "$app"

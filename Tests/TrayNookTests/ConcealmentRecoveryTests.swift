@@ -1103,13 +1103,6 @@ struct ConcealmentRecoveryTests {
     #expect(model.reapplyNotBefore == nil)
   }
 
-  @Test("Display mirror replacement preserves ranked identities while confirmed unsafe placement still reveals")
-  func screenChangesPreserveRankedMirrorIdentities() {
-    let fixture = Fixture()
-    defer { fixture.close() }
-    #expect(AppModel.verifyRankedDisplayRecovery(native: fixture.model.native))
-  }
-
   @Test("Ranked siblings need two matching complete sets of replacement windows before editing resumes",
     arguments: ["stable", "incomplete", "changed", "partial", "swapped", "missingBinding",
       "panel", "oldPanel", "unboundPanel", "reusedPanel"])
@@ -1731,17 +1724,6 @@ struct ConcealmentRecoveryTests {
     model.reveal()
     #expect(model.lastReveal?.reason == .userReveal)
     #expect(model.diagnosticsReport().reapplyNotBefore == nil)
-  }
-
-  @Test("Diagnostics preserves original failure through native cleanup and Settings reveal")
-  func diagnosticsPreservesFailure() async {
-    let fixture = Fixture()
-    defer { fixture.close() }
-    var suspended = false
-    fixture.model.native.onSessionSuspend = { _ in suspended = true }
-    #expect(await AppModel.verifyLaunchRecoveryBehavior(native: fixture.model.native))
-    fixture.model.native.onSessionSuspend?("fixture")
-    #expect(suspended)
   }
 
   @Test("Slow AX discovery keeps a verified unchanged native section hidden and pauses editing")

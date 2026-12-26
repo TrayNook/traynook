@@ -26,7 +26,7 @@ jobs:
       - run: Scripts/test-homebrew-cask.sh
       - run: Scripts/test-release-workflow.sh
       - run: Scripts/test.sh
-      - run: TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --skip-build --filter UpdateControllerTests.sparkleSettings
+      - run: TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --skip-build --no-parallel --filter 'UpdateControllerTests.sparkleSettings|ModelSmokeTests'
       - run: Scripts/test-update-feed.sh
       - run: Scripts/build-app.sh
       - run: Scripts/smoke-test.sh

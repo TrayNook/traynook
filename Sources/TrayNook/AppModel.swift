@@ -128,7 +128,7 @@ final class AppModel: ObservableObject {
   private var scanTask: Task<Void, Never>?
   private var pendingRefreshShowsProgress: Bool?
   private var pollTask: Task<Void, Never>?
-  private var operationTask: Task<Void, Never>?
+  private(set) var operationTask: Task<Void, Never>?
   private(set) var pendingMenuBarOrder: [ClassifiedSourceItem]?
   private var scanGeneration = 0
   private var observationRevision = 0
@@ -146,7 +146,7 @@ final class AppModel: ObservableObject {
   private var attemptedLaunchRestore: Bool { recovery != .launch }
   private var applyingFullLayout: Bool { recovery.applying }
   private var recoveringLayout: Bool { recovery.applying && recovery.watchesIdentities }
-  private var launchRestoreRunning = false
+  var launchRestoreRunning = false
 
   private func transition(to next: LayoutRecovery) {
     guard recovery != next else { return }
@@ -164,7 +164,7 @@ final class AppModel: ObservableObject {
   @Published private var sleeping = false
   @Published private var sessionInactive = false
   private var sessionSuspended: Bool { sleeping || sessionInactive }
-  private var panelWatch: Task<Void, Never>?
+  private(set) var panelWatch: Task<Void, Never>?
   /// True while the dropdown is open; a promoted item waits until it closes.
   private(set) var dropdownShown = false
   @Published private(set) var activeProxyKey: String?
@@ -594,7 +594,7 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func cancelScan() {
+  func cancelScan() {
     scanGeneration += 1
     scanTask?.cancel()
     inventoryService.cancelPoll()
@@ -2200,7 +2200,7 @@ final class AppModel: ObservableObject {
     cleanup()
   }
 
-  private func recordOperationFailure(_ error: Error, context: String, affectedBundles: [String] = []) {
+  func recordOperationFailure(_ error: Error, context: String, affectedBundles: [String] = []) {
     let code = (error as? NativeMenuActionError).map { NativeMenuBarController.diagnosticReason($0).rawValue } ?? "failed"
     // Localized errors may contain item labels; copy only fixed categories.
     recordReveal(code == "inventoryUnavailable" ? .inventoryUnavailable : .operationFailure,
@@ -2933,7 +2933,7 @@ final class AppModel: ObservableObject {
     }
   }
 
-  @discardableResult private func watchPanel(interaction: NativeMenuInteraction? = nil,
+  @discardableResult func watchPanel(interaction: NativeMenuInteraction? = nil,
     owner: NSRunningApplication? = nil, dismissed: Bool = false) -> Bool {
     guard !Task.isCancelled else { return false }
     cancelPanelWatch()
@@ -3471,492 +3471,6 @@ final class AppModel: ObservableObject {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(summary, forType: .string)
     message = L("Diagnostics copied. Includes affected-app bundle identifiers; no full app inventory, item labels, window titles, or images.")
-  }
-}
-
-// MARK: - Packaged smoke checks
-
-extension AppModel {
-  // A fixture temporarily takes over the same native controller as the app.
-  private static func preserveCallbacks(of native: NativeMenuBarController) -> () -> Void {
-    let reveal = native.onReveal, external = native.onExternalReveal
-    let row = native.onMenuBarRowChange, suspend = native.onSessionSuspend
-    return {
-      native.onReveal = reveal
-      native.onExternalReveal = external
-      native.onMenuBarRowChange = row
-      native.onSessionSuspend = suspend
-    }
-  }
-
-  private static func smokeFailure(_ code: String) -> Bool {
-    fputs(code + "\n", stderr)
-    return false
-  }
-
-  private static func smokeSnapshot(_ completeness: InventoryScanCompleteness = .complete,
-    permission: AccessibilityPermissionStatus = .granted, items: [ClassifiedSourceItem] = [],
-    windows: [StatusWindowState]? = nil) -> InventorySnapshot {
-    InventorySnapshot(capturedAt: Date(), permission: permission, completeness: completeness,
-      items: items, statusWindows: windows, warnings: [],
-      metrics: ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: items.count))
-  }
-
-  private static func smokePair(_ first: UInt32, _ second: UInt32, onscreen: Bool? = nil) -> [ClassifiedSourceItem] {
-    IdentityAssessor().classify([first, second].enumerated().map { index, window in
-      RawSourceItemObservation(runtimeID: "10:\(index)", processIdentifier: 10,
-        bundleIdentifier: "example.pair", applicationName: "Fixture", role: "AXMenuBarItem",
-        frame: ItemFrame(x: 1100 + Double(index) * 24, y: 0, width: 24, height: 24),
-        actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index,
-        isOnscreen: onscreen, statusWindowIdentifier: window)
-    })
-  }
-
-  static func verifyRankedDisplayRecovery(native: NativeMenuBarController) -> Bool {
-    let restore = preserveCallbacks(of: native)
-    defer { restore() }
-    let original = smokePair(1, 2, onscreen: true)
-    let mirrored = smokePair(11, 12, onscreen: true)
-    for (displayPending, unsafe) in [(true, false), (false, false), (true, true)] {
-      let model = AppModel(native: native, store: nil)
-      model.layout.items = [SavedItem(id: "example.pair#w0", placement: .dropdown),
-        SavedItem(id: "example.pair#w1", placement: .menuBar)]
-      let saved = model.layout
-      model.items = original
-      model.acceptedInventory = model.inventory
-      model.permissionGranted = true
-      model.scanComplete = true
-      model.concealed = true
-      if displayPending { model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
-      let prepared = PreparedInventory(index: InventoryIndex(mirrored), statusWindows: [],
-        changes: keyedChanges(from: original, to: mirrored), known: Set(saved.items.map(\.id)),
-        hidden: ["example.pair#w0"])
-      let inspection = NativeMenuBarController.Inspection(setupMessage: nil, items: [
-        "10:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
-        "10:1": .init(behindBoundary: unsafe, isClipped: false, isVerifiedVisible: !unsafe),
-      ])
-      model.applyInventory(prepared, inspection: inspection)
-      if displayPending && !unsafe {
-        guard model.concealed, !model.canEdit, !model.canEditPlacement("example.pair#w0"),
-          model.items == original, model.acceptedInventory.items == original, model.layout == saved,
-          model.lastCompleteStatusWindows == nil, model.reapplyNotBefore == nil, model.lastReveal == nil else {
-          return smokeFailure("TRAYNOOK_DISPLAY_MIRRORS_CHANGED_RANKED_IDENTITIES")
-        }
-        model.reveal()
-        guard !model.waitingForDisplayInventory, model.lastReveal?.reason == .userReveal else { return false }
-      } else {
-        guard !model.concealed, model.lastReveal?.reason == .identityReview else { return false }
-      }
-    }
-    return true
-  }
-
-  /// Exercises launch failure handling without native moves or saved-state writes.
-  static func verifyLaunchRecoveryBehavior(native: NativeMenuBarController) async -> Bool {
-    let restore = preserveCallbacks(of: native)
-    defer { restore() }
-
-    func launchModel() -> AppModel {
-      let model = AppModel(native: native, store: nil)
-      model.permissionGranted = true
-      model.scanComplete = true
-      model.layout.items = [SavedItem(id: "example.fixture", placement: .dropdown)]
-      model.launchRestoreRunning = true
-      return model
-    }
-
-    func finish(_ model: AppModel) async -> Bool {
-      guard let task = model.operationTask else { return false }
-      await task.value
-      model.cancelScan()
-      return !model.busy
-    }
-
-    for error in [NativeMenuActionError.inventoryUnavailable, .inputNotIdle,
-      .inputInterrupted, .placementInterrupted] {
-      let model = launchModel()
-      var settingsOpened = false
-      model.showSettings = { settingsOpened = true }
-      model.runLayoutOperation(recovering: false) { _ in
-        if error == .inventoryUnavailable {
-          try Task.checkCancellation()
-          model.accept(smokeSnapshot(.incomplete))
-          try Task.checkCancellation()
-        }
-        throw error
-      }
-      guard await finish(model), !settingsOpened, let retry = model.reapplyNotBefore else {
-        return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED")
-      }
-      if error == .inventoryUnavailable {
-        guard !model.scanComplete, !model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-          return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_USED_INCOMPLETE_SCAN")
-        }
-        model.accept(smokeSnapshot())
-      }
-      guard !model.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
-        model.takeLayoutRecovery(now: retry, inputIsIdle: true),
-        !model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-        return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_NOT_RETRIED")
-      }
-      var retried = false
-      model.runLayoutOperation(recovering: true) { _ in retried = true }
-      guard await finish(model), retried, model.reapplyNotBefore == nil, !settingsOpened else {
-        return smokeFailure("TRAYNOOK_LAUNCH_RECOVERY_DID_NOT_COMPLETE")
-      }
-    }
-
-    for finalConcealment in [false, true] {
-      let overlapping = launchModel()
-      overlapping.runLayoutOperation(recovering: true) { _ in
-        let frame = ItemFrame(x: 1108, y: 6.5, width: 24, height: 24)
-        let boundary = ItemFrame(x: 1129, y: 7.5, width: 2, height: 22)
-        if finalConcealment {
-          let items = IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "fixture:overlap",
-            processIdentifier: 100, bundleIdentifier: "example.fixture", applicationName: "Fixture", role: "AXMenuBarItem",
-            frame: frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 0)])
-          try NativeMenuBarController.validateConcealment(items, allowedKeys: ["example.fixture"],
-            boundary: boundary, safeFrame: ItemFrame(x: 956, y: -1, width: 772, height: 39))
-        } else {
-          _ = try NativeMenuBarController.checkedHiddenSide(frame, boundary: boundary)
-        }
-      }
-      guard await finish(overlapping), let retry = overlapping.reapplyNotBefore,
-        !overlapping.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
-        overlapping.takeLayoutRecovery(now: retry, inputIsIdle: true) else {
-        return smokeFailure("TRAYNOOK_BOUNDARY_OVERLAP_DROPPED_RECOVERY")
-      }
-    }
-
-    let cancelled = launchModel()
-    cancelled.runLayoutOperation(recovering: false) { _ in
-      cancelled.reveal()
-      throw NativeMenuActionError.inventoryUnavailable
-    }
-    guard await finish(cancelled), cancelled.reapplyNotBefore == nil,
-      cancelled.lastReveal?.reason == .userReveal else {
-      return smokeFailure("TRAYNOOK_CANCELLED_LAUNCH_RECOVERY_RETRIED")
-    }
-
-    for inventoryRecovered in [false, true] {
-      for error: Error in [CancellationError(), NativeMenuActionError.inventoryUnavailable] {
-        let migrating = launchModel()
-        migrating.concealed = true
-        var revealed = false
-        let onReveal = native.onReveal
-        native.onReveal = {
-          revealed = true
-          onReveal?()
-        }
-        migrating.runOperation(deactivateApp: false) {
-          migrating.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
-          if inventoryRecovered { migrating.waitingForDisplayInventory = false }
-          throw error
-        }
-        guard await finish(migrating), !revealed, migrating.lastReveal == nil,
-          migrating.reapplyNotBefore == nil else {
-          return smokeFailure("TRAYNOOK_DISPLAY_CANCELLATION_REVEALED_ITEMS")
-        }
-      }
-    }
-
-    let handedOff = launchModel()
-    var observationPreserved = false
-    handedOff.runOperation(deactivateApp: false) {
-      observationPreserved = native.verifyDisplayChangeBehavior(afterScreenChange: {
-        handedOff.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
-        return handedOff.operationTask?.isCancelled == false
-          && handedOff.watchPanel(dismissed: true)
-          && handedOff.panelWatch != nil
-      })
-    }
-    guard await finish(handedOff), observationPreserved else {
-      return smokeFailure("TRAYNOOK_DISPLAY_CHANGE_LOST_HANDOFF_OBSERVATION")
-    }
-    handedOff.cancelPanelWatch()
-    guard verifyRankedDisplayRecovery(native: native) else { return false }
-
-    for (revealBefore, revealAfter, rowOnly) in [
-      (false, false, false), (true, false, false), (false, true, false), (false, false, true),
-    ] {
-      let arranging = launchModel()
-      arranging.launchRestoreRunning = false
-      arranging.runLayoutOperation(recovering: false) { _ in
-        native.reveal()
-        if revealBefore { arranging.reveal() }
-        if rowOnly { native.onMenuBarRowChange?() }
-        else { arranging.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
-        if revealAfter { arranging.reveal() }
-        try Task.checkCancellation()
-      }
-      guard await finish(arranging), !arranging.concealed else { return false }
-      if revealBefore || revealAfter {
-        guard arranging.reapplyNotBefore == nil else { return false }
-      } else {
-        guard let retry = arranging.reapplyNotBefore,
-          !arranging.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-          return smokeFailure("TRAYNOOK_DISPLAY_CHANGE_LOST_FULL_LAYOUT_RECOVERY")
-        }
-        arranging.scanComplete = true
-        guard arranging.takeLayoutRecovery(now: retry, inputIsIdle: true) else { return false }
-      }
-    }
-
-    let failed = launchModel()
-    var settingsOpened = false
-    var originalFailure: DiagnosticsReport.Event?
-    failed.showSettings = { [weak failed] in
-      settingsOpened = true
-      originalFailure = failed?.lastReveal
-    }
-    failed.runLayoutOperation(recovering: false) { _ in throw NativeMenuActionError.responseTimedOut }
-    guard await finish(failed), failed.reapplyNotBefore == nil, settingsOpened,
-      failed.lastReveal == originalFailure, originalFailure?.reason == .operationFailure,
-      originalFailure?.failure == "layout.responseTimedOut" else {
-      return smokeFailure("TRAYNOOK_PERMANENT_LAUNCH_FAILURE_RETRIED")
-    }
-    let revalidation = launchModel()
-    let original = DiagnosticsReport.Event(reason: .operationFailure,
-      timestamp: Date(timeIntervalSince1970: 1_794_000_000), failure: "placement.failed",
-      affectedBundles: ["example.refusing"])
-    revalidation.runOperation(deactivateApp: false) {
-      revalidation.lastReveal = original
-      _ = revalidation.acceptScanStatus(smokeSnapshot(.incomplete))
-      throw AppError.message("Private item label must not enter diagnostics")
-    }
-    guard await finish(revalidation), revalidation.lastReveal == original,
-      !revalidation.diagnosticsReport().text.contains("Private item label") else {
-      return smokeFailure("TRAYNOOK_DIAGNOSTICS_LOST_ORIGINAL_FAILURE")
-    }
-    let feedbackCases: [(Error?, Bool, Bool)] = [
-      (NativeMenuActionError.inputNotIdle, true, true),
-      (AppError.message("Activation feedback fixture"), true, true),
-      (CancellationError(), true, false),
-      (nil, true, false),
-      (AppError.message("Background feedback fixture"), false, false),
-    ]
-    for (error, presentsFailure, shouldPresent) in feedbackCases {
-      let model = AppModel(native: native, store: nil)
-      var presentations = 0
-      var presentedAfterCleanup = true
-      var presentedMessage: String?
-      model.showSettings = { [weak model] in
-        presentations += 1
-        presentedAfterCleanup = model?.busy == false && model?.operationTask == nil
-        presentedMessage = model?.message
-      }
-      model.runOperation(revealOnFailure: false, deactivateApp: false,
-        showSettingsOnFailure: presentsFailure) {
-        if shouldPresent { model.dropdownOpened() }
-        if let error { throw error }
-      }
-      guard await finish(model), presentations == (shouldPresent ? 1 : 0),
-        presentedAfterCleanup, model.dropdownShown == shouldPresent,
-        !shouldPresent || presentedMessage == error?.localizedDescription else {
-        return smokeFailure("TRAYNOOK_ACTIVATION_FAILURE_FEEDBACK_FAILED")
-      }
-    }
-    return true
-  }
-
-  /// Runs only in --smoke-test, before the actual UI model is created. No TCC
-  /// requests or data writes: /dev/null cannot contain the test layout file.
-  static func verifyRecoveryBehavior(native: NativeMenuBarController) -> Bool {
-    let restore = preserveCallbacks(of: native)
-    defer { restore() }
-    let failing = AppModel(native: native,
-      store: LayoutStore(url: URL(fileURLWithPath: "/dev/null/traynook-layout.json")))
-    // Loading an invalid parent is already a recovery error. Clear it here
-    // so this check exercises a failed write rather than the load guard.
-    failing.recoveryRequired = false
-    failing.message = nil
-    failing.layout.items = [SavedItem(id: "example.fixture", placement: .dropdown)]
-    failing.restoreAll()
-    let saveError = L("Could not save layout. Check available disk space and folder permissions.")
-    guard failing.recoveryRequired, failing.message == saveError else { return false }
-    let denied = smokeSnapshot(.incomplete, permission: .denied)
-    failing.accept(denied)
-    guard failing.message == saveError else { return false }
-    let navigation = AppModel(native: native, store: nil)
-    navigation.accept(denied)
-    guard navigation.selectedTab == 0, !navigation.attemptedLaunchRestore else {
-      return smokeFailure("TRAYNOOK_PERMISSION_CHANGED_SETTINGS_TAB")
-    }
-    navigation.selectedTab = 2
-    navigation.accept(denied)
-    guard navigation.selectedTab == 2, !navigation.attemptedLaunchRestore else { return false }
-    navigation.dropdownOpened()
-    guard navigation.dropdownShown, !navigation.busy,
-      !navigation.canEdit else { return false }
-    navigation.dropdownClosed()
-    let granted = smokeSnapshot()
-    guard navigation.acceptScanStatus(granted), navigation.selectedTab == 2 else { return false }
-    let stable = AppModel(native: native, store: nil)
-    let windows = [StatusWindowState(processIdentifier: 10, windowIdentifier: 1,
-      frame: ItemFrame(x: -100, y: 0, width: 24, height: 24), isOnscreen: false)]
-    stable.accept(smokeSnapshot(windows: windows))
-    stable.layout.items = [SavedItem(id: "example.fixture", placement: .dropdown)]
-    stable.concealed = true
-    let stableIncomplete = smokeSnapshot(.incomplete, windows: windows)
-    for _ in 0..<8 {
-      guard !stable.acceptScanStatus(stableIncomplete), stable.concealed,
-        !stable.canEdit, stable.reapplyNotBefore == nil else {
-        return smokeFailure("TRAYNOOK_UNCHANGED_WINDOWS_REVEALED")
-      }
-    }
-    navigation.reveal()
-    guard navigation.attemptedLaunchRestore else { return false }
-    let recovering = AppModel(native: native, store: nil)
-    recovering.layout.items = [SavedItem(id: "example.fixture", placement: .dropdown)]
-    recovering.concealed = true
-    let incomplete = smokeSnapshot(.incomplete)
-    for _ in 0..<3 {
-      guard !recovering.acceptScanStatus(incomplete), recovering.concealed,
-        recovering.reapplyNotBefore == nil else { return false }
-    }
-    guard !recovering.acceptScanStatus(incomplete), !recovering.concealed,
-      let retry = recovering.reapplyNotBefore,
-      !recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-      return smokeFailure("TRAYNOOK_INVENTORY_RECOVERY_NOT_SCHEDULED")
-    }
-    guard !recovering.acceptScanStatus(incomplete), recovering.reapplyNotBefore == retry else { return false }
-    guard recovering.acceptScanStatus(granted),
-      !recovering.takeLayoutRecovery(now: retry.addingTimeInterval(-1), inputIsIdle: true),
-      recovering.takeLayoutRecovery(now: retry, inputIsIdle: true),
-      !recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else { return false }
-    recovering.environmentChanged("smoke check")
-    recovering.reveal()
-    guard recovering.reapplyNotBefore == nil else { return false }
-    recovering.environmentChanged("smoke check")
-    native.onExternalReveal?()
-    guard recovering.reapplyNotBefore == nil else { return false }
-
-    // A sibling recreated during the outage must still require identity review.
-    recovering.layout.items = [SavedItem(id: "example.pair#w0", placement: .dropdown),
-      SavedItem(id: "example.pair#w1", placement: .alwaysHidden)]
-    recovering.acceptedInventory = InventoryIndex(smokePair(1, 2))
-    recovering.transition(to: .waiting(.distantPast, .inventoryUnavailable))
-    recovering.accept(smokeSnapshot(items: smokePair(3, 2)))
-    guard recovering.reapplyNotBefore == nil else { return false }
-
-    let hiddenSource = RawSourceItemObservation(runtimeID: "10:0", processIdentifier: 10,
-      bundleIdentifier: "example.hidden", applicationName: "Hidden fixture", role: "AXMenuBarItem",
-      frame: ItemFrame(x: -100, y: 0, width: 24, height: 24), actions: ["AXPress"],
-      metadata: LiveAccessibilityMetadata(), observedOrder: 0, isOnscreen: false, statusWindowIdentifier: 10)
-    let returnedSource = RawSourceItemObservation(runtimeID: "20:0", processIdentifier: 20,
-      bundleIdentifier: "example.bar", applicationName: "Menu Bar fixture", role: "AXMenuBarItem",
-      frame: ItemFrame(x: 900, y: 0, width: 24, height: 24), actions: ["AXPress"],
-      metadata: LiveAccessibilityMetadata(), observedOrder: 1, isOnscreen: false, statusWindowIdentifier: 20)
-    for alreadyKnown in [true, false] {
-      recovering.layout.items = [SavedItem(id: "example.hidden", placement: .dropdown)]
-      if alreadyKnown { recovering.layout.items.append(SavedItem(id: "example.bar")) }
-      recovering.acceptedInventory = InventoryIndex(IdentityAssessor().classify([hiddenSource]))
-      recovering.transition(to: .waiting(.distantPast, .inventoryUnavailable))
-      recovering.accept(smokeSnapshot(items: IdentityAssessor().classify([hiddenSource, returnedSource])))
-      guard recovering.layout.items.first(where: { $0.id == "example.bar" })?.placement == .menuBar,
-        recovering.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) else {
-        return smokeFailure("TRAYNOOK_NEW_ITEM_DROPPED_RECOVERY")
-      }
-    }
-
-    // A superseded operation must not publish even a retry after Show All.
-    for error in [NativeMenuActionError.inputNotIdle, .inputInterrupted, .inventoryUnavailable] {
-      let attempt = recovering.beginLayoutAttempt(automatic: true)
-      recovering.reveal()
-      guard recovering.recovery.finishing(attempt, error: error, concealed: false,
-        hasHidden: true, permission: true, storageFailed: false) == .temporary else { return false }
-    }
-
-    // Replacing an activation with no observed windows must retire the prior
-    // watcher, just like either model-initiated or native-initiated reveals.
-    // These no-op tasks never query windows or initiate a native interaction.
-    func watcherCancelled(by action: () -> Void) -> Bool {
-      let previous = Task { @MainActor in }
-      recovering.panelWatch = previous
-      action()
-      let cancelled = previous.isCancelled && recovering.panelWatch == nil
-      previous.cancel()
-      recovering.panelWatch = nil
-      return cancelled
-    }
-    guard watcherCancelled(by: { recovering.watchPanel() }),
-      watcherCancelled(by: { recovering.reveal() }),
-      watcherCancelled(by: { native.reveal() }),
-      watcherCancelled(by: { native.onExternalReveal?() }) else {
-      return smokeFailure("TRAYNOOK_STALE_PANEL_WATCHER")
-    }
-    return verifyPreviewEditingBehavior(native: native) || smokeFailure("TRAYNOOK_PREVIEW_EDIT_FAILED")
-  }
-
-  private static func verifyPreviewEditingBehavior(native: NativeMenuBarController) -> Bool {
-    let editing = AppModel(native: native, store: nil)
-    editing.permissionGranted = true
-    editing.scanComplete = true
-    let keys = ["example.first", "example.second", "example.third", "com.apple.fixture"]
-    editing.items = IdentityAssessor().classify(keys.enumerated().map { index, key in
-      RawSourceItemObservation(runtimeID: "\(index):0", processIdentifier: Int32(index + 10),
-        bundleIdentifier: key, applicationName: key, role: "AXMenuBarItem",
-        frame: ItemFrame(x: 1100 + Double(index) * 24, y: 0, width: 24, height: 24),
-        actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: index)
-    })
-    let original = SavedLayout(items: [
-      SavedItem(id: keys[0], placement: .dropdown), SavedItem(id: "example.missing", placement: .dropdown),
-      SavedItem(id: keys[1], placement: .dropdown), SavedItem(id: keys[2], placement: .dropdown),
-      SavedItem(id: keys[3]),
-    ])
-    editing.layout = original
-    var dropdownClosed = false
-    editing.closeDropdown = { dropdownClosed = true }
-    editing.setPlacement(keys[0], .dropdown)
-    guard editing.layout == original, !editing.busy, !editing.undoManager.canUndo,
-      !dropdownClosed else {
-      editing.operationTask?.cancel()
-      return smokeFailure("TRAYNOOK_PLACEMENT_NOOP_REFRESHED")
-    }
-    guard !editing.commitPreviewMove(keys[3], to: .dropdown),
-      !editing.commitPreviewMove("example.unknown", to: .dropdown),
-      !editing.commitPreviewMove(keys[0], to: .dropdown, before: "example.missing"),
-      editing.layout == original, !editing.undoManager.canUndo,
-      editing.commitPreviewMove(keys[2], to: .dropdown),
-      !editing.undoManager.canUndo, !editing.busy else { return false }
-
-    editing.undoManager.groupsByEvent = false
-    editing.undoManager.beginUndoGrouping()
-    let moved = editing.commitPreviewMove(keys[2], to: .dropdown, before: keys[0])
-    editing.undoManager.endUndoGrouping()
-    guard moved, editing.layout == original.moving(keys[2], to: .dropdown, before: keys[0]),
-      editing.undoManager.canUndo, !editing.busy else { return false }
-    editing.undoManager.undo()
-    guard editing.layout == original, !editing.undoManager.canUndo, editing.undoManager.canRedo else { return false }
-    editing.undoManager.redo()
-    guard editing.layout == original.moving(keys[2], to: .dropdown, before: keys[0]),
-      editing.undoManager.canUndo, !editing.undoManager.canRedo else { return false }
-    editing.busy = true
-    let before = editing.layout
-    guard !editing.commitPreviewMove(keys[0], to: .dropdown, before: keys[2]),
-      editing.layout == before else { return false }
-    editing.busy = false
-    editing.undoManager.beginUndoGrouping()
-    defer { editing.undoManager.endUndoGrouping() }
-    dropdownClosed = false
-    editing.setPlacement(keys[0], .menuBar)
-    defer { editing.operationTask?.cancel() }
-    guard editing.busy, dropdownClosed, editing.message == nil,
-      !editing.canEdit, !editing.canEditPlacement(keys[0]), editing.canEditPlacement(keys[1]),
-      editing.pendingPlacementKeys == [keys[0]] else { return false }
-    // Another row remains usable, and joins the same serialized operation.
-    dropdownClosed = false
-    editing.setPlacement(keys[1], .alwaysHidden)
-    guard editing.pendingPlacementKeys == [keys[0], keys[1]], !dropdownClosed,
-      !editing.canEditPlacement(keys[1]), editing.canEditPlacement(keys[2]),
-      editing.layout.items.first(where: { $0.id == keys[0] })?.placement == .menuBar,
-      editing.layout.items.first(where: { $0.id == keys[1] })?.placement == .alwaysHidden else { return false }
-    let queued = editing.layout
-    editing.setPlacement(keys[0], .dropdown)
-    guard editing.layout == queued, editing.pendingPlacementKeys == [keys[0], keys[1]] else { return false }
-    editing.reveal()
-    editing.setPlacement(keys[2], .menuBar)
-    return !editing.canEditPlacement(keys[2]) && editing.layout == queued
   }
 }
 

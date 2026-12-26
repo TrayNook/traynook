@@ -72,8 +72,8 @@ Scripts/smoke-test.sh
 ```
 
 Build the app before running the smoke test. Smoke mode checks the app bundle,
-signature, launcher, and Settings without requesting permissions, changing the
-layout, or saving preferences. `--diagnose` reports permission state and
+signature, launcher, Settings, and dropdown focus without requesting permissions,
+changing the layout, or saving preferences. `--diagnose` reports permission state and
 aggregate inventory/capture metrics without saving images.
 
 Quit TrayNook and leave the keyboard and pointer idle for native checks in a
@@ -87,6 +87,10 @@ Scripts/test-native-boundary.sh
 Scripts/test-native-menu.sh --windows-only
 TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel
 ```
+
+CI and release verification run the AppKit suite's `ModelSmokeTests` separately
+from the packaged app. To run just the recovery, activation, and editing checks,
+add `--filter ModelSmokeTests` to the last command above.
 
 The AppKit suite simulates a previous display to test stale inventory after a
 switch. With two connected displays, also set `TRAYNOOK_MULTIDISPLAY_TESTS=1`
