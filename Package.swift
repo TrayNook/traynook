@@ -23,8 +23,7 @@ let package = Package(
         ),
         .testTarget(
             name: "InventoryIdentityCoreTests",
-            dependencies: ["InventoryIdentityCore"],
-            resources: [.copy("Fixtures")]
+            dependencies: ["InventoryIdentityCore"]
         ),
     ]
 )

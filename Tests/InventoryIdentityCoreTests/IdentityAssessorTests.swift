@@ -3,13 +3,6 @@ import Testing
 
 @testable import InventoryIdentityCore
 
-private struct GateAFixture: Decodable {
-  let relaunchBefore: [RawSourceItemObservation]
-  let relaunchAfter: [RawSourceItemObservation]
-  let ambiguousDuplicates: [RawSourceItemObservation]
-  let createdItem: RawSourceItemObservation
-}
-
 @Suite("Gate A identity and inventory logic")
 struct IdentityAssessorTests {
   private let assessor = IdentityAssessor()
@@ -32,10 +25,9 @@ struct IdentityAssessorTests {
   }
 
   @Test("Unique AX identifiers distinguish two items across relaunch and text changes")
-  func uniqueDiscriminatorsSurviveRelaunch() throws {
-    let fixture = try loadFixture()
-    let before = assessor.classify(fixture.relaunchBefore)
-    let after = assessor.classify(fixture.relaunchAfter)
+  func uniqueDiscriminatorsSurviveRelaunch() {
+    let before = assessor.classify(Self.relaunchBefore)
+    let after = assessor.classify(Self.relaunchAfter)
 
     #expect(
       before.map(\.identity.status) == [
@@ -55,8 +47,8 @@ struct IdentityAssessorTests {
   }
 
   @Test("Indistinguishable duplicate items remain Ambiguous")
-  func duplicatesRemainAmbiguous() throws {
-    let items = assessor.classify(try loadFixture().ambiguousDuplicates)
+  func duplicatesRemainAmbiguous() {
+    let items = assessor.classify(Self.ambiguousDuplicates)
 
     #expect(items.count == 2)
     #expect(items.allSatisfy { $0.identity.status == .ambiguous })
@@ -64,11 +56,10 @@ struct IdentityAssessorTests {
   }
 
   @Test("A newly observed bundle is reported as a created Source Item")
-  func detectsCreatedItem() throws {
-    let fixture = try loadFixture()
-    let before = assessor.classify(fixture.relaunchBefore)
+  func detectsCreatedItem() {
+    let before = assessor.classify(Self.relaunchBefore)
     let after = assessor.classify(
-      fixture.relaunchBefore + [fixture.createdItem]
+      Self.relaunchBefore + [Self.createdItem]
     )
 
     let changes = differ.changes(from: before, to: after)
@@ -81,10 +72,9 @@ struct IdentityAssessorTests {
   }
 
   @Test("Adding a second item from a running app preserves the first identity")
-  func detectsNewSiblingWithoutReplacingExistingIdentity() throws {
-    let fixture = try loadFixture()
-    let first = fixture.relaunchBefore[0]
-    let second = fixture.relaunchBefore[1]
+  func detectsNewSiblingWithoutReplacingExistingIdentity() {
+    let first = Self.relaunchBefore[0]
+    let second = Self.relaunchBefore[1]
     let before = assessor.classify([first])
     let after = assessor.classify([first, second])
 
@@ -100,7 +90,7 @@ struct IdentityAssessorTests {
 
   @Test("Adding an indistinguishable sibling reports a bundle inventory change")
   func detectsAmbiguousSiblingInventoryChange() throws {
-    let duplicates = try loadFixture().ambiguousDuplicates
+    let duplicates = Self.ambiguousDuplicates
     let before = assessor.classify([duplicates[0]])
     let after = assessor.classify(duplicates)
 
@@ -120,8 +110,8 @@ struct IdentityAssessorTests {
   }
 
   @Test("Siblings without identifiers are ranked by status-window creation order")
-  func siblingsRankedByWindowOrder() throws {
-    let duplicates = try loadFixture().ambiguousDuplicates
+  func siblingsRankedByWindowOrder() {
+    let duplicates = Self.ambiguousDuplicates
     let withWindows = duplicates.enumerated().map { index, raw in
       // Observed right-to-left on purpose: physical order must not matter.
       sibling(raw, window: UInt32(200 - index), x: Double(100 * index))
@@ -148,8 +138,8 @@ struct IdentityAssessorTests {
   }
 
   @Test("Identifier and rank keys are namespaced, unique, and never alias the plain bundle key")
-  func mixedSiblingKeys() throws {
-    let duplicates = try loadFixture().ambiguousDuplicates
+  func mixedSiblingKeys() {
+    let duplicates = Self.ambiguousDuplicates
     let named = sibling(duplicates[0], window: 5, x: 0, identifier: "w1")
     let unnamed = sibling(duplicates[1], window: 6, x: 100)
     let spaced = sibling(duplicates[1], window: 7, x: 200, identifier: "has space", runtimeID: "303:7")
@@ -187,8 +177,8 @@ struct IdentityAssessorTests {
   }
 
   @Test("An AX identifier that looks like a rank cannot mask a sibling's arrival or replacement")
-  func rankLikeAXIdentifier() throws {
-    let raw = try loadFixture().ambiguousDuplicates
+  func rankLikeAXIdentifier() {
+    let raw = Self.ambiguousDuplicates
     let named = sibling(raw[0], window: 5, x: 0, identifier: "w1")
     let ranked = sibling(raw[1], window: 6, x: 100)
     let pair = assessor.classify([named, ranked])
@@ -209,8 +199,8 @@ struct IdentityAssessorTests {
 
   @Test("Status windows without a verified AX item neither rank siblings nor get a saved key",
     arguments: [nil, "window:3"] as [String?])
-  func unverifiedWindowsStayRuntimeOnly(_ identifier: String?) throws {
-    let duplicates = try loadFixture().ambiguousDuplicates
+  func unverifiedWindowsStayRuntimeOnly(_ identifier: String?) {
+    let duplicates = Self.ambiguousDuplicates
     let item = sibling(duplicates[0], window: 9, x: 0, identifier: identifier)
     let panel = RawSourceItemObservation(runtimeID: "303:window:3", processIdentifier: 303,
       bundleIdentifier: item.bundleIdentifier, applicationName: item.applicationName,
@@ -357,15 +347,24 @@ struct IdentityAssessorTests {
     )
   }
 
-  private func loadFixture() throws -> GateAFixture {
-    let url = try #require(
-      Bundle.module.url(
-        forResource: "gate-a-scenarios",
-        withExtension: "json",
-        subdirectory: "Fixtures"
-      )
-    )
-    let data = try Data(contentsOf: url)
-    return try JSONDecoder().decode(GateAFixture.self, from: data)
+  private static func source(_ pid: Int32, _ order: Int, _ bundle: String, _ app: String,
+    x: Double, width: Double = 24, id: String? = nil, title: String, label: String? = nil) -> RawSourceItemObservation {
+    .init(runtimeID: "\(pid):\(order)", processIdentifier: pid, bundleIdentifier: bundle,
+      applicationName: app, role: "AXMenuBarItem", frame: .init(x: x, y: 0, width: width, height: 24),
+      actions: ["AXPress"], metadata: .init(identifierCandidate: id, title: title, label: label), observedOrder: order)
   }
+
+  private static let relaunchBefore = [
+    source(101, 0, "example.timer", "Timer", x: 1000, id: "timer.primary", title: "01:00", label: "One minute"),
+    source(101, 1, "example.timer", "Timer", x: 1024, width: 36, id: "timer.secondary", title: "Work", label: "Work timer"),
+  ]
+  private static let relaunchAfter = [
+    source(202, 0, "example.timer", "Timer", x: 960, width: 52, id: "timer.primary", title: "59:59", label: "Almost one hour"),
+    source(202, 1, "example.timer", "Timer", x: 1012, width: 48, id: "timer.secondary", title: "Break", label: "Break timer"),
+  ]
+  private static let ambiguousDuplicates = [
+    source(303, 0, "example.indistinguishable", "Indistinguishable", x: 1000, title: "A"),
+    source(303, 1, "example.indistinguishable", "Indistinguishable", x: 1024, title: "B"),
+  ]
+  private static let createdItem = source(404, 0, "example.new-item", "New Item", x: 936, title: "Ready", label: "New item")
 }

@@ -5,37 +5,16 @@ import Testing
 
 @Suite("Gate A addition validation runner")
 struct AdditionValidationRunnerTests {
+  private let original = TestInventory.item("example.original")
+  private let addition = TestInventory.item("example.target", pid: 200)
+
   @Test("Denied and incomplete baselines never arm validation")
   func invalidBaselinesDoNotArm() {
-    for initial in [
-      snapshot(
-        permission: .denied,
-        completeness: .incomplete,
-        items: []
-      ),
-      snapshot(
-        permission: .granted,
-        completeness: .incomplete,
-        items: []
-      ),
-    ] {
-      let scanner = SequenceScanner([initial])
+    for permission in [AccessibilityPermissionStatus.denied, .granted] {
       var armed = false
-      let report = runner(scanner: scanner).run(
-        intervalSeconds: 0.25,
-        timeoutSeconds: 60,
-        targetBundleIdentifier: "example.target",
-        markerUptimeNanoseconds: { nil },
-        onArmed: { armed = true }
-      )
-
+      let report = run([TestInventory.snapshot(permission: permission, complete: false)], marker: nil) { armed = true }
       #expect(!armed)
-      #expect(
-        report.status
-          == (initial.permission == .denied
-            ? .accessibilityDenied
-            : .inventoryIncomplete)
-      )
+      #expect(report.status == (permission == .denied ? .accessibilityDenied : .inventoryIncomplete))
       #expect(report.completeScanCount == 0)
       #expect(report.incompleteScanCount == 1)
     }
@@ -43,34 +22,9 @@ struct AdditionValidationRunnerTests {
 
   @Test("An incomplete sample is skipped without replacing the baseline")
   func incompleteSampleIsSkipped() {
-    let original = item(
-      bundleIdentifier: "example.original",
-      runtimeID: "100:0"
-    )
-    let addition = item(
-      bundleIdentifier: "example.target",
-      runtimeID: "200:0"
-    )
-    let scanner = SequenceScanner([
-      snapshot(items: [original]),
-      snapshot(
-        completeness: .incomplete,
-        items: [],
-        incompleteApplicationCount: 1,
-        cannotCompleteApplicationCount: 1
-      ),
-      snapshot(items: [original, addition]),
-    ])
     var armed = false
-
-    let report = runner(scanner: scanner).run(
-      intervalSeconds: 0.25,
-      timeoutSeconds: 60,
-      targetBundleIdentifier: "example.target",
-      markerUptimeNanoseconds: { 0 },
-      onArmed: { armed = true }
-    )
-
+    let report = run([TestInventory.snapshot([original]), TestInventory.snapshot(complete: false),
+      TestInventory.snapshot([original, addition])], marker: 0) { armed = true }
     #expect(armed)
     #expect(report.status == .detected)
     #expect(report.completedScanCount == 3)
@@ -83,33 +37,8 @@ struct AdditionValidationRunnerTests {
 
   @Test("Repeated incomplete samples time out without fabricated additions")
   func incompleteSamplesTimeOut() {
-    let original = item(
-      bundleIdentifier: "example.original",
-      runtimeID: "100:0"
-    )
-    let scanner = SequenceScanner([
-      snapshot(items: [original]),
-      snapshot(
-        completeness: .incomplete,
-        items: [],
-        incompleteApplicationCount: 1,
-        cannotCompleteApplicationCount: 1
-      ),
-    ])
-    let clock = StepClock(step: 1_000_000_000)
-    let runner = AdditionValidationRunner(
-      scanner: scanner,
-      uptimeNanoseconds: clock.now,
-      sleep: { _ in }
-    )
-
-    let report = runner.run(
-      intervalSeconds: 0.25,
-      timeoutSeconds: 2,
-      targetBundleIdentifier: "example.target",
-      markerUptimeNanoseconds: { 1_000_000_000 }
-    )
-
+    let report = run([TestInventory.snapshot([original]), TestInventory.snapshot(complete: false)],
+      marker: 1_000_000_000, timeout: 2, times: [1_000_000_000, 2_000_000_000, 3_000_000_000])
     #expect(report.status == .additionTimedOut)
     #expect(report.incompleteScanCount == 1)
     #expect(report.detectedChangeKind == nil)
@@ -117,153 +46,43 @@ struct AdditionValidationRunnerTests {
 
   @Test("A marker newer than a clock sample cannot underflow")
   func futureMarkerDoesNotUnderflow() {
-    let original = item(
-      bundleIdentifier: "example.original",
-      runtimeID: "100:0"
-    )
-    let scanner = SequenceScanner([
-      snapshot(items: [original]),
-      snapshot(items: [original]),
-    ])
-    let clock = ScriptedClock([
-      100,
-      150,
-      160,
-      1_000_000_300,
-    ])
-    let runner = AdditionValidationRunner(
-      scanner: scanner,
-      uptimeNanoseconds: clock.now,
-      sleep: { _ in }
-    )
-
-    let report = runner.run(
-      intervalSeconds: 0.25,
-      timeoutSeconds: 0.5,
-      targetBundleIdentifier: "example.target",
-      markerUptimeNanoseconds: { 200 }
-    )
-
+    let baseline = TestInventory.snapshot([original])
+    let report = run([baseline, baseline], marker: 200, timeout: 0.5, times: [100, 150, 160, 1_000_000_300])
     #expect(report.status == .additionTimedOut)
     #expect(report.markerToDetectionMilliseconds == nil)
   }
 
-  private func runner(
-    scanner: any InventoryScanning
-  ) -> AdditionValidationRunner {
-    let clock = StepClock(step: 1_000_000)
-    return AdditionValidationRunner(
-      scanner: scanner,
-      uptimeNanoseconds: clock.now,
-      sleep: { _ in }
-    )
-  }
-
-  private func snapshot(
-    permission: AccessibilityPermissionStatus = .granted,
-    completeness: InventoryScanCompleteness = .complete,
-    items: [ClassifiedSourceItem],
-    incompleteApplicationCount: Int = 0,
-    cannotCompleteApplicationCount: Int = 0
-  ) -> InventorySnapshot {
-    InventorySnapshot(
-      capturedAt: Date(timeIntervalSince1970: 0),
-      permission: permission,
-      completeness: completeness,
-      items: items,
-      warnings: [],
-      metrics: ScanMetrics(
-        durationMilliseconds: 10,
-        inspectedApplicationCount: 2,
-        sourceItemCount: items.count,
-        incompleteApplicationCount: incompleteApplicationCount,
-        cannotCompleteApplicationCount:
-          cannotCompleteApplicationCount,
-        maximumApplicationScanMilliseconds: 5,
-        messagingTimeoutMilliseconds: 200
-      )
-    )
-  }
-
-  private func item(
-    bundleIdentifier: String,
-    runtimeID: String
-  ) -> ClassifiedSourceItem {
-    let identity = ProvisionalIdentityKey(
-      bundleIdentifier: bundleIdentifier
-    )
-    return ClassifiedSourceItem(
-      observation: RawSourceItemObservation(
-        runtimeID: runtimeID,
-        processIdentifier: 100,
-        bundleIdentifier: bundleIdentifier,
-        applicationName: "Fixture",
-        role: "AXMenuBarItem",
-        frame: ItemFrame(x: 0, y: 0, width: 24, height: 24),
-        actions: ["AXPress"],
-        metadata: LiveAccessibilityMetadata(),
-        observedOrder: 0
-      ),
-      identity: IdentityAssessment(
-        status: .provisionalBundleIdentity,
-        provisionalKey: identity
-      ),
-      manageability: .candidate
-    )
+  private func run(_ samples: [InventorySnapshot], marker: UInt64?, timeout: Double = 60,
+    times: [UInt64] = [0, 1_000_000, 2_000_000, 3_000_000, 4_000_000], onArmed: () -> Void = {})
+    -> AdditionValidationReport {
+    let clock = Script(times, fallback: .max)
+    let scanner = Script(samples, fallback: TestInventory.snapshot(permission: .denied, complete: false))
+    let runner = AdditionValidationRunner(scanner: scanner, uptimeNanoseconds: clock.next, sleep: { _ in })
+    return runner.run(intervalSeconds: 0.25, timeoutSeconds: timeout, targetBundleIdentifier: "example.target",
+      markerUptimeNanoseconds: { marker }, onArmed: onArmed)
   }
 }
 
-private final class SequenceScanner: InventoryScanning, @unchecked Sendable {
+private final class Script<Value: Sendable>: @unchecked Sendable {
   private let lock = NSLock()
-  private let snapshots: [InventorySnapshot]
-  private var index = 0
-
-  init(_ snapshots: [InventorySnapshot]) {
-    precondition(!snapshots.isEmpty)
-    self.snapshots = snapshots
+  private var values: ArraySlice<Value>
+  private let fallback: Value
+  init(_ values: [Value], fallback: Value) {
+    self.values = values[...]
+    self.fallback = fallback
   }
 
-  func scan(promptForPermission: Bool) -> InventorySnapshot {
-    lock.lock()
-    defer { lock.unlock() }
-    let snapshot = snapshots[min(index, snapshots.count - 1)]
-    index += 1
-    return snapshot
+  func next() -> Value {
+    lock.withLock {
+      guard let value = values.popFirst() else {
+        Issue.record("Unexpected extra read from the scripted \(Value.self) sequence.")
+        return fallback
+      }
+      return value
+    }
   }
 }
 
-private final class StepClock: @unchecked Sendable {
-  private let lock = NSLock()
-  private let step: UInt64
-  private var value: UInt64 = 0
-
-  init(step: UInt64) {
-    self.step = step
-  }
-
-  func now() -> UInt64 {
-    lock.lock()
-    defer { lock.unlock() }
-    value += step
-    return value
-  }
-}
-
-private final class ScriptedClock: @unchecked Sendable {
-  private let lock = NSLock()
-  private let values: [UInt64]
-  private var index = 0
-
-  init(_ values: [UInt64]) {
-    precondition(!values.isEmpty)
-    self.values = values
-  }
-
-  func now() -> UInt64 {
-    lock.lock()
-    defer { lock.unlock() }
-    let value = values[min(index, values.count - 1)]
-    index += 1
-    return value
-  }
+extension Script: InventoryScanning where Value == InventorySnapshot {
+  func scan(promptForPermission: Bool) -> InventorySnapshot { next() }
 }
