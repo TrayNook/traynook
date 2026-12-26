@@ -1,5 +1,9 @@
 import CoreGraphics
+import Foundation
 import InventoryIdentityCore
+
+// The harness and its helper processes must reserve the same slot width.
+let selectiveFixtureLength: CGFloat = ProcessInfo.processInfo.environment["TRAYNOOK_COMPACT_FIXTURES"] == "1" ? 8 : 24
 
 /// Shared by the standalone native checks. A disposable process owns one
 /// item, so we can require a distinct offscreen window for every display.

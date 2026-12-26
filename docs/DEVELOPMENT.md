@@ -137,7 +137,14 @@ The selective placement and cancellation checks allow only their own
 source and sentinel behind the separator. They stop if the other visible
 items cannot fit. Both checks verify each hidden fixture window against
 every display, including displays to the left of its own row. On a crowded
-display, first make a window on a wider display active and leave input idle.
+display, make a window on a wider display active or run with smaller test
+icons. Both sizes use the same placement and safety checks. Leave input idle.
+
+```sh
+TRAYNOOK_COMPACT_FIXTURES=1 Scripts/with-traynook-closed.swift Scripts/test-native-placement.sh
+TRAYNOOK_COMPACT_FIXTURES=1 Scripts/with-traynook-closed.swift Scripts/test-native-cancellation.sh
+```
+
 Keep the original icons in their current order and compare both rows
 after fixture cleanup.
 

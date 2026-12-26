@@ -22,7 +22,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
     if CommandLine.arguments.contains("--source") {
       UserDefaults.standard.set(isSentinel ? 4500 : 5000,
         forKey: "NSStatusItem Preferred Position Fixture")
-      let item = NSStatusBar.system.statusItem(withLength: 24)
+      let item = NSStatusBar.system.statusItem(withLength: selectiveFixtureLength)
       item.autosaveName = "Fixture"
       item.button?.title = isSentinel ? "S" : "F"
       item.button?.setAccessibilityIdentifier("TrayNookCancellationFixture")
@@ -80,7 +80,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
       return 1
     }
     UserDefaults.standard.set(600, forKey: "NSStatusItem Preferred Position TrayNook.HiddenBoundary")
-    let launcher = NSStatusBar.system.statusItem(withLength: 24)
+    let launcher = NSStatusBar.system.statusItem(withLength: selectiveFixtureLength)
     launcher.button?.title = "T"
     let native = NativeMenuBarController(launcher: launcher)
     let fixture = Process(), sentinel = Process()

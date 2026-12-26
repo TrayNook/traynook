@@ -11,6 +11,7 @@ check_dir="$(mktemp -d "${TMPDIR:-/tmp}/traynook-placement-check.XXXXXX")"
 trap 'rm -rf "$check_dir"' EXIT
 source "$repo_dir/Scripts/native-check.sh"
 build_controller_check "$repo_dir/Sources/TrayNook/NativeMenuBarController.swift" \
+  "$repo_dir/Tests/Manual/FixtureInventory.swift" \
   "$repo_dir/Tests/TrayNookTests/FixtureVisibility.swift" \
   "$repo_dir/Tests/Manual/SelectivePlacementCheck.swift" -o "$check_dir/Check"
 if [[ "${1:-}" == --compile-only ]]; then exit 0; fi

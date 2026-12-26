@@ -58,7 +58,7 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
   private func createSource() {
     let position = role == "Source" ? 5000 : role == "Sentinel" ? 4500 : 100
     UserDefaults.standard.set(position, forKey: "NSStatusItem Preferred Position Fixture")
-    let source = NSStatusBar.system.statusItem(withLength: 24)
+    let source = NSStatusBar.system.statusItem(withLength: selectiveFixtureLength)
     source.autosaveName = "Fixture"
     source.button?.title = role == "Source" ? "F" : role == "Sentinel" ? "S" : "A"
     source.button?.setAccessibilityIdentifier("TrayNookPlacement\(role)")
@@ -129,7 +129,7 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
   }
 
   private func snapshot() async throws -> InventorySnapshot {
-    let snapshot = await Task.detached { AccessibilityInventoryScanner().scan() }.value
+    let snapshot = try await readFixtureInventory()
     guard snapshot.permission == .granted, snapshot.completeness == .complete else {
       throw PlacementFailure("A complete fixture inventory is unavailable: \(snapshot.warnings.joined(separator: "; "))")
     }
@@ -199,7 +199,7 @@ private final class PlacementCheck: NSObject, NSApplicationDelegate {
     }
     let originalWindows = visibleWindows()
     UserDefaults.standard.set(600, forKey: "NSStatusItem Preferred Position TrayNook.HiddenBoundary")
-    let launcher = NSStatusBar.system.statusItem(withLength: 24)
+    let launcher = NSStatusBar.system.statusItem(withLength: selectiveFixtureLength)
     launcher.button?.title = "T"
     let native = NativeMenuBarController(launcher: launcher)
     var stage = "setup"
