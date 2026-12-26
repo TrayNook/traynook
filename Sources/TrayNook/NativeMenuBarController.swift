@@ -1627,6 +1627,19 @@ final class NativeMenuBarController: NSObject {
     case placement(anchor: StatusWindowBinding, predecessor: StatusWindowBinding?)
   }
 
+  // A horizontal slide invalidates this sample, but can settle before the landing deadline.
+  static func landingFramesSettled(_ pairs: (ItemFrame, ItemFrame)...) throws -> Bool {
+    var settled = true
+    for (before, after) in pairs {
+      guard before.isUsable, after.isUsable, before.y == after.y,
+        before.width == after.width, before.height == after.height else {
+        throw NativeMenuActionError.inventoryUnavailable
+      }
+      if before.x != after.x { settled = false }
+    }
+    return settled
+  }
+
   // A missing bundle lookup is inconclusive only while every window and PID
   // is still present. A later sample must match the original bindings exactly.
   static func landingBindingsReady(_ expected: [StatusWindowBinding], current: [StatusWindowBinding]) throws -> Bool {
@@ -1663,16 +1676,14 @@ final class NativeMenuBarController: NSObject {
       if let frame = try? await Self.selectedFrame(source, expectedFrame: windowFrame, deadline: deadline) {
         try checkOperation(token)
         let verified = statusWindows()
-        guard try checkedEnvironment(allowingExpanded: true) == current else {
-          throw NativeMenuActionError.inventoryUnavailable
-        }
+        let after = try checkedEnvironment(allowingExpanded: true)
+        guard after.sameControls(as: current) else { throw NativeMenuActionError.inventoryUnavailable }
         // Only repeat the reads. The drag was already delivered.
-        guard try Self.landingBindingsReady(bindings, current: Self.sortedBindings(verified)) else {
+        guard try Self.landingBindingsReady(bindings, current: Self.sortedBindings(verified)),
+          try Self.landingFramesSettled((windowFrame, statusWindowFrame(window, in: verified)),
+            (current.boundary, after.boundary), (current.launcher, after.launcher)) else {
           try await pause(0.02, token: token)
           continue
-        }
-        guard try statusWindowFrame(window, in: verified) == windowFrame else {
-          throw NativeMenuActionError.inventoryUnavailable
         }
         let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
           processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
@@ -1853,8 +1864,8 @@ final class NativeMenuBarController: NSObject {
     let boundaryFrame = try statusWindowFrame(boundaryBinding, in: windows)
     let sourceOuterFrame = try statusWindowFrame(sourceWindow, in: windows)
     let width = sourceOuterFrame.width
-    guard anchorFrame.minX - width >= environment.safeFrame.minX,
-      environment.boundary.maxX - width >= environment.safeFrame.minX + 2,
+    guard Self.canShowWhileConcealed(sourceWidth: width, anchor: anchorFrame,
+      boundary: environment.boundary, safeFrame: environment.safeFrame),
       prepared.snapshot.items.allSatisfy({ item in
         guard item.observation.runtimeID != source.runtimeID,
           item.observation.isOnscreen != false, let frame = item.observation.frame,
@@ -2794,10 +2805,7 @@ final class NativeMenuBarController: NSObject {
       if pressing, let target = hiding ?? offscreenReturn?.0,
         Self.hasConflictingDragWindow(source, key: target.item.identity.persistentKey,
           live: live, requireSingleWindow: requireSingleWindow) { return false }
-      guard let now = controller.environment(), now.display == initial.display,
-        now.displayFrame == initial.displayFrame, now.safeFrame == initial.safeFrame,
-        now.boundaryWindowID == initial.boundaryWindowID, now.launcherWindowID == initial.launcherWindowID,
-        now.boundary.width == initial.boundary.width,
+      guard let now = controller.environment(), now.sameControls(as: initial),
         Self.dragRowMatches(windows, live: live, row: initial.safeFrame, source: source,
           pressing: pressing, anchor: window, frame: frame)
       else { return false }
@@ -2815,13 +2823,12 @@ final class NativeMenuBarController: NSObject {
       }
       return (target, Self.targetedRowEdge(at: point, on: initial.displayFrame, displays: displays))
     }
-    let pointer: CGPoint
-    if !isConcealed && (source == initial.boundaryWindow || hiding != nil) {
-      pointer = Self.placementHoldPoint(origin, source: original, row: initial.safeFrame)
-    } else if alreadyRestored != nil && isConcealed {
-      pointer = Self.placementHoldPoint(origin, source: original, row: initial.safeFrame,
-        returningOn: initial.displayFrame)
-    } else { pointer = origin }
+    // A visible source must hold its slot even when the divider is expanded.
+    let returning = alreadyRestored != nil && isConcealed
+    let pointer = hiding != nil || source == initial.boundaryWindow || returning
+      ? Self.placementHoldPoint(origin, source: original, row: initial.safeFrame,
+        returningOn: returning ? initial.displayFrame : nil)
+      : origin
     hideCursor()
     var parked = false
     defer {

@@ -305,6 +305,22 @@ struct SelectivePlacementTests {
     }
   }
 
+  @Test("A landing needs stationary frames and rejects a row change or resize even during a slide")
+  func landingFrames() throws {
+    let settled = NativeMenuBarController.landingFramesSettled
+    let start = ItemFrame(x: 1010, y: 0, width: 24, height: 24)
+    let end = ItemFrame(x: 1020, y: 0, width: 24, height: 24)
+    #expect(try !settled((start, end), (boundary, boundary)))
+    #expect(try !settled((end, end), (end, start)))
+    #expect(try settled((end, end), (boundary, boundary)))
+    for changed in [ItemFrame(x: 1020, y: 24, width: 24, height: 24),
+      ItemFrame(x: 1020, y: 0, width: 25, height: 24), ItemFrame(x: 1020, y: 0, width: 24, height: 23)] {
+      #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+        try settled((start, end), (end, changed))
+      }
+    }
+  }
+
   @Test("Showing one source reserves room without pushing the boundary behind the safe edge")
   func checksCapacity() {
     let anchor = ItemFrame(x: 1050, y: 0, width: 24, height: 24)
