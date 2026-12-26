@@ -13,6 +13,10 @@ Sleep and session changes use `suspended` and `resumed`. A missing shutdown
 event alone cannot establish a crash. A forced exit or slow disk can prevent
 the final write.
 
+For the AppKit replays below, follow [Running GUI checks](DEVELOPMENT.md#running-gui-checks).
+The commands use `Scripts/with-traynook-closed.swift` so a running local
+development app returns even if the replay fails.
+
 For an `identityReview` reveal, `bundleIdentifier` records the affected owner
 when the review identifies a single valid bundle. Older events may omit it.
 An ambiguous group with a saved Dropdown or Always Hidden item stops
@@ -29,8 +33,8 @@ An explicit move to Menu Bar can wait behind the divider only while its
 original process, window, item and saved destination still match the request.
 
 Run `Scripts/test.sh --filter 'ambiguousVisibleGroup|visibleSiblingChanges|rankedOwnerExit|unattributedGroup'`
-to check the decision. With TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ambiguousGroupRecovery`
+to check the decision. Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter ambiguousGroupRecovery`
 to replay the inventory changes, recovery and local history.
 
 ## Saved layout recovery
@@ -74,8 +78,8 @@ preserves the retry budget and cooldown.
 
 Run `Scripts/test.sh --filter 'LayoutRecoveryTests|AppModelInventoryTests'`
 for the recovery and window identity checks.
-With TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'recoveryIntent|horizontalRecovery|interruptedExplicitResume|resumeOnOpenAfterUnavailablePoll'`
+Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'recoveryIntent|horizontalRecovery|interruptedExplicitResume|resumeOnOpenAfterUnavailablePoll'`
 for the model and native controls.
 
 ## Native window inspection
@@ -89,15 +93,15 @@ replayed by this check. Losing Accessibility access stops the operation
 even if a pending scan still reports permission. An incomplete poll cannot
 reinstate access by itself.
 
-With TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'supersededLayoutScan|revokedDuringLayoutScan'`
+Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'supersededLayoutScan|revokedDuringLayoutScan'`
 to verify these cases.
 
 A poll that detects a restarted hidden app uses the proposed process only
 to calculate that sample's geometry. The native controller keeps the last
 accepted binding until the model publishes the new inventory. A discarded
-poll cannot change which process owns a hidden item. With TrayNook quit,
-run `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter stagesHiddenProcessUntilAcceptance`
+poll cannot change which process owns a hidden item. Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter stagesHiddenProcessUntilAcceptance`
 to verify that a discarded scan preserves the binding.
 
 When a hidden icon has a visible copy on another display, TrayNook requests
@@ -133,8 +137,8 @@ A user reveal or a newer operation invalidates the pending result. No
 window IDs are stored.
 A mismatch alone cannot establish what caused the change or
 whether it lasted. Older records can omit these fields. To exercise the
-reveal and history readback with TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.
+reveal and history readback, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.
 
 When a poll misses its deadline, goes stale or fails native inspection,
 TrayNook can still keep items concealed if the full set of source windows
@@ -157,8 +161,8 @@ row changes), or `identityOrVisibility` when another difference also affects
 ownership, window identity or visibility. It counts changed windows and
 reports whether any were onscreen, whether all belonged to previously
 identified Control Center processes, and whether any horizontal shift exceeded
-one point. No coordinates or window IDs are saved. Replay with TrayNook quit
-using `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter visibilityRelayout`.
+one point. No coordinates or window IDs are saved. Replay
+using `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter visibilityRelayout`.
 
 - `unsafeGeometry` or `baselineUnavailable` means the previous observation
   could not support the check.
@@ -169,8 +173,8 @@ using `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter visibility
   includes the menu-bar row. The record contains no window IDs or frames.
 
 Earlier records and permission refusals can omit this field. Replay the
-fallback with TrayNook quit using
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'slowDiscovery|visibilityChangeHistory'`.
+fallback using
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'slowDiscovery|visibilityChangeHistory'`.
 
 For a saved-layout deferral with `compactControlGeometry` and
 `launcher.homeOffscreen`, `controlGeometryRefusal.launcherVisibleWithoutSeparator`
@@ -196,8 +200,8 @@ If a skipped icon reappears with a visible copy on another measured
 display, TrayNook waits up to seven seconds for the copy to disappear.
 The icon stays available for Retry if the wait expires. Undo of Forget
 or a placement change restores the offline icon’s position relative to
-other skipped icons until the next reveal. With TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter pairedClippedReturn`
+other skipped icons until the next reveal. Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter pairedClippedReturn`
 to check the wait, Undo and the safety reveal for an unverified row.
 
 While a Command-drag is in progress, lifting one icon can shift its
@@ -207,13 +211,15 @@ invalidates the destination. If the original fallback is also stale,
 cleanup addresses the release to the pressed source. A missing relay
 acknowledgment alone cannot establish that the button is still down.
 Run `Scripts/test.sh --filter 'dragAnchorDuringHold|interruptedDragRelease'`
-to check the row and release decisions without sending input.
+to check the row and release decisions without sending input. To verify that
+the expanded separator can still be found by window ID while offscreen, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter offscreenDragAnchor`.
 
 Undo and Redo can save an order during another app's protected timeout.
 The native reorder waits for a complete scan of the same visible windows.
 It skips the timed-out owner. A reveal or display change cancels the
-pending reorder. With TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'skippedClippedReturn|undoDuringTimeout'`
+pending reorder. Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'skippedClippedReturn|undoDuringTimeout'`
 to check the interruption, relaunch and order edits.
 
 WindowServer reports the status windows before Accessibility reports the
@@ -228,9 +234,8 @@ from the same process. A separate confirmed obstacle still stops recovery
 with `unsafeConcealment`. A deferral leaves the icons visible until a
 fresh scan and idle input allow another attempt.
 
-Run `Scripts/test.sh --filter finalConcealment` to check the decision. With
-TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'recoveryAfterRowShift|unknownGeometryRecovers'`
+Check the decision with `Scripts/test.sh --filter finalConcealment`. Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'recoveryAfterRowShift|unknownGeometryRecovers'`
 to check the timing and automatic retry.
 
 An incomplete Accessibility inventory can still support saved-layout recovery.
@@ -252,7 +257,7 @@ identity and current geometry before promotion. A refusal surfaces in Settings.
 No click is queued for a later poll or repeated after delivery. To replay
 both display arrangements and the click after a slow poll, run
 `Scripts/test.sh --filter 'timeoutMirrors|TimeoutInventoryTests'` and
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'clickDuringSlowDiscovery|slowClickRevalidation|activationGates'`.
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'clickDuringSlowDiscovery|slowClickRevalidation|activationGates'`.
 
 When a Dropdown action needs a pointer click, moving the pointer can
 change the item under it. Before pressing either button, TrayNook repeats
@@ -277,8 +282,8 @@ to check that distinction.
 An already hidden owner can time out while another app adds or removes a
 visible icon. TrayNook can retain concealment when it verifies the visible
 change and the hidden windows still match. This check authorizes no input.
-To replay both cases with the app quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'TimeoutInventoryTests|ConcealmentRecoveryTests'`.
+To replay both cases, run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'TimeoutInventoryTests|ConcealmentRecoveryTests'`.
 
 A `display.changed` event during activation can mean that the active menu-bar
 row moved between connected displays as focus changed. If the first scan
@@ -287,15 +292,15 @@ once more. The new scan must verify concealment and the original source
 identity before any move. A screen configuration notification still cancels
 preparation. TrayNook never retries the click itself. To replay the model
 with simulated delivery, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter ConcealmentRecoveryTests/activationFollowsActiveRow`.
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter ConcealmentRecoveryTests/activationFollowsActiveRow`.
 
 ## Returning an item after dismissal
 
 An activation deferred by physical input retains its `activationRefusal`
 stage, including when it was waiting for a previous return. A `delivery`
 stage alone cannot establish whether a click reached the other app.
-TrayNook never automatically repeats a click. With TrayNook quit, run
-`TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter deferredActivationStage`
+TrayNook never automatically repeats a click. Run
+`TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter deferredActivationStage`
 to check the recorded outcome without posting any input.
 
 After dismissal, automatic return waits for 500 ms without pointer movement,

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 # GUI check of TrayNook-owned status items only; no Accessibility or input events.
-# Quit TrayNook first so its inventory watcher cannot save the temporary fixture.
+# Prefix with Scripts/with-traynook-closed.swift to keep fixtures out of Dev's saved layout.
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --compile-only ) ]]; then
   echo "Usage: Scripts/test-native-boundary.sh [--compile-only]" >&2
   exit 2

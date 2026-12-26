@@ -15,7 +15,7 @@ struct StatusBarFixture {
     for id in ["io.github.mahenzon.TrayNook", "io.github.mahenzon.TrayNook.dev"] {
       try #require(Bundle.main.bundleIdentifier != id)
       try #require(NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty,
-        "Quit TrayNook before creating isolated test controls.")
+        "Run the check through Scripts/with-traynook-closed.swift to restore TrayNook Dev afterwards.")
     }
   }
 

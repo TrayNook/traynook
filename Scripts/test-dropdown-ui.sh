@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Full production UI regression; requires macOS GUI and Accessibility for the
-# invoking terminal. Quit real TrayNook and leave input idle. Opens only the
-# disposable fixture's menu. Layout and preferences use unique test bundle IDs.
+# invoking terminal. Prefix with Scripts/with-traynook-closed.swift and leave
+# input idle. Opens only the disposable fixture's menu. Layout and preferences
+# use unique test bundle IDs.
 # --layout copies existing placements read-only, then adds a selected fixture
 # and an independently monitored Always Hidden sentinel. Real hidden
 # placements can move. Check all surviving original windows after cleanup.

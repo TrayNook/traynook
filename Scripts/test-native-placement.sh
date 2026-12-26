@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-# Live GUI check. Quit TrayNook and keep input idle; only owned fixtures move.
+# Live GUI check. Prefix with Scripts/with-traynook-closed.swift and keep input idle.
+# Only owned fixtures move.
 if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --compile-only ) ]]; then
   echo "Usage: Scripts/test-native-placement.sh [--compile-only]" >&2
   exit 2

@@ -76,16 +76,29 @@ signature, launcher, Settings, and dropdown focus without requesting permissions
 changing the layout, or saving preferences. `--diagnose` reports permission state and
 aggregate inventory/capture metrics without saving images.
 
-Quit TrayNook and leave the keyboard and pointer idle for native checks in a
-logged-in GUI session. The following checks use disposable fixtures and work
+### Running GUI checks
+
+Leave the keyboard and pointer idle in a logged-in GUI session. Keep each
+check and its cleanup in one command. If the local development app is running,
+`Scripts/with-traynook-closed.swift` quits it normally, runs the check and
+verifies that the same bundle is running again, including after a failed check
+or an interrupt. If it was closed, it stays closed. The wrapper refuses to quit
+a public build, an active app or a development build from another checkout.
+
+Run one check at a time. Hidden icons reappear while TrayNook is closed.
+Before pausing a test session, verify that the launcher is back and the saved
+icons are hidden. If the wrapper itself was force-killed, reopen the original
+app with `open -g "dist/TrayNook Dev.app"` if it was running before the check.
+
+The following checks use disposable fixtures and work
 without Accessibility. The menu check watches a short menu and a held menu
 through WindowServer, including the transfer after 1.5 seconds. Each window
 read has a 250 ms budget. A timeout alone cannot confirm dismissal.
 
 ```sh
-Scripts/test-native-boundary.sh
-Scripts/test-native-menu.sh --windows-only
-TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel
+Scripts/with-traynook-closed.swift Scripts/test-native-boundary.sh
+Scripts/with-traynook-closed.swift Scripts/test-native-menu.sh --windows-only
+TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel
 ```
 
 CI and release verification run the AppKit suite's `ModelSmokeTests` separately
@@ -101,14 +114,14 @@ default menu check verifies registration with both normal and suppressed
 notification delivery.
 
 ```sh
-Scripts/test-native-menu.sh
-Scripts/test-native-movement.sh
-Scripts/test-native-movement.sh --clipped
-Scripts/test-native-movement.sh --pointer-motion
-Scripts/test-native-movement.sh --reorder
-Scripts/test-native-movement.sh --relaunch-pair
-Scripts/test-native-cancellation.sh
-Scripts/test-native-placement.sh
+Scripts/with-traynook-closed.swift Scripts/test-native-menu.sh
+Scripts/with-traynook-closed.swift Scripts/test-native-movement.sh
+Scripts/with-traynook-closed.swift Scripts/test-native-movement.sh --clipped
+Scripts/with-traynook-closed.swift Scripts/test-native-movement.sh --pointer-motion
+Scripts/with-traynook-closed.swift Scripts/test-native-movement.sh --reorder
+Scripts/with-traynook-closed.swift Scripts/test-native-movement.sh --relaunch-pair
+Scripts/with-traynook-closed.swift Scripts/test-native-cancellation.sh
+Scripts/with-traynook-closed.swift Scripts/test-native-placement.sh
 ```
 
 The `--clipped` check fails if macOS does not actually clip the fixture.
@@ -131,13 +144,13 @@ after fixture cleanup.
 The second placement cycle restarts its source behind the expanded
 separator. It verifies that the new process can return to Menu Bar while
 the sentinel stays hidden. To replay the inventory decisions with synthetic
-windows, run `TRAYNOOK_APPKIT_TESTS=1 Scripts/test.sh --no-parallel --filter 'menuBarRelaunchBehindDivider|verifiesOffscreenReturn'`.
+windows, run `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'menuBarRelaunchBehindDivider|verifiesOffscreenReturn'`.
 
 To check the packaged dropdown and native-menu flow using a read-only copy of
 your saved layout:
 
 ```sh
-Scripts/test-dropdown-ui.sh \
+Scripts/with-traynook-closed.swift Scripts/test-dropdown-ui.sh \
   --layout "$HOME/Library/Application Support/io.github.mahenzon.TrayNook.dev/layout.json" \
   --invalid-positions "dist/TrayNook Dev.app"
 ```

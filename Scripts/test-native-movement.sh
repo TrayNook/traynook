@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Live macOS GUI check. Requires Accessibility for the invoking terminal.
 # Moves/clicks only a disposable fixture; keep the pointer and keyboard idle.
-# Quit TrayNook first so its inventory watcher does not save the test fixture.
+# Prefix with Scripts/with-traynook-closed.swift to keep fixtures out of Dev's saved layout.
 # --pointer-motion checks AXPress while mouse-motion events remain active.
 # It posts moves at the current position, without displacing the pointer.
 # --reorder reverses/restores a disposable pair and checks cancellation with a hidden sentinel witness.

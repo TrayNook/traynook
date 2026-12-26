@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-# Live owned-fixture check. Quit TrayNook first and keep input idle.
+# Live owned-fixture check. Prefix with Scripts/with-traynook-closed.swift and keep input idle.
 # Instruments only a temporary copy: production has no test hooks or flags.
 repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
 check_dir="$(mktemp -d "${TMPDIR:-/tmp}/traynook-cancellation-check.XXXXXX")"
