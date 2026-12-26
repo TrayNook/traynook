@@ -150,7 +150,9 @@ final class DiagnosticHistory: @unchecked Sendable {
   private let queue = DispatchQueue(label: "io.github.mahenzon.TrayNook.diagnostic-history", qos: .utility)
   private var loaded = false
   private var failure: StorageError?
-  private var records: [(event: Event, line: Data)] = []
+  // Rotation needs timestamps and the original JSON, never a second, decoded
+  // copy of the entire history (including every scan's failure details).
+  private var records: [(timestamp: Date, line: Data)] = []
   private var oldestTimestamp = Date.distantFuture
   private var byteCount = 0
   private var headerByteCount = 0
@@ -196,11 +198,14 @@ final class DiagnosticHistory: @unchecked Sendable {
     try await withCheckedThrowingContinuation { continuation in
       queue.async {
         self.load()
-        if let failure = self.failure { continuation.resume(throwing: failure) }
-        else {
+        continuation.resume(with: Result {
+          if let failure = self.failure { throw failure }
           let cutoff = self.now().addingTimeInterval(-self.retention)
-          continuation.resume(returning: self.records.compactMap { $0.event.timestamp >= cutoff ? $0.event : nil })
-        }
+          let decoder = JSONDecoder()
+          return try self.records.compactMap {
+            $0.timestamp >= cutoff ? try decoder.decode(Event.self, from: $0.line) : nil
+          }
+        })
       }
     }
   }
@@ -219,21 +224,22 @@ final class DiagnosticHistory: @unchecked Sendable {
       }
       let data = try Data(contentsOf: url)
       guard data.count <= maximumBytes else { throw StorageError.oversized }
-      let lines = data.split(separator: 10, omittingEmptySubsequences: false)
-      guard lines.last?.isEmpty == true, let first = lines.first else { throw StorageError.malformed }
+      guard data.last == 10, let headerEnd = data.firstIndex(of: 10) else { throw StorageError.malformed }
       struct Header: Decodable { let schemaVersion: Int }
       let decoder = JSONDecoder()
-      let header = try decoder.decode(Header.self, from: Data(first))
+      let header = try decoder.decode(Header.self, from: data[..<headerEnd])
       guard header.schemaVersion == 1 else { throw StorageError.newerSchema }
-      headerByteCount = first.count + 1
-      for record in lines.dropFirst().dropLast() {
-        let event = try decoder.decode(Event.self, from: Data(record))
+      headerByteCount = headerEnd + 1
+      var start = headerByteCount
+      while let end = data[start...].firstIndex(of: 10) {
+        let line = data[start...end]
+        let event = try decoder.decode(Event.self, from: line)
         guard event.timestamp.timeIntervalSince1970.isFinite,
           event.bundleIdentifier == Self.bundleIdentifier(event.bundleIdentifier),
           event.metrics == event.metrics.map(Self.sanitized),
           event.scanAgeMilliseconds.map({ $0.isFinite && $0 >= 0 }) ?? true else { throw StorageError.malformed }
-        var line = Data(record); line.append(10)
-        records.append((event, line))
+        start = end + 1
+        records.append((event.timestamp, line))
         oldestTimestamp = min(oldestTimestamp, event.timestamp)
       }
       byteCount = data.count
@@ -254,7 +260,7 @@ final class DiagnosticHistory: @unchecked Sendable {
         byteCount += line.count
       } else if oldestTimestamp < cutoff || !fits
         || !FileManager.default.fileExists(atPath: url.path) {
-        records.removeAll { $0.event.timestamp < cutoff }
+        records.removeAll { $0.timestamp < cutoff }
         var size = Self.header.count + line.count + records.reduce(0) { $0 + $1.line.count }
         if size > maximumBytes {
           // Leave headroom and discard the prefix in one move.
@@ -271,7 +277,7 @@ final class DiagnosticHistory: @unchecked Sendable {
         oldestTimestamp = .distantFuture
         for record in records {
           data.append(record.line)
-          oldestTimestamp = min(oldestTimestamp, record.event.timestamp)
+          oldestTimestamp = min(oldestTimestamp, record.timestamp)
         }
         data.append(line)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -279,6 +285,13 @@ final class DiagnosticHistory: @unchecked Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         headerByteCount = Self.header.count
         byteCount = data.count
+        // Release the previous backing buffer, including the evicted prefix.
+        var start = headerByteCount
+        for index in records.indices {
+          let end = start + records[index].line.count
+          records[index].line = data[start..<end]
+          start = end
+        }
       } else {
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
@@ -286,7 +299,7 @@ final class DiagnosticHistory: @unchecked Sendable {
         try handle.write(contentsOf: line)
         byteCount += line.count
       }
-      records.append((event, line))
+      records.append((event.timestamp, line))
       oldestTimestamp = min(oldestTimestamp, event.timestamp)
     } catch { setFailure(error) }
   }
@@ -295,11 +308,11 @@ final class DiagnosticHistory: @unchecked Sendable {
   /// In a copy-on-write clone, extend the JSON header with spaces through the
   /// expired prefix, keeping its final newline and the surviving rows at their offsets.
   private func appendReplacingExpiredPrefix(_ line: Data, at url: URL, cutoff: Date) throws -> Bool {
-    let count = records.prefix { $0.event.timestamp < cutoff }.count
+    let count = records.prefix { $0.timestamp < cutoff }.count
     let length = records.prefix(count).reduce(0) { $0 + $1.line.count }
     // Compact normally on a large gap, a clock reversal, or a volume without clones.
     guard byteCount >= 64 * 1024, length > 0, headerByteCount + length <= 64 * 1024,
-      let oldest = records.dropFirst(count).lazy.map({ $0.event.timestamp }).min(),
+      let oldest = records.dropFirst(count).lazy.map({ $0.timestamp }).min(),
       oldest >= cutoff else { return false }
 
     let staged = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
@@ -324,6 +337,7 @@ final class DiagnosticHistory: @unchecked Sendable {
   }
 
   private func setFailure(_ error: Error) {
+    records.removeAll()
     failure = error as? StorageError ?? .unavailable
     // Never print filesystem errors: a path or localized description may contain user text.
     Self.log.error("Local diagnostic history recording stopped; readback reports the storage failure.")
