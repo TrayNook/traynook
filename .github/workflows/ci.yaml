@@ -17,11 +17,15 @@ jobs:
     # Avoid the ARM hosted-runner capacity queue.
     runs-on: macos-15-intel
     timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: xcodebuild -version && swift --version
       - run: Scripts/test-development-signing.sh
+      - run: python3 -B Scripts/test-release-setup.py
       - run: Scripts/test-release-metadata.sh
       - run: Scripts/test-homebrew-cask.sh
       - run: Scripts/test-release-workflow.sh

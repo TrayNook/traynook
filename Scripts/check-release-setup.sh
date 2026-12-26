@@ -31,14 +31,21 @@ for environment in release-tag release release-publish homebrew; do
         missing "$environment environment"
         continue
     fi
-    jq -e '.deployment_branch_policy != null' <<< "$settings" >/dev/null ||
-        missing "$environment branch/tag restrictions"
+    path="repos/$repo/environments/$environment"
+    if jq -e '.deployment_branch_policy.custom_branch_policies' <<< "$settings" >/dev/null; then
+        refs=$(gh api --paginate "$path/deployment-branch-policies?per_page=100" \
+            --jq '.branch_policies[] | .type + ":" + .name' | LC_ALL=C sort)
+        expected='branch:master'
+        if [[ "$environment" != release-publish ]]; then expected+=$'\ntag:v*'; fi
+        [[ "$refs" == "$expected" ]] || missing "$environment exact deployment branch/tag rules"
+    else
+        missing "$environment selected deployment branches and tags"
+    fi
     if [[ "$environment" == release-publish || "$environment" == release ]]; then
         jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' \
             <<< "$settings" >/dev/null || missing "$environment required reviewer"
     fi
     if [[ "$environment" == release-publish ]]; then continue; fi
-    path="repos/$repo/environments/$environment"
     secrets=$(gh api --paginate "$path/secrets?per_page=100" --jq '.secrets[].name')
     variable=''
     case "$environment" in
@@ -63,7 +70,10 @@ for environment in release-tag release release-publish homebrew; do
                 *) missing "valid TRAYNOOK_DISTRIBUTION (adhoc or notarized)" ;;
             esac
             ;;
-        homebrew) required=(HOMEBREW_TAP_TOKEN) ;;
+        homebrew)
+            if grep -Fxq HOMEBREW_TAP_DEPLOY_KEY <<< "$secrets"; then continue; fi
+            required=(HOMEBREW_TAP_TOKEN)
+            ;;
     esac
     for secret in "${required[@]}"; do
         grep -Fxq "$secret" <<< "$secrets" || missing "$environment secret $secret"

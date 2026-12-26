@@ -155,17 +155,19 @@ jobs:
           persist-credentials: false
       - name: Require the tap credential
         env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
-            echo '::error::Set HOMEBREW_TAP_TOKEN in the homebrew environment.'
+          if [[ -z "$HOMEBREW_TAP_DEPLOY_KEY" && -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo '::error::Set HOMEBREW_TAP_DEPLOY_KEY or HOMEBREW_TAP_TOKEN in the homebrew environment.'
             exit 1
           fi
       - uses: actions/checkout@v7
         with:
           repository: TrayNook/homebrew-tap
           ref: master
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN || github.token }}
           path: tap
       - uses: actions/download-artifact@v8
         with:

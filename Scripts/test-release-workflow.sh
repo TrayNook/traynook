@@ -49,6 +49,8 @@ case "$*" in
             jq -cn --arg env "$env" --argjson rules "$RULES" \
                 '{name:$env,deployment_branch_policy:{custom_branch_policies:true},protection_rules:$rules}'
         done ;;
+    "api "*"/release-publish/deployment-branch-policies?"*) echo branch:master ;;
+    "api "*"/deployment-branch-policies?"*) printf '%s\n' branch:master "${TAG_POLICY:-tag:v*}" ;;
     "api "*"/variables?"*".value") echo "${MODE:-adhoc}" ;;
     "api "*"/variables?"*) printf '%s\n' TRAYNOOK_UPDATE_PUBLIC_KEY TRAYNOOK_TAG_EMAIL ;;
     "api "*"/release-tag/secrets?"*) echo TRAYNOOK_TAG_SIGNING_KEY ;;
@@ -61,7 +63,9 @@ MOCK
 chmod +x "$work/gh"
 export RULES='[{"type":"required_reviewers","reviewers":[{}]}]'
 "$scripts/check-release-setup.sh"
+TAP_SECRET=HOMEBREW_TAP_DEPLOY_KEY "$scripts/check-release-setup.sh"
 TAP_SECRET=absent reject "$scripts/check-release-setup.sh"
+TAG_POLICY='branch:v*' reject "$scripts/check-release-setup.sh"
 MODE=notarized reject "$scripts/check-release-setup.sh"
 
 commit=$(git rev-parse HEAD)
@@ -121,4 +125,20 @@ stage 1.0.0 changed
 reject sync_tap 1.0.0
 grep -q 'Refusing to change an existing versioned cask' "$work/rejected.log"
 [[ "$previous" == "$(git --git-dir=tap.git rev-parse master)" ]]
+
+# A failed Swift step must keep its exit code and expose useful Actions annotations.
+mkdir "$work/Scripts"
+cp "$scripts/test.sh" "$work/Scripts/"
+cat > "$work/swift" <<'MOCK'
+#!/bin/bash
+echo 'Test "Release" recorded an issue at Release.swift:10:2: Expected 100% success.' >&2
+echo 'App.swift:20:3: error: fixture compile failure' >&2
+exit 9
+MOCK
+chmod +x "$work/swift"
+status=0
+GITHUB_ACTIONS=true "$work/Scripts/test.sh" > "$work/annotations" || status=$?
+[[ $status == 9 ]]
+grep -q '^::error::Test .*100%25 success' "$work/annotations"
+grep -q '^::error::App.swift:20:3: error: fixture compile failure' "$work/annotations"
 echo "Release checks passed for SSH tags, reviewed drafts, setup, stable ordering, prereleases, retries, and immutable history."

@@ -87,6 +87,7 @@ jobs:
     permissions:
       contents: write
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       TRAYNOOK_VERSION: ${{ needs.prepare.outputs.version }}
       TRAYNOOK_RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
@@ -99,6 +100,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
+      - run: xcodebuild -version && swift --version
       - name: Refuse to replace a published release
         env:
           GH_TOKEN: ${{ github.token }}
