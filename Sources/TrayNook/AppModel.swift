@@ -65,14 +65,17 @@ final class AppModel: ObservableObject {
   @Published var busy = false {
     didSet { if busy != oldValue { observationRevision &+= 1 } }
   }
-  @Published private var pendingPlacements: [String: PlacementBacklog.Request] = [:]
+  struct PendingPlacement {
+    let request: PlacementBacklog.Request
+    let visiblePlacement: NativeMenuBarController.VisiblePlacement
+    let automatic: Bool
+  }
+  @Published private(set) var pendingPlacements: [String: PendingPlacement] = [:]
   var pendingPlacementKeys: Set<String> { Set(pendingPlacements.keys) }
   func placementIsPending(_ key: String) -> Bool { pendingPlacements[key] != nil }
   @Published private(set) var deferredPlacements = PlacementBacklog()
   private var placementOperationRunning = false
   private var placementStatuses: [String: String] = [:]
-  private(set) var pendingVisiblePlacements: [String: NativeMenuBarController.VisiblePlacement] = [:]
-  private var automaticPlacementKeys: Set<String> = []
   @Published var concealed = false
   @Published private var visibleMirrors = Set<NativeMenuBarController.StatusWindowBinding>()
   private var mirrorRefresh = MirrorRefresh()
@@ -1558,8 +1561,8 @@ final class AppModel: ObservableObject {
   // The destination is saved before the native move. Only the exact source
   // awaiting that explicit move is still allowed on its previous side.
   private func awaitingMenuBarMove(_ item: ClassifiedSourceItem) -> Bool {
-    guard let key = item.identity.persistentKey, !automaticPlacementKeys.contains(key),
-      let request = pendingPlacements[key] ?? deferredPlacements.requests[key],
+    guard let key = item.identity.persistentKey, pendingPlacements[key]?.automatic != true,
+      let request = pendingPlacements[key]?.request ?? deferredPlacements.requests[key],
       request.destination == .menuBar, isManageable(item) else { return false }
     return request.matches(item, destination: layout.items.first { $0.id == key }?.placement)
   }
@@ -2339,28 +2342,24 @@ final class AppModel: ObservableObject {
     if !placementOperationRunning {
       placementStatuses = Dictionary(uniqueKeysWithValues: layout.items.map { ($0.id, status(for: $0)) })
     }
-    pendingPlacements[key] = .init(source: source, destination: saved.placement, interruptions: priorInterruptions)
-    pendingVisiblePlacements[key] = visiblePlacement
-    if automatic { automaticPlacementKeys.insert(key) }
-    else { automaticPlacementKeys.remove(key) }
+    pendingPlacements[key] = PendingPlacement(
+      request: .init(source: source, destination: saved.placement, interruptions: priorInterruptions),
+      visiblePlacement: visiblePlacement, automatic: automatic)
     guard !placementOperationRunning else { return }
     placementOperationRunning = true
     if !attemptedLaunchRestore { transition(to: .idle) }
     message = nil
     runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "placement", cleanup: {
       self.placementOperationRunning = false
-      self.pendingPlacements.removeAll()
+      if !self.pendingPlacements.isEmpty { self.pendingPlacements = [:] }
       self.placementStatuses.removeAll()
-      self.pendingVisiblePlacements.removeAll()
-      self.automaticPlacementKeys.removeAll()
     }) {
       var warnings: [String] = []
       while !self.pendingPlacements.isEmpty {
         try Task.checkCancellation()
         let keys = self.pendingPlacementKeys
-        let automatic = self.automaticPlacementKeys
+        let explicit = Set(self.pendingPlacements.compactMap { $1.automatic ? nil : $0 })
         let requested = self.layout
-        let visiblePlacements = self.pendingVisiblePlacements
         do {
           if Self.canApplyPlacementsIndividually(keys: keys, layout: requested,
             concealed: self.native.isConcealed, hasPendingActivation: self.native.hasPendingActivation) {
@@ -2372,22 +2371,23 @@ final class AppModel: ObservableObject {
               failedSource = nil
               try Task.checkCancellation()
               guard let item = self.liveItem(saved.id), self.isManageable(item) else { return false }
-              guard self.pendingPlacements[saved.id]?.matches(item, destination: saved.placement) == true
+              guard let pending = self.pendingPlacements[saved.id],
+                pending.request.matches(item, destination: saved.placement)
                 else { throw NativeMenuActionError.inventoryUnavailable }
               let toHidden = saved.placement != .menuBar
               if toHidden && self.native.isBehindBoundary(item) == true { return false }
               // A prior interrupted batch may already have moved this source.
               // Only order verification remains for an already visible item.
-              if !toHidden, (self.pendingPlacements[saved.id]?.interruptions ?? 0) > 0,
+              if !toHidden, pending.request.interruptions > 0,
                 self.native.placementState(of: item).isVerifiedVisible { return false }
-              guard Self.takePlacementAttempt(automatic: automatic.contains(saved.id),
+              guard Self.takePlacementAttempt(automatic: pending.automatic,
                 repair: &self.hiddenSourceRepairs[saved.id], source: item, now: Date()) else { return false }
               failedSource = item
               let dragRevision = self.native.targetedDragRevision
               let moved: ClassifiedSourceItem
               do {
                 if toHidden {
-                  let repair = automatic.contains(saved.id) ? self.hiddenSourceRepairs[saved.id] : nil
+                  let repair = pending.automatic ? self.hiddenSourceRepairs[saved.id] : nil
                   moved = try await self.native.hideWhileConcealed(item, requireSingleWindow: repair?.hadAXGap == true) {
                     if repair?.acceptsDragInventory($0.items, windows: $0.statusWindows) == false {
                       throw HiddenReturnInterrupted(snapshot: $0)
@@ -2397,8 +2397,8 @@ final class AppModel: ObservableObject {
                   // Retry can supersede an automatic move while its replacement
                   // is still ambiguous. It needs the same proof before pressing.
                   let repair = self.hiddenSourceRepairs[saved.id]
-                  moved = try await self.native.showWhileConcealed(item, placement: visiblePlacements[saved.id] ?? .leftmost,
-                    returningMenuBarItem: automatic.contains(saved.id) || self.offscreenMenuBarKeys.contains(saved.id),
+                  moved = try await self.native.showWhileConcealed(item, placement: pending.visiblePlacement,
+                    returningMenuBarItem: pending.automatic || self.offscreenMenuBarKeys.contains(saved.id),
                     requireSingleWindow: repair?.replacesLanding == true) {
                     if let repair, repair.replacesLanding,
                       !repair.acceptsDragInventory($0.items, windows: $0.statusWindows) {
@@ -2413,7 +2413,7 @@ final class AppModel: ObservableObject {
                 failedSource = nil
                 return false
               } catch is CancellationError {
-                if automatic.contains(saved.id) {
+                if pending.automatic {
                   self.hiddenSourceRepairs[saved.id]?.cancelAttempt(for: item,
                     displayChanged: self.operationDisplayRevision != self.displayChangeRevision,
                     dragStarted: dragRevision != self.native.targetedDragRevision)
@@ -2422,7 +2422,7 @@ final class AppModel: ObservableObject {
               } catch {
                 self.recordOperationFailure(error, context: "placement",
                   affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [])
-                if automatic.contains(saved.id),
+                if pending.automatic,
                   Self.deferAutomaticPlacementFailure(error, repair: &self.hiddenSourceRepairs[saved.id],
                     dragStarted: dragRevision != self.native.targetedDragRevision) {
                   deferredWarnings.append(error.localizedDescription)
@@ -2453,7 +2453,6 @@ final class AppModel: ObservableObject {
                 throw NativeMenuActionError.inventoryUnavailable
               }
             }, reorder: {
-              let explicit = keys.subtracting(automatic)
               if requested.items.contains(where: { explicit.contains($0.id) && $0.placement == .menuBar }) {
                 try await self.synchronizeMenuBarOrder(self.menuBarItems(in: requested), allowing: .only(explicit))
               }
@@ -2464,7 +2463,7 @@ final class AppModel: ObservableObject {
           } else {
             // A lifecycle repair must never turn into a full Apply if the
             // native state changed between enqueueing and dispatch.
-            guard automatic.isEmpty, self.offscreenMenuBarKeys.isDisjoint(with: keys) else {
+            guard explicit.count == keys.count, self.offscreenMenuBarKeys.isDisjoint(with: keys) else {
               throw NativeMenuActionError.inventoryUnavailable
             }
             let restoring = Set(requested.items.filter { keys.contains($0.id) && $0.placement == .menuBar }.map(\.id))
@@ -2478,21 +2477,20 @@ final class AppModel: ObservableObject {
           self.deferPendingPlacements()
           throw error
         }
-        self.automaticPlacementKeys.subtract(keys)
-        for key in keys {
-          self.pendingPlacements.removeValue(forKey: key)
-          self.pendingVisiblePlacements.removeValue(forKey: key)
-        }
+        // Preserve edits queued while this batch was suspended. Publish once per batch.
+        self.pendingPlacements = self.pendingPlacements.filter { !keys.contains($0.key) }
       }
     }
   }
 
   func deferPendingPlacements() {
-    for (key, request) in pendingPlacements where !automaticPlacementKeys.contains(key) {
-      deferredPlacements.deferMove(key, source: request.source, to: request.destination,
-        priorInterruptions: request.interruptions)
+    var backlog = deferredPlacements
+    for (key, pending) in pendingPlacements where !pending.automatic {
+      let request = pending.request
+      backlog.deferMove(key, source: request.source, to: request.destination, priorInterruptions: request.interruptions)
     }
-    pendingPlacements.removeAll()
+    deferredPlacements = backlog
+    pendingPlacements = [:]
     if deferredPlacements.isWaiting { scheduleRecovery(after: 0.3) }
   }
 
@@ -3455,6 +3453,7 @@ final class AppModel: ObservableObject {
 
   func diagnosticsReport() -> DiagnosticsReport {
     let info = Bundle.main.infoDictionary ?? [:]
+    let automaticPlacementKeys = pendingPlacements.compactMap { $1.automatic ? $0 : nil }
     return DiagnosticsReport(version: info["CFBundleShortVersionString"] as? String ?? "development",
       build: info["CFBundleVersion"] as? String ?? "0",
       macOS: ProcessInfo.processInfo.operatingSystemVersionString,

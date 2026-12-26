@@ -1396,7 +1396,7 @@ struct ConcealmentRecoveryTests {
       return
     }
     #expect(model.pendingPlacementKeys == [middle] && model.layout == saved)
-    let placement = try #require(model.pendingVisiblePlacements[middle])
+    let placement = try #require(model.pendingPlacements[middle]?.visiblePlacement)
     switch placement {
     case .afterClippedPeers(let peers):
       #expect(scenario != "visible")
@@ -1463,7 +1463,7 @@ struct ConcealmentRecoveryTests {
     }
     fixture.poll([landed, incoming], offscreenBehindBoundary: false)
     #expect(model.pendingPlacementKeys == [key] && model.layout == saved && model.concealed)
-    switch model.pendingVisiblePlacements[key] {
+    switch model.pendingPlacements[key]?.visiblePlacement {
     case .afterClippedPeers(let peers):
       #expect(scenario != "reveal")
       #expect(peers == (successor ? [left, middle] : [left]))
