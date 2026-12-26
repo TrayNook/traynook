@@ -1928,8 +1928,7 @@ final class NativeMenuBarController: NSObject {
       alternateReturn: alternateReturn, returnObstacles: Set(obstacles.map(\.binding.id)),
       originalReturnRow: obstacles.isEmpty ? [] : Set(windows.lazy.filter {
         Self.isStatusWindowOnRow($0.frame, row: sourceOuterFrame)
-      }.map(\.binding)),
-      hiddenPromotion: hidden ? (environment.display, beforeDrag &+ 1) : nil)
+      }.map(\.binding)))
     let windowBindings = Self.sortedBindings(windows)
     do {
       try await moveTargeted(source: sourceWindow, anchor: anchor,
@@ -1943,6 +1942,9 @@ final class NativeMenuBarController: NSObject {
         })
       let moved = try await visibleLanding(of: prepared, window: sourceWindow, bindings: windowBindings,
         token: token, destination: .promotion)
+      // An interrupted lift may still be hidden in the wrong slot. Only a
+      // confirmed promotion can later be put away independently.
+      if hidden { pendingActivation?.hiddenPromotion = (environment.display, targetedDragRevision) }
       if isConcealed, source.statusWindowIdentifier == sourceWindow.id {
         pendingActivation?.promotedCopies = PromotedCopies(source: prepared.item, display: environment.display,
           before: prepared.snapshot, after: AccessibilityInventoryScanner.sourceStatusSnapshot())
