@@ -320,34 +320,14 @@ public struct RuntimeInventoryGroupKey: Equatable, Hashable, Sendable {
   }
 }
 
+/// Positions refer to the two arrays passed to SnapshotDiffer. Runtime IDs
+/// can repeat, so they cannot be used to look the matched items back up.
 public struct SnapshotChange: Equatable, Sendable {
   public let kind: SnapshotChangeKind
-  public let identity: ProvisionalIdentityKey?
-  public let runtimeGroup: RuntimeInventoryGroupKey?
-  public let previousRuntimeID: String?
-  public let currentRuntimeID: String?
-  public let previousCount: Int?
-  public let currentCount: Int?
-
-  public init(
-    kind: SnapshotChangeKind,
-    identity: ProvisionalIdentityKey? = nil,
-    runtimeGroup: RuntimeInventoryGroupKey? = nil,
-    previousRuntimeID: String?,
-    currentRuntimeID: String?,
-    previousCount: Int? = nil,
-    currentCount: Int? = nil
-  ) {
-    precondition(
-      identity != nil || runtimeGroup != nil,
-      "A snapshot change needs an identity or runtime group."
-    )
-    self.kind = kind
-    self.identity = identity
-    self.runtimeGroup = runtimeGroup
-    self.previousRuntimeID = previousRuntimeID
-    self.currentRuntimeID = currentRuntimeID
-    self.previousCount = previousCount
-    self.currentCount = currentCount
-  }
+  public internal(set) var identity: ProvisionalIdentityKey?
+  public internal(set) var runtimeGroup: RuntimeInventoryGroupKey?
+  public internal(set) var previousIndex: Int?
+  public internal(set) var currentIndex: Int?
+  public internal(set) var previousCount: Int?
+  public internal(set) var currentCount: Int?
 }

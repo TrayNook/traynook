@@ -7,7 +7,7 @@ public struct SnapshotDiffer: Sendable {
   /// Index those groups once, and skip runtime grouping entirely for unique snapshots.
   private struct Index {
     var unique: [ProvisionalIdentityKey: Int] = [:]
-    var groups: [RuntimeInventoryGroupKey: [String]] = [:]
+    var groups: [RuntimeInventoryGroupKey: [Int]] = [:]
 
     init(_ items: [ClassifiedSourceItem], ambiguous: Set<RuntimeInventoryGroupKey>) {
       var duplicates: Set<ProvisionalIdentityKey> = []
@@ -17,7 +17,7 @@ public struct SnapshotDiffer: Sendable {
         if !ambiguous.isEmpty {
           let group = item.observation.runtimeGroup
           if ambiguous.contains(group) {
-            groups[group, default: []].append(item.observation.runtimeID)
+            groups[group, default: []].append(i)
             continue
           }
         }
@@ -41,13 +41,13 @@ public struct SnapshotDiffer: Sendable {
     for (key, index) in old.unique {
       let before = previous[index].observation
       guard let next = new.unique[key] else {
-        changes.append(.init(kind: .removed, identity: key, previousRuntimeID: before.runtimeID, currentRuntimeID: nil))
+        changes.append(.init(kind: .removed, identity: key, previousIndex: index))
         continue
       }
       let after = current[next].observation
       func append(_ kind: SnapshotChangeKind) {
         changes.append(.init(kind: kind, identity: key,
-          previousRuntimeID: before.runtimeID, currentRuntimeID: after.runtimeID))
+          previousIndex: index, currentIndex: next))
       }
       if before.processIdentifier != after.processIdentifier { append(.processReplaced) }
       if before.observedOrder != after.observedOrder { append(.orderChanged) }
@@ -57,17 +57,19 @@ public struct SnapshotDiffer: Sendable {
       }
     }
     for (key, index) in new.unique where old.unique[key] == nil {
-      changes.append(.init(kind: .created, identity: key,
-        previousRuntimeID: nil, currentRuntimeID: current[index].observation.runtimeID))
+      changes.append(.init(kind: .created, identity: key, currentIndex: index))
     }
     // Sort only emitted changes. Stable sorting preserves the update order for each key.
     changes.sort { $0.identity!.diagnosticDescription < $1.identity!.diagnosticDescription }
     for group in ambiguous.sorted(by: { $0.diagnosticDescription < $1.diagnosticDescription }) {
       let before = old.groups[group] ?? [], after = new.groups[group] ?? []
-      guard before.count != after.count || Set(before) != Set(after) else { continue }
+      if before.count == after.count,
+        Set(before.lazy.map { previous[$0].observation.runtimeID }) == Set(after.lazy.map { current[$0].observation.runtimeID }) {
+        continue
+      }
       changes.append(.init(kind: .ambiguousInventoryChanged, runtimeGroup: group,
-        previousRuntimeID: before.count == 1 ? before.first : nil,
-        currentRuntimeID: after.count == 1 ? after.first : nil,
+        previousIndex: before.count == 1 ? before.first : nil,
+        currentIndex: after.count == 1 ? after.first : nil,
         previousCount: before.count, currentCount: after.count))
     }
     return changes

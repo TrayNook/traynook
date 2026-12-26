@@ -116,6 +116,7 @@ extension AppModel {
   struct KeyedChange {
     let change: SnapshotChange
     let key: String?
+    let currentRuntimeID: String?
     let currentPID: Int32?
     let windowReplaced: Bool
     let survivorsMayRekey: Bool
@@ -169,20 +170,14 @@ extension AppModel {
     let changes = SnapshotDiffer().changes(from: previous, to: current)
     guard !changes.isEmpty else { return [] }
 
-    // One source may produce several changes. Preserve first-match semantics for repeated runtime IDs.
-    func byRuntimeID(_ items: [ClassifiedSourceItem]) -> [String: Int] {
-      Dictionary(items.indices.map { (items[$0].observation.runtimeID, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-    let oldIndices = byRuntimeID(previous)
-    let newIndices = byRuntimeID(current)
     // A surviving sibling can take the plain bundle key. A poll with only
     // windows must not erase the previous group before that check runs.
-    let possibleSingletons = InventoryIndex.windowOnlyBundles(in: current).union(current.compactMap { item in
+    lazy var possibleSingletons = InventoryIndex.windowOnlyBundles(in: current).union(current.compactMap { item in
       item.identity.persistentKey == item.observation.bundleIdentifier ? item.identity.persistentKey : nil
     })
     return changes.map { change in
-      let before = change.previousRuntimeID.flatMap { oldIndices[$0] }.map { previous[$0] }
-      let after = change.currentRuntimeID.flatMap { newIndices[$0] }.map { current[$0] }
+      let before = change.previousIndex.map { previous[$0] }
+      let after = change.currentIndex.map { current[$0] }
       let old = before?.observation
       let new = after?.observation
       let sameProcess = old != nil && old?.processIdentifier == new?.processIdentifier
@@ -200,7 +195,7 @@ extension AppModel {
             && $0.observation.statusWindowIdentifier == new?.statusWindowIdentifier
         }))
       return KeyedChange(change: change, key: key,
-        currentPID: new?.processIdentifier,
+        currentRuntimeID: new?.runtimeID, currentPID: new?.processIdentifier,
         windowReplaced: sameProcess && old?.statusWindowIdentifier != new?.statusWindowIdentifier,
         survivorsMayRekey: collapsed || returningSingleton, sameWindowReidentified: sameWindow)
     }

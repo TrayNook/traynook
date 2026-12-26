@@ -1157,7 +1157,7 @@ final class AppModel: ObservableObject {
           occupied.insert(key)
         }
         let replacing = candidates.contains {
-          $0.key == key && $0.isSourceReturn && $0.change.currentRuntimeID == item?.observation.runtimeID
+          $0.key == key && $0.isSourceReturn && $0.currentRuntimeID == item?.observation.runtimeID
         }
         if settled.blocked != nil || replacing {
           let eligible = prepared.known.contains(key) && !prepared.hidden.contains(key)
@@ -1187,7 +1187,7 @@ final class AppModel: ObservableObject {
     }
     for change in candidates {
       guard let key = change.key, !returns.contains(key), let item = current[key],
-        item.observation.runtimeID == change.change.currentRuntimeID else { continue }
+        item.observation.runtimeID == change.currentRuntimeID else { continue }
       let offscreen = NativeMenuBarController.isOffscreenReturn(item, boundary: inspection.expandedBoundary,
         windows: prepared.statusWindows)
       // Two windows can alternate as the sole AX item. A verified

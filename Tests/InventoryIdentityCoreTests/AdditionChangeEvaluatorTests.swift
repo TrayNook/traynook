@@ -9,89 +9,26 @@ struct AdditionChangeEvaluatorTests {
 
   @Test("Matches a created provisional identity by target bundle")
   func matchesCreatedIdentity() {
-    let change = SnapshotChange(
-      kind: .created,
-      identity: ProvisionalIdentityKey(
-        bundleIdentifier: "example.target"
-      ),
-      previousRuntimeID: nil,
-      currentRuntimeID: "100:0"
-    )
-
-    #expect(
-      evaluator.relevantAddition(
-        in: [change],
-        targetBundleIdentifier: "example.target"
-      ) == change
-    )
-    #expect(
-      evaluator.relevantAddition(
-        in: [change],
-        targetBundleIdentifier: "example.other"
-      ) == nil
-    )
+    let change = SnapshotChange(kind: .created, identity: .init(bundleIdentifier: "example.target"), currentIndex: 0)
+    #expect(evaluator.relevantAddition(in: [change], targetBundleIdentifier: "example.target") == change)
+    #expect(evaluator.relevantAddition(in: [change], targetBundleIdentifier: "example.other") == nil)
   }
 
   @Test("Returns every matching addition so mutation cannot guess")
   func returnsMultipleMatchingAdditions() {
-    let changes = [
-      SnapshotChange(
-        kind: .created,
-        identity: ProvisionalIdentityKey(
-          bundleIdentifier: "example.target",
-          discriminatorCandidate: "first"
-        ),
-        previousRuntimeID: nil,
-        currentRuntimeID: "100:0"
-      ),
-      SnapshotChange(
-        kind: .created,
-        identity: ProvisionalIdentityKey(
-          bundleIdentifier: "example.target",
-          discriminatorCandidate: "second"
-        ),
-        previousRuntimeID: nil,
-        currentRuntimeID: "100:1"
-      ),
-    ]
-
-    #expect(
-      evaluator.relevantAdditions(
-        in: changes,
-        targetBundleIdentifier: "example.target"
-      ).count == 2
-    )
+    let changes = ["first", "second"].enumerated().map { index, name in
+      SnapshotChange(kind: .created, identity: .init(bundleIdentifier: "example.target", discriminatorCandidate: name),
+        currentIndex: index)
+    }
+    #expect(evaluator.relevantAdditions(in: changes, targetBundleIdentifier: "example.target") == changes)
   }
 
   @Test("Treats only an increasing Ambiguous group count as an addition")
   func matchesAmbiguousCountIncrease() {
-    let group = RuntimeInventoryGroupKey(
-      bundleIdentifier: "example.target",
-      processIdentifierFallback: nil
-    )
-    let increase = SnapshotChange(
-      kind: .ambiguousInventoryChanged,
-      runtimeGroup: group,
-      previousRuntimeID: nil,
-      currentRuntimeID: nil,
-      previousCount: 1,
-      currentCount: 2
-    )
-    let replacement = SnapshotChange(
-      kind: .ambiguousInventoryChanged,
-      runtimeGroup: group,
-      previousRuntimeID: nil,
-      currentRuntimeID: nil,
-      previousCount: 2,
-      currentCount: 2
-    )
-
-    #expect(
-      evaluator.relevantAddition(
-        in: [replacement, increase],
-        targetBundleIdentifier: "example.target"
-      ) == increase
-    )
+    let group = RuntimeInventoryGroupKey(bundleIdentifier: "example.target", processIdentifierFallback: nil)
+    let increase = SnapshotChange(kind: .ambiguousInventoryChanged, runtimeGroup: group, previousCount: 1, currentCount: 2)
+    let replacement = SnapshotChange(kind: .ambiguousInventoryChanged, runtimeGroup: group, previousCount: 2, currentCount: 2)
+    #expect(evaluator.relevantAddition(in: [replacement, increase], targetBundleIdentifier: "example.target") == increase)
   }
 
   @Test("Sanitized report contains no target or inventory fields")

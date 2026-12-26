@@ -27,6 +27,18 @@ struct AppModelInventoryTests {
     #expect(!reveals(AppModel.keyedChanges(from: inventory, to: inventory)))
   }
 
+  @Test("A repeated runtime ID does not give a different owner the replacement window")
+  func repeatedRuntimeID() throws {
+    let assessor = IdentityAssessor()
+    let peer = item(bundle: "example.peer", window: 10)
+    let before = assessor.classify([peer, item(window: 20)])
+    let after = assessor.classify([peer, item(window: 21)])
+    let changes = AppModel.keyedChanges(from: before, to: after)
+    #expect(changes.count == 1)
+    let change = try #require(changes.first)
+    #expect(change.key == "example.timer" && change.windowReplaced && change.isSourceReturn)
+  }
+
   @Test("Dynamic titles, geometry, and ordering do not change source identity")
   func metadataChangesRemainConcealed() {
     let before = IdentityAssessor().classify([item(identifier: "primary", window: 1)])
@@ -1039,7 +1051,7 @@ struct AppModelInventoryTests {
     var current: ClassifiedSourceItem?
     if scenario == "uninterrupted" { current = source }
     if scenario == "renamed" {
-      current = try #require(IdentityAssessor().classify([item(identifier: "other", window: 10)]).first)
+      current = IdentityAssessor().classify([item(identifier: "other", window: 10)])[0]
     }
     let resumed = repair.resumeDeferredReturn(for: current, boundary: nil, windows: nil)
     #expect(resumed == ["gap", "renamed"].contains(scenario))

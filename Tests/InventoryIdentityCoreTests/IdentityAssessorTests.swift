@@ -185,16 +185,16 @@ struct IdentityAssessorTests {
     let created = differ.changes(from: [], to: pair)
     #expect(created.map(\.kind) == [.created, .created])
     #expect(Set(created.compactMap(\.identity)).count == 2)
-    #expect(Set(created.compactMap(\.currentRuntimeID)) == [named.runtimeID, ranked.runtimeID])
+    #expect(Set(created.compactMap(\.currentIndex)) == [0, 1])
 
     let addition = differ.changes(from: assessor.classify([named]), to: pair)
     #expect(addition.map(\.kind) == [.created])
-    #expect(addition.first?.currentRuntimeID == ranked.runtimeID)
+    #expect(addition.first?.currentIndex == 1)
 
     let replaced = sibling(raw[1], window: 7, x: 100)
     let updates = differ.changes(from: pair, to: assessor.classify([named, replaced]))
     #expect(updates.map(\.kind) == [.runtimeMetadataChanged])
-    #expect(updates.first?.currentRuntimeID == ranked.runtimeID)
+    #expect(updates.first?.previousIndex == 1 && updates.first?.currentIndex == 1)
   }
 
   @Test("Status windows without a verified AX item neither rank siblings nor get a saved key",
