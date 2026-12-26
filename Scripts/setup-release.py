@@ -72,6 +72,14 @@ def local_setup(create):
             os.link(exported, backup)
         check_private(backup)
         require(filecmp.cmp(exported, backup, shallow=False), "Sparkle backup differs from the Keychain. No keys replaced.")
+    # Give the maintainer a separate, plainly labelled value for GitHub's variable field.
+    public_file = KEYS / "ed25519-public-key.txt"
+    if create and not os.path.lexists(public_file):
+        with public_file.open("x") as output:
+            output.write(public)
+    if os.path.lexists(public_file):
+        require(not public_file.is_symlink() and public_file.read_text().strip() == public,
+                "Sparkle public key file differs from the Keychain.")
     print("Verified separate tag and tap SSH keys and the Sparkle Keychain backup.")
     return tag, tap, public
 

@@ -42,10 +42,14 @@ esac
             setup.local_setup(False)
         initial = setup.local_setup(True)
         self.assertNotEqual(initial[0], initial[1])
+        self.assertEqual((self.keys / "ed25519-public-key.txt").read_text(), initial[2])
         files = {path: path.read_bytes() for path in self.keys.iterdir()}
         self.assertEqual(setup.local_setup(True), initial)
         self.assertEqual(setup.local_setup(False), initial)
         self.assertEqual(files, {path: path.read_bytes() for path in self.keys.iterdir()})
+        (self.keys / "ed25519-public-key.txt").write_text("different")
+        with self.assertRaisesRegex(ValueError, "public key file differs"):
+            setup.local_setup(True)
 
     def test_refuse_changed_backup_and_unsafe_key_permissions(self):
         setup.local_setup(True)

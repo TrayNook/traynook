@@ -45,7 +45,9 @@ case "$*" in
     "release edit "*) echo "$*" > "$RUNNER_TEMP/edit" ;;
     "api "*"/actions/workflows/"*) echo '{"state":"active"}' ;;
     "api "*"/environments?"*)
+        if [[ "${API_FAILURE:-}" == 1 ]]; then exit 1; fi
         for env in release-tag release release-publish homebrew; do
+            if [[ "$env" == "${MISSING_ENV:-}" ]]; then continue; fi
             jq -cn --arg env "$env" --argjson rules "$RULES" \
                 '{name:$env,deployment_branch_policy:{custom_branch_policies:true},protection_rules:$rules}'
         done ;;
@@ -67,6 +69,17 @@ TAP_SECRET=HOMEBREW_TAP_DEPLOY_KEY "$scripts/check-release-setup.sh"
 TAP_SECRET=absent reject "$scripts/check-release-setup.sh"
 TAG_POLICY='branch:v*' reject "$scripts/check-release-setup.sh"
 MODE=notarized reject "$scripts/check-release-setup.sh"
+MISSING_ENV=homebrew "$scripts/check-release-setup.sh" --draft-guards
+TAP_SECRET=absent "$scripts/check-release-setup.sh" --publish-guards
+guard_status() {
+    local status=0
+    "$scripts/check-release-setup.sh" "$1" >"$work/guards.log" 2>&1 || status=$?
+    [[ "$status" == "$2" ]]
+}
+MISSING_ENV=homebrew guard_status --publish-guards 3
+MISSING_ENV=release-tag guard_status --draft-guards 3
+RULES='[]' guard_status --draft-guards 3
+API_FAILURE=1 guard_status --draft-guards 1
 
 commit=$(git rev-parse HEAD)
 for TAG in v1.10.0 v2.0.0-rc.1; do
