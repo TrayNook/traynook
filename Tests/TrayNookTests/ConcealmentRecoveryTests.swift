@@ -405,14 +405,13 @@ struct ConcealmentRecoveryTests {
     // Stop at native readiness. A refused attempt must surface a failure without posting input.
     model.native.remove()
     var closed = 0
-    var failures = 0
-    model.closeDropdown = { closed += 1 }
-    model.showSettings = { failures += 1 }
+    model.closeDropdown = { [weak model] in closed += 1; model?.dropdownClosed() }
+    model.showSettings = { Issue.record("The proxy opened Settings") }
     model.activate(item, secondary: change == "budget")
     model.activate(item)
     #expect(model.busy && closed == 1)
     try await waitUntil { !model.busy }
-    #expect(failures == 1)
+    #expect(model.dropdownFailure == NativeMenuActionError.inventoryUnavailable.localizedDescription)
     #expect(!model.canActivate(item))
     #expect(model.layout == saved)
   }

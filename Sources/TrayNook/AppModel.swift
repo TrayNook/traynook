@@ -189,6 +189,7 @@ final class AppModel: ObservableObject {
   private(set) var dropdownShown = false
   @Published private(set) var activeProxyKey: String?
   @Published private(set) var observingMenu = false
+  @Published private(set) var dropdownFailure: String?
 
   // Sizing can create commands even when the popover never appears.
   // Expiring that grid alone must not start a return or retire a newer grid.
@@ -199,6 +200,7 @@ final class AppModel: ObservableObject {
   }
 
   func dropdownClosed() {
+    if dropdownFailure != nil { dropdownFailure = nil }
     invalidateDropdownPresentation(dropdownPresentation)
     dropdownShown = false
     if !busy, !observingMenu, !native.hasPendingActivation,
@@ -2859,7 +2861,7 @@ final class AppModel: ObservableObject {
     cancelPanelWatch()
     activeProxyKey = item.identity.persistentKey
     var refusal = DiagnosticHistory.ActivationRefusal.previousReturn
-    runOperation(restoreSettingsFocus: false, revealOnFailure: false, showSettingsOnFailure: true,
+    runOperation(restoreSettingsFocus: false, revealOnFailure: false,
       diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
       activationRefusal: { refusal }, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
       self.message = nil
@@ -3021,7 +3023,7 @@ final class AppModel: ObservableObject {
   }
 
   func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
-    keepDropdown: Bool = false, showSettingsOnFailure: Bool = false,
+    keepDropdown: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
     savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
     activationRefusal: (@MainActor () -> DiagnosticHistory.ActivationRefusal)? = nil,
@@ -3036,6 +3038,7 @@ final class AppModel: ObservableObject {
     let diagnosticCategory: DiagnosticHistory.Category? = diagnosticOperation.map {
       $0 == .activation ? .activation : .layout
     }
+    if diagnosticOperation == .activation { dropdownFailure = nil }
     let diagnosticID = UUID()
     if let diagnosticCategory {
       diagnosticHistory.record(diagnosticCategory, outcome: .started,
@@ -3050,7 +3053,6 @@ final class AppModel: ObservableObject {
     // Closing the popover can synchronously trigger Stop or a session
     // change. Register the task before either callback can cancel it.
     operationTask = Task {
-      var failed = false
       var diagnosticOutcome = DiagnosticHistory.Outcome.completed
       var diagnosticReason: DiagnosticHistory.Reason?
       do {
@@ -3065,7 +3067,12 @@ final class AppModel: ObservableObject {
         diagnosticOutcome = NativeMenuBarController.shouldRetrySelectedReturn(after: error) ? .deferred : .failed
         diagnosticReason = NativeMenuBarController.diagnosticReason(error)
         if operationDisplayRevision == displayChangeRevision {
-          failed = true
+          // A failed handoff must not bring Settings in front of the selected app.
+          // Keep the explanation for the next dropdown, even if a poll clears message.
+          if diagnosticOperation == .activation && !Task.isCancelled {
+            dropdownFailure = diagnosticReason == .inventoryUnavailable && activationRefusal?() == .preparation
+              ? L("Couldn’t verify this icon. Click it to try again.") : error.localizedDescription
+          }
           if lastReveal == previousReveal {
             recordOperationFailure(error, context: diagnosticContext, affectedBundles: affected)
           }
@@ -3102,9 +3109,6 @@ final class AppModel: ObservableObject {
       applyPendingMenuBarOrder()
       if deactivateApp && restoreSettingsFocus && wasActive { NSApp.activate(ignoringOtherApps: true) }
       if diagnosticContext != "placement" || !deferredPlacements.isWaiting { refresh() }
-      if failed && showSettingsOnFailure && !Task.isCancelled {
-        preservingRevealReason { showSettings?() }
-      }
     }
     if !keepDropdown { closeDropdown?() }
     if deactivateApp { NSApp.deactivate() }

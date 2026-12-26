@@ -261,7 +261,8 @@ or posted drag stops these retries. A change of active row is handled separately
 After a drag, a missing bundle identifier on an unchanged window and process
 can delay verification within the 500 ms landing check. A new read must match
 all original bindings before the click. No drag or click is replayed.
-A refusal surfaces in Settings. Run `Scripts/test.sh --filter HandoffRecoveryTests` to check
+A failed activation shows its explanation in the next dropdown and leaves
+Settings closed. Run `Scripts/test.sh --filter HandoffRecoveryTests` to check
 the retry limits, landing checks and delivery boundary. To replay
 both display arrangements and the click after a slow poll, run
 `Scripts/test.sh --filter 'timeoutMirrors|TimeoutInventoryTests'` and

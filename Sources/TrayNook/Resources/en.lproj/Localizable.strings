@@ -154,6 +154,7 @@
 "Changes save automatically." = "Changes save automatically.";
 "Checking menu-bar items…" = "Checking menu-bar items…";
 "Click an item to check it again and open its menu." = "Click an item to check it again and open its menu.";
+"Couldn’t verify this icon. Click it to try again." = "Couldn’t verify this icon. Click it to try again.";
 "Clock" = "Clock";
 "Control Center" = "Control Center";
 "Controls per dropdown row: %d" = "Controls per dropdown row: %d";

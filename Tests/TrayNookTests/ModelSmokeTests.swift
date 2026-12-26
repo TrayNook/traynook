@@ -234,27 +234,31 @@ struct ModelSmokeTests {
     #expect(!model.diagnosticsReport().text.contains("Private item label"))
   }
 
-  @Test("Activation feedback appears once after cleanup, only for user-facing failures")
+  @Test("An activation failure explains the next dropdown without opening Settings")
   func feedback() async throws {
     defer { controls.close() }
-    let cases: [(Error?, Bool, Bool)] = [
-      (NativeMenuActionError.inputNotIdle, true, true), (AppError.message("Activation"), true, true),
-      (CancellationError(), true, false), (nil, true, false), (AppError.message("Background"), false, false),
+    let cases: [(Error?, String, String?)] = [
+      (NativeMenuActionError.inventoryUnavailable, "activation", L("Couldn’t verify this icon. Click it to try again.")),
+      (NativeMenuActionError.inputNotIdle, "activation", NativeMenuActionError.inputNotIdle.localizedDescription),
+      (AppError.message("Activation"), "activation", "Activation"),
+      (CancellationError(), "activation", nil), (nil, "activation", nil),
+      (AppError.message("Background"), "selectedReturn", nil),
     ]
-    for (error, presentsFailure, shouldPresent) in cases {
+    for (error, context, expected) in cases {
       let model = AppModel(native: native, store: nil)
-      var presentations = 0
-      model.showSettings = { [weak model] in
-        presentations += 1
-        #expect(model?.busy == false && model?.operationTask == nil)
-        #expect(model?.message == error?.localizedDescription)
-      }
-      model.runOperation(revealOnFailure: false, deactivateApp: false, showSettingsOnFailure: presentsFailure) {
-        if shouldPresent { model.dropdownOpened() }
+      model.permissionGranted = true
+      model.showSettings = { Issue.record("Activation opened Settings") }
+      model.runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: context,
+        activationRefusal: { .preparation }) {
         if let error { throw error }
       }
       try await finish(model)
-      #expect(presentations == (shouldPresent ? 1 : 0) && model.dropdownShown == shouldPresent)
+      #expect(model.dropdownFailure == expected)
+      model.message = nil
+      model.dropdownOpened()
+      if let expected { #expect(model.dropdownGuidance == expected) }
+      model.dropdownClosed()
+      #expect(model.dropdownFailure == nil)
     }
   }
 

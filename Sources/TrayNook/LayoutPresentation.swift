@@ -58,6 +58,7 @@ extension AppModel {
     if !permissionGranted { return L("Allow Accessibility in Settings to use your dropdown.") }
     if observingMenu { return L("Waiting for the app’s menu to close…") }
     if busy { return L("Updating the menu bar…") }
+    if let dropdownFailure { return dropdownFailure }
     if !canApplyLayout {
       return dropdownSelections.contains(where: canActivate)
         ? L("Click an item to check it again and open its menu.") : L("Checking menu-bar items…")
