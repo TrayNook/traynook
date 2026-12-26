@@ -10,6 +10,79 @@ struct HandoffRecoveryTests {
   private let original = NativeMenuBarController.StatusWindowBinding(id: 20, pid: 200, bundle: "example.neighbor")
   private let boundary = NativeMenuBarController.StatusWindowBinding(id: 30, pid: 300, bundle: "example.traynook")
 
+  @Test("An owner lookup can settle after promotion without accepting a changed window")
+  func landingBindings() throws {
+    typealias Binding = NativeMenuBarController.StatusWindowBinding
+    let expected = [source, original, boundary]
+    let unknown = Binding(id: original.id, pid: original.pid, bundle: nil)
+    func ready(_ current: [Binding]) throws -> Bool {
+      try NativeMenuBarController.landingBindingsReady(expected, current: current)
+    }
+    #expect(try !ready([source, unknown, boundary]))
+    #expect(try ready(expected))
+    for changed in [[source, boundary], [source, source, boundary],
+      [source, Binding(id: 21, pid: original.pid, bundle: nil), boundary],
+      [source, Binding(id: original.id, pid: 999, bundle: nil), boundary],
+      [source, Binding(id: original.id, pid: original.pid, bundle: "example.replaced"), boundary]] {
+      #expect(throws: NativeMenuActionError.inventoryUnavailable) { try ready(changed) }
+    }
+  }
+
+  @Test("An incomplete scan can recover in the same click before the first drag",
+    arguments: [0, 1, 2, 3])
+  func retryBeforePromotion(_ failures: Int) async throws {
+    var reads = 0, waits = 0, moves = 0, clicks = 0
+    do {
+      try await NativeMenuBarController.retryBeforePromotion(until: .now + .seconds(3),
+        canRetry: { moves == 0 }, pause: { waits += 1 }) {
+        reads += 1
+        if reads <= failures { throw NativeMenuActionError.inventoryUnavailable }
+        moves += 1
+      }
+      try await AppModel.deliverActivationOnce(activate: { started in
+        started()
+        clicks += 1
+      }, cleanupUndelivered: { Issue.record("Unexpected cleanup") })
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(failures == 3)
+    }
+    #expect(reads == min(failures + 1, 3))
+    #expect(waits == min(failures, 2))
+    #expect(moves == (failures < 3 ? 1 : 0))
+    #expect(clicks == moves)
+  }
+
+  @Test("A posted drag, invalidated request, interruption or expired deadline cannot start another preparation",
+    arguments: ["posted", "duringWait", "cancelled", "expired", "interrupted", "denied"])
+  func stopPreparation(_ reason: String) async {
+    var reads = 0, waits = 0
+    var current = true
+    let task = Task { @MainActor in
+      let deadline = ContinuousClock.now.advanced(by: reason == "expired" ? .zero : .seconds(3))
+      try await NativeMenuBarController.retryBeforePromotion(until: deadline, canRetry: { current }, pause: {
+        waits += 1
+        if reason == "duringWait" { current = false }
+        if reason == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
+      }) {
+        reads += 1
+        if reason == "posted" { current = false }
+        if reason == "interrupted" { throw NativeMenuActionError.inputInterrupted }
+        if reason == "denied" { throw AppError.message("Denied") }
+        throw NativeMenuActionError.inventoryUnavailable
+      }
+    }
+    do {
+      try await task.value
+      Issue.record("Prepared a refused activation")
+    } catch is CancellationError {
+      #expect(reason == "cancelled")
+    } catch {
+      #expect(reason != "cancelled")
+    }
+    #expect(reads == (reason == "expired" ? 0 : 1))
+    #expect(waits == (["duringWait", "cancelled"].contains(reason) ? 1 : 0))
+  }
+
   @Test("A vanished return neighbor falls back to the validated separator")
   func missingNeighborUsesBoundary() throws {
     #expect(try NativeMenuBarController.restorationAnchor(source: source, preferred: original,

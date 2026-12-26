@@ -1627,6 +1627,16 @@ final class NativeMenuBarController: NSObject {
     case placement(anchor: StatusWindowBinding, predecessor: StatusWindowBinding?)
   }
 
+  // A missing bundle lookup is inconclusive only while every window and PID
+  // is still present. A later sample must match the original bindings exactly.
+  static func landingBindingsReady(_ expected: [StatusWindowBinding], current: [StatusWindowBinding]) throws -> Bool {
+    if expected == current { return true }
+    guard expected.elementsEqual(current, by: { prior, live in
+      prior.id == live.id && prior.pid == live.pid && (prior.bundle == live.bundle || live.bundle == nil)
+    }) else { throw NativeMenuActionError.inventoryUnavailable }
+    return false
+  }
+
   /// AX can lag WindowServer after a drag. Bracket every AX lookup with fresh
   /// window and control reads, including retries for a sibling at the old slot.
   private func visibleLanding(of target: StableTarget, window: StatusWindowBinding,
@@ -1642,16 +1652,28 @@ final class NativeMenuBarController: NSObject {
       case .promotion: stable = current.sameDisplay(as: target.environment)
       case .placement: stable = isConcealed && current.sameControls(as: target.environment)
       }
-      guard stable, Self.sortedBindings(beforeAX) == bindings else {
+      guard stable else {
         throw MenuBarFailure(L("The item's native window changed. Other hidden items remain hidden."))
+      }
+      guard try Self.landingBindingsReady(bindings, current: Self.sortedBindings(beforeAX)) else {
+        try await pause(0.02, token: token)
+        continue
       }
       let windowFrame = try statusWindowFrame(window, in: beforeAX)
       if let frame = try? await Self.selectedFrame(source, expectedFrame: windowFrame, deadline: deadline) {
         try checkOperation(token)
         let verified = statusWindows()
-        guard try checkedEnvironment(allowingExpanded: true) == current,
-          Self.sortedBindings(verified) == bindings, try statusWindowFrame(window, in: verified) == windowFrame
-        else { throw NativeMenuActionError.inventoryUnavailable }
+        guard try checkedEnvironment(allowingExpanded: true) == current else {
+          throw NativeMenuActionError.inventoryUnavailable
+        }
+        // Only repeat the reads. The drag was already delivered.
+        guard try Self.landingBindingsReady(bindings, current: Self.sortedBindings(verified)) else {
+          try await pause(0.02, token: token)
+          continue
+        }
+        guard try statusWindowFrame(window, in: verified) == windowFrame else {
+          throw NativeMenuActionError.inventoryUnavailable
+        }
         let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
           processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
           applicationName: source.applicationName, role: source.role,
@@ -1734,6 +1756,26 @@ final class NativeMenuBarController: NSObject {
     try await prepareActivation(original) { try Self.validateProxySelection(original, in: $0) }
   }
 
+  // An unrelated app can miss an AX query or disappear from one owner lookup.
+  // Discard the whole sample, including the native reads on either side of it.
+  static func retryBeforePromotion<T>(until deadline: ContinuousClock.Instant, canRetry: () -> Bool,
+    pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(80)) },
+    prepare: () async throws -> T) async throws -> T {
+    for attempt in 1...3 {
+      try Task.checkCancellation()
+      guard .now < deadline else { break }
+      do { return try await prepare() }
+      catch NativeMenuActionError.inventoryUnavailable {
+        try Task.checkCancellation()
+        guard attempt < 3, canRetry(), .now < deadline else { break }
+        try await pause()
+        try Task.checkCancellation()
+        guard canRetry() else { break }
+      }
+    }
+    throw NativeMenuActionError.inventoryUnavailable
+  }
+
   /// Promote just this source while the separator remains expanded. A return
   /// record is retained until its original slot or a safe fallback is verified.
   func prepareActivation(_ original: ClassifiedSourceItem,
@@ -1754,8 +1796,28 @@ final class NativeMenuBarController: NSObject {
       Self.setVisiblePreservingPosition(separator, visible: true)
       try await pause(0.25, token: token)
     }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    let revision = targetedDragRevision
+    var rejectedSelection = false
+    let result = try await Self.retryBeforePromotion(until: deadline, canRetry: {
+      !rejectedSelection && self.generation == token && self.targetedDragRevision == revision
+        && self.pendingActivation == nil
+    }) {
+      try self.checkOperation(token)
+      return try await self.prepareSelection(original, token: token, deadline: deadline) { snapshot in
+        do { try validateInventory(snapshot) }
+        catch { rejectedSelection = true; throw error }
+      }
+    }
+    preparedForActivation = true
+    return result
+  }
+
+  private func prepareSelection(_ original: ClassifiedSourceItem, token: Int,
+    deadline: ContinuousClock.Instant, validateInventory: (InventorySnapshot) throws -> Void)
+    async throws -> ClassifiedSourceItem {
     var prepared = try await stableTarget(original, token: token,
-      allowingClipped: true, allowingConcealed: true)
+      allowingClipped: true, allowingConcealed: true, deadline: deadline)
     var alreadyVisible: Bool {
       prepared.environment.safeFrame.contains(prepared.item.observation.frame!)
         && prepared.item.observation.isOnscreen != false
@@ -1764,20 +1826,17 @@ final class NativeMenuBarController: NSObject {
       try await waitForIdleInput(token: token)
       // An actual input wait can outlive the snapshot used for capacity checks.
       prepared = try await stableTarget(original, token: token,
-        allowingClipped: true, allowingConcealed: true)
+        allowingClipped: true, allowingConcealed: true, deadline: deadline)
     }
     try validateInventory(prepared.snapshot)
-    if alreadyVisible {
-      preparedForActivation = true
-      return prepared.item
-    }
+    if alreadyVisible { return prepared.item }
     let source = prepared.item.observation
     let environment = prepared.environment
     let sourceFrame = source.frame!
     // WindowServer can stay unchanged while the only AX item moves to a
     // sibling. Rebind before reserving a return or lifting either window.
     let windows = try await Self.recheckPromotion(source, row: prepared.row, safeFrame: environment.safeFrame,
-      readFrame: { try await Self.selectedFrame(source, expectedFrame: sourceFrame) }, readWindows: {
+      readFrame: { try await Self.selectedFrame(source, expectedFrame: sourceFrame, deadline: deadline) }, readWindows: {
         try self.checkOperation(token)
         guard try self.checkedEnvironment(allowingExpanded: true) == environment
         else { throw NativeMenuActionError.inventoryUnavailable }
@@ -1877,7 +1936,6 @@ final class NativeMenuBarController: NSObject {
         pendingActivation?.promotedCopies = PromotedCopies(source: prepared.item, display: environment.display,
           before: prepared.snapshot, after: AccessibilityInventoryScanner.sourceStatusSnapshot())
       }
-      preparedForActivation = true
       return moved
     } catch {
       releasePointer()

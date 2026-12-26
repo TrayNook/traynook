@@ -253,8 +253,16 @@ scan budgets do not qualify. Check the saved-layout outcome separately.
 
 If a poll expires, a previously identified Dropdown item can still request
 activation. The native operation must verify fresh inventory, the selected
-identity and current geometry before promotion. A refusal surfaces in Settings.
-No click is queued for a later poll or repeated after delivery. To replay
+identity and current geometry before promotion. If a read fails with
+`inventoryUnavailable`, TrayNook can restart preparation twice, 80 ms apart,
+within the same three-second scan budget. A rejected selection, cancellation,
+or posted drag stops these retries. A change of active row is handled separately.
+
+After a drag, a missing bundle identifier on an unchanged window and process
+can delay verification within the 500 ms landing check. A new read must match
+all original bindings before the click. No drag or click is replayed.
+A refusal surfaces in Settings. Run `Scripts/test.sh --filter HandoffRecoveryTests` to check
+the retry limits, landing checks and delivery boundary. To replay
 both display arrangements and the click after a slow poll, run
 `Scripts/test.sh --filter 'timeoutMirrors|TimeoutInventoryTests'` and
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'clickDuringSlowDiscovery|slowClickRevalidation|activationGates'`.
