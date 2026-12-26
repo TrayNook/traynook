@@ -15,6 +15,7 @@ let package = Package(
             name: "TrayNook",
             dependencies: ["InventoryIdentityCore", .product(name: "Sparkle", package: "Sparkle")],
             resources: [.process("Resources")],
+            swiftSettings: [.unsafeFlags(["-Osize"], .when(configuration: .release))],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(

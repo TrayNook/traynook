@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ItemFrame: Codable, Equatable, Sendable {
+public struct ItemFrame: Decodable, Equatable, Sendable {
   public let x: Double
   public let y: Double
   public let width: Double
@@ -25,7 +25,7 @@ public struct ItemFrame: Codable, Equatable, Sendable {
 
 /// Runtime-only Accessibility text. TrayNook must never put these values in its
 /// persistent identity store because titles and labels can contain user content.
-public struct LiveAccessibilityMetadata: Codable, Equatable, Sendable {
+public struct LiveAccessibilityMetadata: Decodable, Equatable, Sendable {
   public let identifierCandidate: String?
   public let title: String?
   public let label: String?
@@ -44,7 +44,7 @@ public struct LiveAccessibilityMetadata: Codable, Equatable, Sendable {
   }
 }
 
-public struct RawSourceItemObservation: Codable, Equatable, Sendable {
+public struct RawSourceItemObservation: Decodable, Equatable, Sendable {
   public let runtimeID: String
   public let processIdentifier: Int32
   public let bundleIdentifier: String?
