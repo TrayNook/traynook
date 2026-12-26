@@ -38,57 +38,40 @@ case "$*" in
     "api "*"/git/tags/"*)
         jq -n --arg tag "$TAG" --arg commit "$(git rev-parse HEAD)" --argjson verified "${VERIFIED:-true}" \
             '{tag:$tag,verification:{verified:$verified},object:{type:"commit",sha:$commit}}' ;;
-    "api "*"/environments/release-publish")
-        jq -n --argjson rules "$RULES" '{protection_rules:$rules}' ;;
     "api "*"/releases?"*) if [[ -n "${STABLE:-}" ]]; then echo "$STABLE"; fi ;;
-    "release view "*) cat "$RUNNER_TEMP/draft" ;;
-    "release edit "*) echo "$*" > "$RUNNER_TEMP/edit" ;;
+    "release view "*"--json databaseId --jq .databaseId") echo 42 ;;
+    "api "*"/releases/42") cat "$RUNNER_TEMP/draft" ;;
     "api "*"/actions/workflows/"*) echo '{"state":"active"}' ;;
-    "api "*"/environments?"*)
+    "api "*"/actions/variables?"*) echo "${MODE:-adhoc}" ;;
+    "api "*"/actions/secrets?"*)
         if [[ "${API_FAILURE:-}" == 1 ]]; then exit 1; fi
-        for env in release-tag release release-publish homebrew; do
-            if [[ "$env" == "${MISSING_ENV:-}" ]]; then continue; fi
-            jq -cn --arg env "$env" --argjson rules "$RULES" \
-                '{name:$env,deployment_branch_policy:{custom_branch_policies:true},protection_rules:$rules}'
-        done ;;
-    "api "*"/release-publish/deployment-branch-policies?"*) echo branch:master ;;
-    "api "*"/deployment-branch-policies?"*) printf '%s\n' branch:master "${TAG_POLICY:-tag:v*}" ;;
-    "api "*"/variables?"*".value") echo "${MODE:-adhoc}" ;;
-    "api "*"/variables?"*) printf '%s\n' TRAYNOOK_UPDATE_PUBLIC_KEY TRAYNOOK_TAG_EMAIL ;;
-    "api "*"/release-tag/secrets?"*) echo TRAYNOOK_TAG_SIGNING_KEY ;;
-    "api "*"/release/secrets?"*) echo TRAYNOOK_UPDATE_PRIVATE_KEY ;;
-    "api "*"/homebrew/secrets?"*) echo "${TAP_SECRET:-HOMEBREW_TAP_TOKEN}" ;;
+        printf '%s\n' "${TAP_SECRET:-HOMEBREW_TAP_TOKEN}" "${UPDATE_SECRET:-TRAYNOOK_UPDATE_PRIVATE_KEY}" ;;
     "api repos/TrayNook/traynook"|"api repos/TrayNook/homebrew-tap") echo '{"private":false,"default_branch":"master"}' ;;
     *) echo "Unexpected gh call: $*" >&2; exit 1 ;;
 esac
 MOCK
 chmod +x "$work/gh"
-export RULES='[{"type":"required_reviewers","reviewers":[{}]}]'
+export TRAYNOOK_TAG_KEY_FILE="$work/signing" GITHUB_STEP_SUMMARY="$work/summary"
 "$scripts/check-release-setup.sh"
-TAP_SECRET=HOMEBREW_TAP_DEPLOY_KEY "$scripts/check-release-setup.sh"
 TAP_SECRET=absent reject "$scripts/check-release-setup.sh"
-TAG_POLICY='branch:v*' reject "$scripts/check-release-setup.sh"
+UPDATE_SECRET=absent reject "$scripts/check-release-setup.sh"
 MODE=notarized reject "$scripts/check-release-setup.sh"
-MISSING_ENV=homebrew "$scripts/check-release-setup.sh" --draft-guards
-TAP_SECRET=absent "$scripts/check-release-setup.sh" --publish-guards
-guard_status() {
-    local status=0
-    "$scripts/check-release-setup.sh" "$1" >"$work/guards.log" 2>&1 || status=$?
-    [[ "$status" == "$2" ]]
-}
-MISSING_ENV=homebrew guard_status --publish-guards 3
-MISSING_ENV=release-tag guard_status --draft-guards 3
-RULES='[]' guard_status --draft-guards 3
-API_FAILURE=1 guard_status --draft-guards 1
+API_FAILURE=1 reject "$scripts/check-release-setup.sh"
+reject "$scripts/create-release-tag.sh" vnope
+touch untracked
+reject "$scripts/create-release-tag.sh" v1.10.0
+mv untracked "$work/"
+git commit -qm unpushed --allow-empty
+reject "$scripts/create-release-tag.sh" v1.10.0
+git checkout -q --detach origin/master
 
 commit=$(git rev-parse HEAD)
 for TAG in v1.10.0 v2.0.0-rc.1; do
     export TAG
-    TRAYNOOK_TAG_EMAIL=fixture@example.org TRAYNOOK_TAG_SIGNING_KEY="$(cat "$work/signing")" \
-        "$scripts/create-release-tag.sh" "$TAG"
+    "$scripts/create-release-tag.sh" "$TAG"
     git -c gpg.ssh.allowedSignersFile="$work/signers" verify-tag "$TAG"
     [[ "$(git --git-dir="$work/source.git" rev-parse "$TAG")" == "$(git rev-parse "$TAG")" ]]
-    "$scripts/create-release-tag.sh" "$TAG"
+    reject "$scripts/create-release-tag.sh" "$TAG"
     VERIFIED=false reject "$scripts/verify-release-tag.sh" "$TAG"
     [[ "$("$scripts/verify-release-tag.sh" "$TAG")" == "$commit" ]]
 
@@ -97,18 +80,23 @@ for TAG in v1.10.0 v2.0.0-rc.1; do
         {($name):"sha256:zip", ($name + ".sha256"):"sha256:checksum"}
         + if $tag | contains("-") then {} else {"appcast.xml":"sha256:feed"} end')
     jq -n --arg tag "$TAG" --argjson manifest "$manifest" '
-        {tagName:$tag,isDraft:true,isPrerelease:($tag|contains("-")),
+        {tag_name:$tag,draft:true,prerelease:($tag|contains("-")),
          assets:($manifest|to_entries|map({name:.key,digest:.value,state:"uploaded"}))}' > "$work/draft"
-    publish=("$scripts/publish-release.sh" "$TAG" "$commit")
-    reject "${publish[@]}" '{"extra":"sha256:zip"}'
-    reject "${publish[@]}" "$(jq -c --arg name "$name" '.[$name]="sha256:changed"' <<< "$manifest")"
-    RULES='[]' reject "${publish[@]}" "$manifest"
-    STABLE=v1.9.0 "${publish[@]}" "$manifest"
-    latest=true
-    if [[ "$TAG" == *-* ]]; then latest=false; fi
-    grep -q -- "--draft=false --latest=$latest" "$work/edit"
-    STABLE=v1.11.0 "${publish[@]}" "$manifest"
-    grep -q -- '--latest=false' "$work/edit"
+    verify=("$scripts/verify-release-draft.sh" "$TAG" "$commit")
+    reject "${verify[@]}" '{"extra":"sha256:zip"}'
+    reject "${verify[@]}" "$(jq -c --arg name "$name" '.[$name]="sha256:changed"' <<< "$manifest")"
+    reject "$scripts/verify-release-draft.sh" "$TAG" wrong-commit "$manifest"
+    STABLE=v1.9.0 "${verify[@]}" "$manifest"
+    if [[ "$TAG" == *-* ]]; then
+        tail -1 "$work/summary" | grep -q 'pre-release'
+    else
+        tail -1 "$work/summary" | grep -q 'new stable release'
+        STABLE=v1.11.0 "${verify[@]}" "$manifest"
+        tail -1 "$work/summary" | grep -q 'unchecked'
+    fi
+    jq '.draft=false' "$work/draft" > "$work/published"
+    mv "$work/published" "$work/draft"
+    reject "${verify[@]}" "$manifest"
 done
 
 cd "$work"

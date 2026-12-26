@@ -1,5 +1,5 @@
 #!/bin/bash
-# Publish only the draft built by this workflow. Maintainers may edit its notes.
+# Check the uploaded assets before handing the draft to the maintainer.
 set -euo pipefail
 
 tag=$1
@@ -11,21 +11,16 @@ if [[ "$verified" != "$commit" ]]; then
     exit 1
 fi
 
-# GitHub creates missing environments without approval rules. Fail closed if
-# the draft review gate wasn't configured before enabling one-run publication.
-gh api "repos/$GITHUB_REPOSITORY/environments/release-publish" |
-    jq -e 'any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))' >/dev/null || {
-    echo "::error::Configure a required reviewer on the release-publish environment." >&2
-    exit 1
-}
-
-gh release view "$tag" --json isDraft,tagName,isPrerelease,assets |
+# Read GitHub's asset digests from the REST response, including for drafts.
+id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+[[ "$id" =~ ^[0-9]+$ ]]
+gh api "repos/$GITHUB_REPOSITORY/releases/$id" |
     jq -e --arg tag "$tag" --argjson expected "$expected" '
-        .isDraft and .tagName == $tag and .isPrerelease == ($tag | contains("-"))
+        .draft and .tag_name == $tag and .prerelease == ($tag | contains("-"))
         and (.assets | length) == ($expected | length)
         and all(.assets[]; .state == "uploaded" and .digest != null and .digest == $expected[.name])
     ' >/dev/null || {
-    echo "::error::Draft status, tag, or asset digests no longer match the reviewed build." >&2
+    echo "::error::Draft status, tag, or asset digests do not match the build." >&2
     exit 1
 }
 
@@ -43,4 +38,10 @@ current = version(sys.argv[1])
 print(str(all(version(line) < current for line in sys.stdin)).lower())
 ' "$tag")
 fi
-gh release edit "$tag" --tag "$tag" --verify-tag --draft=false --latest="$latest"
+if [[ "$latest" == true ]]; then
+    echo 'For this new stable release, select **Set as the latest release** when publishing.'
+elif [[ "$tag" == *-* ]]; then
+    echo 'Keep **Set as a pre-release** checked when publishing.'
+else
+    echo 'A newer stable version exists. Leave **Set as the latest release** unchecked.'
+fi >> "$GITHUB_STEP_SUMMARY"
