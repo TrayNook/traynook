@@ -255,6 +255,30 @@ private final class BlockingWindowLoad: @unchecked Sendable {
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct LatestNativeInspectionTests {
+  @Test("An offscreen drag anchor remains readable by its exact window ID")
+  func offscreenDragAnchor() async throws {
+    try StatusBarFixture.requireAppClosed()
+    NSApplication.shared.setActivationPolicy(.accessory)
+    let panel = NSPanel(contentRect: NSRect(x: -600, y: 0, width: 40, height: 37),
+      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.isReleasedWhenClosed = false
+    panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)))
+    defer { panel.close() }
+    panel.alphaValue = 0
+    panel.orderFrontRegardless()
+    panel.orderOut(nil)
+    try await Task.sleep(for: .milliseconds(100))
+    let id = try #require(UInt32(exactly: panel.windowNumber))
+    let all = NativeMenuBarController.readStatusWindows(owners: [ProcessInfo.processInfo.processIdentifier])
+    let anchor = try #require(all.first { $0.binding.id == id })
+    try #require(!anchor.isOnscreen)
+    let targeted = NativeMenuBarController.readStatusWindows(id: id)
+    #expect(targeted.count == 1)
+    #expect(targeted.first?.binding == anchor.binding)
+    #expect(targeted.first?.frame == anchor.frame)
+    #expect(targeted.first?.isOnscreen == false)
+  }
+
   @Test("Control or source visibility changes discard outdated inspections")
   func outdatedReadsNeverProduceInspection() async throws {
     try StatusBarFixture.requireAppClosed()

@@ -78,9 +78,9 @@ struct NativeRestorationValidationTests {
     let result = try await NativeMenuBarController.readSelectedRestoration(readState: {
       stages.append("native")
       return [source, unrelated]
-    }, rebindSelected: {
+    }, rebindSelected: { snapshot in
       stages.append("selectedAX")
-      return frame
+      return try #require(snapshot.first).frame
     })
     #expect(result.frame == frame)
     #expect(stages == ["native", "selectedAX", "native"])
@@ -89,7 +89,7 @@ struct NativeRestorationValidationTests {
   @Test("A selected AX failure never authorizes restoration")
   func selectedFailureBlocks() async {
     await #expect(throws: NativeMenuActionError.inventoryUnavailable) {
-      try await NativeMenuBarController.readSelectedRestoration(readState: { 1 }, rebindSelected: {
+      try await NativeMenuBarController.readSelectedRestoration(readState: { 1 }, rebindSelected: { _ in
         throw NativeMenuActionError.inventoryUnavailable
       })
     }
@@ -112,7 +112,7 @@ struct NativeRestorationValidationTests {
         try await NativeMenuBarController.readSelectedRestoration(readState: {
           reads += 1
           return reads == 1 ? before : changed
-        }, rebindSelected: { frame })
+        }, rebindSelected: { _ in frame })
       }
     }
   }
@@ -139,7 +139,7 @@ struct NativeRestorationValidationTests {
         idleChecks += 1
       }, revalidate: {
         let verified = try await NativeMenuBarController.readSelectedRestoration(readState: { windows },
-          rebindSelected: {
+          rebindSelected: { _ in
             if attempts == 1 { windows = [moved] }
             return frame
           }, onStateChanged: { stateChanges += 1 })

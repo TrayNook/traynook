@@ -201,6 +201,7 @@ private struct MenuBarEnvironment: Equatable {
 private struct RestorationState: Equatable {
   let environment: MenuBarEnvironment
   let windows: [StatusWindowState]
+  let selected: ItemFrame
 }
 
 private struct MenuBarEnvironmentSeed: Equatable, Sendable {
@@ -503,12 +504,7 @@ final class NativeMenuBarController: NSObject {
         bundleIdentifier: pendingActivation.source.observation.bundleIdentifier,
         operationID: pendingActivation.operationID)
     }
-    generation += 1
-    actionInventory.cancelAll()
-    pointerProbe.cancelAll()
-    metadataReader.cancelAll()
-    releasePointer()
-    showCursor()
+    cancelNativeInput()
     separator?.length = compactWidth
     if let separator { Self.setVisiblePreservingPosition(separator, visible: keepBoundaryVisible) }
     isConcealed = false
@@ -517,19 +513,21 @@ final class NativeMenuBarController: NSObject {
     onReveal?()
   }
 
-  func screenParametersChanged() {
-    DiagnosticHistory.shared.record(.display, outcome: .changed)
+  private func cancelNativeInput() {
     generation += 1
-    inspectionRevision += 1
     actionInventory.cancelAll()
     pointerProbe.cancelAll()
     metadataReader.cancelAll()
     releasePointer()
     showCursor()
+  }
+
+  func screenParametersChanged() {
+    DiagnosticHistory.shared.record(.display, outcome: .changed)
+    cancelNativeInput()
     activeDisplay = nil
     guard isConcealed, let separator else { return }
-    let widths = NSScreen.screens.compactMap { Self.displayID(of: $0) }
-      .compactMap { DisplayGeometry.bounds(of: $0)?.width }
+    let widths = Self.displayBounds.map(\.width)
     // Keep the expanded length while mirrors are recreated, including on removal.
     separator.length = Self.concealmentLength(current: separator.length, displayWidths: widths)
   }
@@ -1403,8 +1401,8 @@ final class NativeMenuBarController: NSObject {
         allowingClipped: true, allowingConcealed: true, validateInventory: validateInventory)
       guard prepared.item.observation.statusWindowIdentifier == original.observation.statusWindowIdentifier
         else { throw NativeMenuActionError.inventoryUnavailable }
-      if isBehindBoundary(prepared.item) == true { return prepared.item }
       let before = prepared.environment
+      if placementInspector(in: before)(prepared.item).behindBoundary == true { return prepared.item }
       let source = prepared.item.observation
       guard isConcealed, let key = prepared.item.identity.persistentKey,
         Self.isVerifiedVisible(source, boundary: before.boundary, safeFrame: before.safeFrame,
@@ -1437,7 +1435,7 @@ final class NativeMenuBarController: NSObject {
         if !moved.isOnscreen, moved.frame.maxX <= boundaryFrame.minX + 2,
           moved.frame.y < boundaryFrame.maxY, moved.frame.maxY > boundaryFrame.y,
           (try? statusWindow(for: verified.item.observation, in: windows)) == sourceWindow,
-          isBehindBoundary(verified.item) == true {
+          placementInspector(in: after)(verified.item).behindBoundary == true {
           return verified.item
         }
         try await pause(0.02, token: token)
@@ -2226,13 +2224,12 @@ final class NativeMenuBarController: NSObject {
         throw NativeMenuActionError.inventoryUnavailable
       }
       guard Set(windows.map(\.windowIdentifier)).count == windows.count,
-        windows.contains(where: { $0.windowIdentifier == binding.id && $0.processIdentifier == binding.pid }) else {
-        throw NativeMenuActionError.inventoryUnavailable
-      }
-      return RestorationState(environment: environment, windows: windows)
-    }, rebindSelected: {
-      markStage(.sourceWindowState)
-      let windowFrame = try self.statusWindowFrame(binding)
+        NSRunningApplication(processIdentifier: binding.pid)?.bundleIdentifier == binding.bundle,
+        let window = windows.first(where: { $0.windowIdentifier == binding.id && $0.processIdentifier == binding.pid })
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      return RestorationState(environment: environment, windows: windows, selected: window.frame)
+    }, rebindSelected: { state in
+      let windowFrame = state.selected
       markStage(.selectedAccessibility)
       let selected: ItemFrame
       do {
@@ -2273,10 +2270,10 @@ final class NativeMenuBarController: NSObject {
   }
 
   static func readSelectedRestoration<State: Equatable>(readState: () throws -> State,
-    rebindSelected: () async throws -> ItemFrame, onStateChanged: () -> Void = {})
+    rebindSelected: (State) async throws -> ItemFrame, onStateChanged: () -> Void = {})
     async throws -> (state: State, frame: ItemFrame) {
     let before = try readState()
-    let frame = try await rebindSelected()
+    let frame = try await rebindSelected(before)
     try Task.checkCancellation()
     guard frame.isUsable else { throw NativeMenuActionError.inventoryUnavailable }
     guard try readState() == before else {
@@ -2428,9 +2425,7 @@ final class NativeMenuBarController: NSObject {
 
   /// Read back one status window, including an offscreen one, for the native movement check.
   func statusWindowGeometry(for item: RawSourceItemObservation) -> (id: UInt32, frame: ItemFrame)? {
-    guard let window = Self.matchingStatusWindow(for: item, in: statusWindows()),
-      let frame = try? statusWindowFrame(window.binding) else { return nil }
-    return (window.binding.id, frame)
+    Self.matchingStatusWindow(for: item, in: statusWindows()).map { ($0.binding.id, $0.frame) }
   }
 
   /// Use the same fresh status-window snapshot for every icon in this refresh.
@@ -2438,7 +2433,7 @@ final class NativeMenuBarController: NSObject {
     readWindows: (() -> [StatusWindow])? = nil) -> [(key: String, window: StatusWindow)] {
     let candidates = dropdownItems.filter { $0.observation.isOnscreen == true }
     guard !candidates.isEmpty else { return [] }
-    let windows = readWindows?() ?? statusWindows()
+    let windows = readWindows?() ?? Self.readStatusWindows(owners: Set(candidates.map(\.observation.processIdentifier)))
     return candidates.compactMap { item in
       let observation = item.observation
       guard let key = item.identity.persistentKey,
@@ -2484,20 +2479,12 @@ final class NativeMenuBarController: NSObject {
 
   nonisolated static func matchingStatusWindow(for item: RawSourceItemObservation, in windows: [StatusWindow],
     requiringOnscreen: Bool = false) -> StatusWindow? {
-    guard let frame = item.frame, frame.isUsable else { return nil }
-    // Status-level panels (DockDoor's preview spans the display) are not row windows.
-    var matches = windows.filter {
-      $0.binding.pid == item.processIdentifier && $0.frame.height <= 2 * frame.height
-        && $0.frame.x < frame.maxX && $0.frame.maxX > frame.x
-        && $0.frame.y < frame.maxY && $0.frame.maxY > frame.y
+    let match = item.matchingWindowIndex(in: windows.indices) { i in
+      (windows[i].binding.pid, windows[i].frame, windows[i].isOnscreen)
     }
-    // Some apps keep a stale offscreen duplicate at the same spot after a
-    // display change; the onscreen window is the one the user sees.
-    if matches.count > 1 { matches = matches.filter(\.isOnscreen) }
-    guard matches.count == 1, let match = matches.first,
-      match.binding.bundle == item.bundleIdentifier,
-      !requiringOnscreen || match.isOnscreen else { return nil }
-    return match
+    guard let index = match.index, windows[index].binding.bundle == item.bundleIdentifier,
+      !requiringOnscreen || windows[index].isOnscreen else { return nil }
+    return windows[index]
   }
 
   private func statusWindow(for item: RawSourceItemObservation,
@@ -2505,7 +2492,7 @@ final class NativeMenuBarController: NSObject {
     guard let frame = item.frame, frame.isUsable else {
       throw MenuBarFailure(L("Item geometry is unavailable."), reason: .sourceWindowUnavailable)
     }
-    let windows = snapshot ?? statusWindows()
+    let windows = snapshot ?? Self.readStatusWindows(owners: [item.processIdentifier])
     guard let match = Self.matchingStatusWindow(for: item, in: windows,
       requiringOnscreen: requiringOnscreen), item.statusWindowIdentifier.map({ $0 == match.binding.id }) ?? true else {
       let candidates = windows.filter { $0.binding.pid == item.processIdentifier }.map { String(describing: $0.frame) }
@@ -2517,22 +2504,25 @@ final class NativeMenuBarController: NSObject {
 
   private func statusWindows() -> [StatusWindow] { Self.readStatusWindows() }
 
-  private nonisolated static func readStatusWindows() -> [StatusWindow] {
-    let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] ?? []
+  nonisolated static func readStatusWindows(owners: Set<Int32>? = nil, id: UInt32? = nil) -> [StatusWindow] {
+    // .optionIncludingWindow can omit the expanded separator even when its
+    // ID is still valid. Keep the same layer and owner checks for both reads.
+    let info = id.map { WindowMetadata.descriptions(ids: [$0]) }
+      ?? (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] ?? [])
     let status = Int(CGWindowLevelForKey(.statusWindow))
-    return windows.compactMap { window in
-      guard window.windowLayer == status, let id = window.windowID, let pid = window.windowPID,
-        let rect = window.windowBounds, let visible = window.windowIsOnscreen else { return nil }
-      let frame = ItemFrame(rect)
-      guard frame.isUsable else { return nil }
-      return (StatusWindowBinding(id: id, pid: pid,
-        bundle: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier), frame, visible)
+    var bundles: [Int32: String] = [:]
+    return info.compactMap { window in
+      guard window.windowLayer == status, let pid = window.windowPID, owners?.contains(pid) != false,
+        let id = window.windowID, let rect = window.windowBounds, let visible = window.windowIsOnscreen,
+        ItemFrame(rect).isUsable else { return nil }
+      if bundles[pid] == nil { bundles[pid] = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier }
+      return (StatusWindowBinding(id: id, pid: pid, bundle: bundles[pid]), ItemFrame(rect), visible)
     }
   }
 
   private func statusWindowFrame(_ binding: StatusWindowBinding, in snapshot: [StatusWindow]? = nil) throws -> ItemFrame {
     guard NSRunningApplication(processIdentifier: binding.pid)?.bundleIdentifier == binding.bundle,
-      let window = (snapshot ?? statusWindows()).first(where: { $0.binding == binding }) else {
+      let window = (snapshot ?? Self.readStatusWindows(id: binding.id)).only(where: { $0.binding == binding }) else {
       throw NativeMenuActionError.inventoryUnavailable
     }
     return window.frame
@@ -2668,9 +2658,7 @@ final class NativeMenuBarController: NSObject {
       !hasConflictingDragWindow(source, key: key, live: before, requireSingleWindow: false),
       !hasConflictingDragWindow(source, key: key, live: live, requireSingleWindow: false),
       live.contains(where: { $0.binding == source }) else { return false }
-    return owned(before).elementsEqual(owned(live)) {
-      $0.binding == $1.binding && $0.frame == $1.frame && $0.isOnscreen == $1.isOnscreen
-    }
+    return sameStatusRow(owned(before), owned(live))
   }
 
   /// Lifting the source can slide neighbours horizontally. It cannot change
@@ -3247,20 +3235,21 @@ final class NativeMenuBarController: NSObject {
       CFGetTypeID(extrasValue) == AXUIElementGetTypeID() else { throw failure }
     let extras = unsafeDowncast(extrasValue, to: AXUIElement.self)
     var queue: [(AXUIElement, Int)] = [(extras, 0)]
+    var visited: Set<AXUIElement> = [extras]
     var candidates: [AXUIElement] = []
     var index = 0
     while index < queue.count {
       let (element, depth) = queue[index]
       index += 1
       let role = try value(kAXRoleAttribute as CFString, of: element) as? String
-      if role == kAXMenuBarItemRole as String {
+      guard accessibilityTraversalVisitsChildren(role: role) else {
         candidates.append(element)
+        continue
       }
-      guard accessibilityTraversalVisitsChildren(role: role) else { continue }
-      let childrenValue = try value(kAXChildrenAttribute as CFString, of: element, optional: true)
-      guard childrenValue == nil || childrenValue as? [AXUIElement] != nil else { throw failure }
-      for child in childrenValue as? [AXUIElement] ?? [] {
-        if queue.contains(where: { CFEqual($0.0, child) }) { continue }
+      guard let children = try value(kAXChildrenAttribute as CFString, of: element, optional: true) else { continue }
+      guard let children = children as? [AXUIElement] else { throw failure }
+      for child in children {
+        guard visited.insert(child).inserted else { continue }
         guard depth < 5, queue.count < 128 else { throw failure }
         queue.append((child, depth + 1))
       }
@@ -3280,10 +3269,14 @@ final class NativeMenuBarController: NSObject {
       return (target, try geometry(of: target))
     }
     guard let expected = expectedFrame ?? item.frame, expected.isUsable else { throw failure }
-    let located = try matching.map { ($0, try geometry(of: $0)) }.filter { _, frame in
-      frame.x < expected.maxX && frame.maxX > expected.x && frame.y < expected.maxY && frame.maxY > expected.y
+    var located: (AXUIElement, ItemFrame)?
+    for candidate in matching {
+      let frame = try geometry(of: candidate)
+      guard frame.x < expected.maxX, frame.maxX > expected.x, frame.y < expected.maxY, frame.maxY > expected.y else { continue }
+      guard located == nil else { throw failure }
+      located = (candidate, frame)
     }
-    guard located.count == 1, let target = located.first else { throw failure }
+    guard let target = located else { throw failure }
     return target
   }
 
@@ -3328,7 +3321,7 @@ final class NativeMenuBarController: NSObject {
         ? L("This clipped item does not provide a native secondary action. Use Open, or free menu-bar space first.")
         : failure.localizedDescription)
     }
-    let current = try revalidateActionTarget(item, target: target, window: window, readWindows: readStatusWindows) {
+    let current = try revalidateActionTarget(item, target: target, window: window, readWindows: { readStatusWindows(owners: [item.processIdentifier]) }) {
       let selected = try accessibilityTarget(item, deadline: deadline)
       // Geometry and sibling lookup can outlast the first identifier read.
       guard ContinuousClock.now < deadline else { throw NativeMenuActionError.inventoryUnavailable }

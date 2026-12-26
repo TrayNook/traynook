@@ -134,54 +134,77 @@ private func activeDisplayFrames() -> [CGRect] {
   return displays.prefix(Int(count)).compactMap { DisplayGeometry.bounds(of: $0) }
 }
 
-private func statusWindow(_ window: StatusWindowState, overlaps item: RawSourceItemObservation) -> Bool {
-  guard item.processIdentifier == window.processIdentifier,
-    let frame = item.frame, frame.isUsable, window.frame.isUsable,
-    // Apps also open panels at the status level (DockDoor's preview spans the
-    // display). Only a menu-bar-row-sized window can be the item's own.
-    window.frame.height <= 2 * frame.height else { return false }
-  return frame.x < window.frame.maxX && frame.maxX > window.frame.x
-    && frame.y < window.frame.maxY && frame.maxY > window.frame.y
+extension RawSourceItemObservation {
+  /// Prefer the visible copy after a display change. A second peer on the
+  /// same side proves visibility, but cannot identify a window for input.
+  @inlinable public func matchingWindowIndex(in indices: Range<Int>,
+    properties: (Int) -> (pid: Int32, frame: ItemFrame, visible: Bool)
+  ) -> (isOnscreen: Bool?, index: Int?) {
+    guard let frame, frame.isUsable else { return (nil, nil) }
+    var visible: Bool?
+    var match: Int?
+    for index in indices {
+      let candidate = properties(index)
+      guard candidate.pid == processIdentifier, frame.overlapsStatusWindow(candidate.frame) else { continue }
+      if candidate.visible {
+        if visible == true { return (true, nil) }
+        visible = true
+        match = index
+      } else if visible != true {
+        match = visible == nil ? index : nil
+        visible = false
+      }
+    }
+    return (visible, match)
+  }
 }
 
-/// Visibility can be known even when a window ID is ambiguous. A unique
-/// visible match takes precedence over any stale offscreen copies.
+extension ItemFrame {
+  /// Status-level panels taller than two icon rows cannot be item windows.
+  @inlinable func overlapsStatusWindow(_ window: ItemFrame) -> Bool {
+    window.isUsable && window.height <= 2 * height && x < window.maxX && maxX > window.x
+      && y < window.maxY && maxY > window.y
+  }
+}
+
 func statusWindowMatch(of item: RawSourceItemObservation, in windows: [StatusWindowState])
   -> (isOnscreen: Bool?, id: UInt32?) {
-  var visible: Bool?
-  var id: UInt32?
-  for window in windows where statusWindow(window, overlaps: item) {
-    if window.isOnscreen {
-      if visible == true { return (true, nil) }
-      visible = true
-      id = window.windowIdentifier
-    } else if visible != true {
-      id = visible == nil ? window.windowIdentifier : nil
-      visible = false
-    }
+  let match = item.matchingWindowIndex(in: windows.indices) { i in
+    (windows[i].processIdentifier, windows[i].frame, windows[i].isOnscreen)
   }
-  return (visible, id)
+  return (match.isOnscreen, match.index.map { windows[$0].windowIdentifier })
 }
 
 func unrepresentedStatusWindows(
   _ windows: [StatusWindowState], comparedTo items: [RawSourceItemObservation]
 ) -> [StatusWindowState] {
-  let rows = items.compactMap(\.frame).filter(\.isUsable)
-  // Side-by-side displays can share a Y coordinate. Use visible AX bindings
-  // to distinguish their menu bars, retaining unknown or conflicting rows.
-  let boundRows = windows.compactMap { window -> ItemFrame? in
-    guard let row = window.menuBarRow, items.contains(where: { statusWindow(window, overlaps: $0) })
-    else { return nil }
-    return row
+  // An overlap covers a window even when ambiguous. Determine the AX row
+  // from every covered window before deciding which unmatched copies to keep.
+  var activeRow: ItemFrame?
+  var conflictingRows = false
+  let unmatched = windows.filter { window in
+    if items.contains(where: {
+      guard $0.processIdentifier == window.processIdentifier, let frame = $0.frame else { return false }
+      return frame.isUsable && frame.overlapsStatusWindow(window.frame)
+    }) {
+      if let row = window.menuBarRow {
+        if let activeRow, activeRow != row { conflictingRows = true }
+        activeRow = row
+      }
+      return false
+    }
+    return window.isOnscreen
   }
-  let activeRow = boundRows.first.flatMap { first in boundRows.allSatisfy { $0 == first } ? first : nil }
+  guard !unmatched.isEmpty else { return [] }
+  if conflictingRows { activeRow = nil }
+  let rows = items.compactMap(\.frame).filter(\.isUsable)
   // A clipped primary has no measured row of its own. At this point raw AX
   // observations don't yet carry window IDs, so establish the binding here.
   func mirrorsClippedPrimary(_ mirror: StatusWindowState, on activeRow: ItemFrame) -> Bool {
     let owner = mirror.processIdentifier
-    guard let source = items.only(where: { $0.processIdentifier == owner }), source.role == "AXMenuBarItem"
-    else { return false }
-    let owned = windows.filter { $0.processIdentifier == owner }
+    guard let source = items.only(where: { $0.processIdentifier == owner }),
+      source.role == "AXMenuBarItem" else { return false }
+    let owned = copies[owner] ?? []
     guard let id = statusWindowMatch(of: source, in: owned).id,
       source.statusWindowIdentifier.map({ $0 == id }) ?? true,
       let primary = owned.first(where: { $0.windowIdentifier == id }),
@@ -195,23 +218,17 @@ func unrepresentedStatusWindows(
         && owned.only(where: { $0.menuBarRow == row }) != nil
     }
   }
-  return windows.filter { window in
+  let copies = activeRow == nil ? [:] : Dictionary(grouping: windows, by: \.processIdentifier)
+  return unmatched.compactMap { window in
     if let activeRow, let row = window.menuBarRow, row != activeRow,
-      windows.contains(where: { $0.menuBarRow == activeRow && $0.processIdentifier == window.processIdentifier
-        && $0.frame.width == window.frame.width }) || mirrorsClippedPrimary(window, on: activeRow) { return false }
-    return window.isOnscreen && !items.contains { statusWindow(window, overlaps: $0) }
-      // Every status item owns one window per display. Windows on another
-      // display's menu bar share no row with any AX item and are duplicates;
-      // status-level panels taller than the row are not items either.
-      && (rows.isEmpty || rows.contains {
-        $0.y < window.frame.maxY && $0.maxY > window.frame.y && window.frame.height <= 2 * $0.height
-      })
-  }.map { window in
-    // Status-window bounds include vertical padding outside the AX menu row.
-    // Retain horizontal extent; unknown rows keep their full protected frame.
-    let row = rows.first {
-      $0.y < window.frame.maxY && $0.maxY > window.frame.y
-    }
+      copies[window.processIdentifier]?.contains(where: {
+        $0.menuBarRow == activeRow && $0.frame.width == window.frame.width
+      }) == true || mirrorsClippedPrimary(window, on: activeRow) { return nil }
+    // Clip vertical padding to the first overlapping AX row. Unknown rows
+    // retain their full protected frame.
+    let overlapping = rows.lazy.filter { $0.y < window.frame.maxY && $0.maxY > window.frame.y }
+    guard rows.isEmpty || overlapping.contains(where: { window.frame.height <= 2 * $0.height }) else { return nil }
+    let row = overlapping.first
     let y = max(window.frame.y, row?.y ?? window.frame.y)
     let maxY = min(window.frame.maxY, row?.maxY ?? window.frame.maxY)
     return StatusWindowState(processIdentifier: window.processIdentifier,
@@ -378,7 +395,8 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
 
     var orderedItems = physicallyOrdered(rawItems)
     for index in orderedItems.indices {
-      let match = statusWindowMatch(of: orderedItems[index], in: windowInventory.windows)
+      let item = orderedItems[index]
+      let match = statusWindowMatch(of: item, in: windowInventory.windows)
       orderedItems[index].observedOrder = index
       orderedItems[index].isOnscreen = match.isOnscreen
       orderedItems[index].statusWindowIdentifier = match.id

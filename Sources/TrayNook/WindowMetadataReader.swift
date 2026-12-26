@@ -8,15 +8,18 @@ struct WindowMetadata: Equatable, Sendable {
   let frame: CGRect
   let isVisible: Bool
 
-  /// Window IDs are raw values in a CFArray with no object callbacks, not NSNumbers.
   static func read(ids: [UInt32]) -> [WindowMetadata] {
+    decode(descriptions(ids: ids), requestedIDs: Set(ids))
+  }
+
+  /// Window IDs are raw values in a CFArray with no object callbacks, not NSNumbers.
+  static func descriptions(ids: [UInt32]) -> [NSDictionary] {
     guard !ids.isEmpty else { return [] }
     var values = ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
     guard let array = values.withUnsafeMutableBufferPointer({ values in
       CFArrayCreate(kCFAllocatorDefault, values.baseAddress, values.count, nil)
     }) else { return [] }
-    let dictionaries = CGWindowListCreateDescriptionFromArray(array) as? [NSDictionary] ?? []
-    return decode(dictionaries, requestedIDs: Set(ids))
+    return CGWindowListCreateDescriptionFromArray(array) as? [NSDictionary] ?? []
   }
 
   static func decode(_ dictionaries: [NSDictionary], requestedIDs: Set<UInt32>) -> [WindowMetadata] {
