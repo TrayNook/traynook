@@ -8,6 +8,24 @@ import Testing
 struct DiagnosticHistoryTests {
   private let now = Date(timeIntervalSince1970: 1_794_000_000)
 
+  @Test("An orderly quit persists the app build and pending events before a new process reads them")
+  func appSession() async throws {
+    let directory = temporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("history.jsonl")
+    let history = DiagnosticHistory(url: url, now: { now })
+    history.record(.lifecycle, outcome: .started, build: 156)
+    history.record(.lifecycle, outcome: .suspended)
+    history.record(.lifecycle, outcome: .resumed)
+    history.recordAppExit(build: 156)
+
+    let reopened = DiagnosticHistory(url: url, now: { now })
+    let events = try await reopened.read()
+    #expect(events.map(\.outcome) == [.started, .suspended, .resumed, .completed])
+    #expect(events.allSatisfy { $0.category == .lifecycle })
+    #expect(events.map(\.build) == [156, nil, nil, 156])
+  }
+
   @Test("Extended limits require the local preference and development identity")
   func localLimitsAreScoped() {
     for bundle in ["io.github.mahenzon.TrayNook", "example.fixture", "io.github.mahenzon.TrayNook.dev"] {

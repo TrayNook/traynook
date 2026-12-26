@@ -104,6 +104,7 @@ final class DiagnosticHistory: @unchecked Sendable {
     let timestamp: Date
     let category: Category
     let outcome: Outcome
+    let build: Int?
     let reason: Reason?
     let operation: Operation?
     let bundleIdentifier: String?
@@ -175,9 +176,11 @@ final class DiagnosticHistory: @unchecked Sendable {
     concealmentRefusal: ConcealmentRefusal? = nil, concealmentGeometry: ConcealmentGeometry? = nil,
     nativeInspectionFailure: NativeInspectionFailure? = nil,
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
-    controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil) {
+    controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil,
+    build: Int? = nil) {
     guard url != nil else { return }
-    let event = Event(timestamp: now(), category: category, outcome: outcome, reason: reason, operation: operation,
+    let event = Event(timestamp: now(), category: category, outcome: outcome, build: build,
+      reason: reason, operation: operation,
       bundleIdentifier: Self.bundleIdentifier(nativeInspectionFailure?.bundleIdentifier ?? bundleIdentifier),
       operationID: operationID,
       metrics: metrics.map(Self.sanitized), protectedTimeouts: protectedTimeouts,
@@ -191,6 +194,16 @@ final class DiagnosticHistory: @unchecked Sendable {
       savedLayoutRefusal: savedLayoutRefusal, controlGeometryRefusal: controlGeometryRefusal,
       activationRefusal: activationRefusal)
     queue.async { self.append(event) }
+  }
+
+  func recordAppExit(build: Int?) {
+    guard url != nil else { return }
+    record(.lifecycle, outcome: .completed, build: build)
+    // The process can exit as soon as the delegate returns. Give pending writes
+    // a bounded chance to finish even if the history file is slow to open.
+    let drained = DispatchWorkItem {}
+    queue.async(execute: drained)
+    _ = drained.wait(timeout: .now() + .milliseconds(250))
   }
 
   /// Reading waits for preceding writes and never changes the stored file.

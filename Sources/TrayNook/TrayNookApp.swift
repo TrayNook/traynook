@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   private var dropdownEscapeMonitor: Any?
   private var dropdownEscapeSession = DropdownEscapeSession()
   private let smokeTest = CommandLine.arguments.contains("--smoke-test")
+  private let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init)
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     launcher = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -125,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         NSApp.terminate(nil)
       }
     } else {
+      DiagnosticHistory.shared.record(.lifecycle, outcome: .started, build: build)
       // Settings opens only when something needs the user: a missing
       // permission, nothing hidden yet, or a failed launch restore (AppModel).
       model.start()
@@ -135,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     stopDropdownEscapeMonitoring()
     model?.stop()
     if let launcher { NativeMenuBarController.removePreservingPosition(launcher) }
+    DiagnosticHistory.shared.recordAppExit(build: build)
     return .terminateNow
   }
 

@@ -6,6 +6,13 @@ affected bundle/process identifiers, and aggregate timing/count metrics. It is
 also updated when the model changes from concealed to revealed, with a fixed
 reason code. Debounce polls and repeated revealed-state cleanup add no such event.
 
+If all icons appear, first check whether TrayNook and its launcher are present.
+An orderly quit removes the separator. Newer builds record `lifecycle` events
+with the build number at launch (`started`) and normal shutdown (`completed`).
+Sleep and session changes use `suspended` and `resumed`. A missing shutdown
+event alone cannot establish a crash. A forced exit or slow disk can prevent
+the final write.
+
 For an `identityReview` reveal, `bundleIdentifier` records the affected owner
 when the review identifies a single valid bundle. Older events may omit it.
 An ambiguous group with a saved Dropdown or Always Hidden item stops
