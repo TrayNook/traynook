@@ -136,6 +136,37 @@ struct IdleInventoryTests {
     #expect(scanner.calls == 2)
   }
 
+  @Test("Unbundled helpers leave warm icons and quiet polling alone but cannot validate a stale read")
+  func unbundledHelperChurn() async throws {
+    let scanner = HeldInventoryScanner()
+    defer { scanner.release(5) }
+    let fixture = try IdleInventoryFixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    let snapshot = fixture.snapshot(bundles: ["example.baseline"])
+    model.accept(snapshot)
+    scanner.set(snapshot)
+    _ = model.icon(for: "com.apple.controlcenter#clock")
+    var publications = 0
+    let subscription = model.objectWillChange.sink { publications += 1 }
+    defer { subscription.cancel() }
+    for pid in Int32(200)..<380 { model.runningApplicationsChanged(unbundledPIDs: [pid]) }
+    #expect(publications == 0)
+    #expect(scanner.calls == 0)
+
+    // Losing an actual owner must start a scan even without its bundle ID.
+    model.runningApplicationsChanged(unbundledPIDs: [100])
+    try await waitUntil { scanner.calls == 1 }
+    #expect(publications > 0)
+    for _ in 0..<4 { model.runningApplicationsChanged(unbundledPIDs: [200]) }
+    scanner.release()
+    try await waitUntil { scanner.calls == 2 }
+    #expect(fixture.permission.reads == 0)
+    scanner.release()
+    try await waitUntil { fixture.permission.reads == 1 }
+    #expect(scanner.calls == 2)
+  }
+
   @Test("Suspension discards queued lifecycle scans and resumes with one fresh scan")
   func suspensionDiscardsQueuedRefresh() async throws {
     let scanner = HeldInventoryScanner()

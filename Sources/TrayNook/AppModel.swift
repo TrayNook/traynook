@@ -3424,9 +3424,10 @@ final class AppModel: ObservableObject {
       let changed = Set(change.oldValue ?? []).symmetricDifference(Set(change.newValue ?? []))
       let bundles = changed.compactMap(\.bundleIdentifier)
       let affected = !changed.isEmpty && bundles.count == changed.count ? Set(bundles) : nil
+      let unbundledPIDs = bundles.isEmpty ? Set(changed.map(\.processIdentifier)) : []
       Task { @MainActor [weak self] in
         guard let self, self.runningApplicationsObservation != nil else { return }
-        self.runningApplicationsChanged(bundles: affected)
+        self.runningApplicationsChanged(bundles: affected, unbundledPIDs: unbundledPIDs)
       }
     }
     let center = workspace.notificationCenter
@@ -3438,7 +3439,7 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func runningApplicationsChanged(bundles: Set<String>? = nil) {
+  func runningApplicationsChanged(bundles: Set<String>? = nil, unbundledPIDs: Set<Int32> = []) {
     if case .obstructed = recovery { invalidateRecoveryObservation() }
     if busy {
       if let bundles { operationScanChanges?.formUnion(bundles) }
@@ -3451,6 +3452,13 @@ final class AppModel: ObservableObject {
         if applicationIcons.invalidate(bundle: bundle) { changed = true }
       }
       if changed { objectWillChange.send() }
+    } else if !unbundledPIDs.isEmpty, unbundledPIDs.allSatisfy({ $0 > 0 }),
+      !items.contains(where: { unbundledPIDs.contains($0.observation.processIdentifier) }),
+      !acceptedInventory.items.contains(where: { unbundledPIDs.contains($0.observation.processIdentifier) }) {
+      // Short-lived helpers with no bundle can churn several times a second.
+      // A new status window will be picked up by the regular poll. Still
+      // supersede any in-flight scan, and never trust an operation across it.
+      guard scanTask != nil else { return }
     } else {
       invalidateApplicationIcons()
     }
