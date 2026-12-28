@@ -2602,34 +2602,62 @@ final class AppModel: ObservableObject {
   // Busy operations cannot rely on the queued background poll. Replace a
   // superseded observation once, within the original scan budget, before
   // it can change saved identities or authorize another placement.
-  func readOperationInventory(_ read: (ContinuousClock.Instant) async -> InventorySnapshot?) async throws
-    -> InventorySnapshot {
+  func readOperationInventory(beforePlacement: Bool = false,
+    inputIsIdle: () -> Bool = { NativeMenuBarController.physicalInputIsIdle(recentMovement: true) },
+    _ read: (ContinuousClock.Instant) async -> InventorySnapshot?) async throws -> InventorySnapshot {
     let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-    for _ in 0..<2 {
-      try Task.checkCancellation()
-      guard ContinuousClock.now < deadline else { break }
-      operationScanChanges = []
-      let result = await read(deadline)
-      try Task.checkCancellation()
+    func checkPermission(_ result: InventorySnapshot?) throws {
       guard result?.permission != .denied, currentAccessibilityPermission() else {
         acceptPermissionLoss(result)
         throw AppError.message(message ?? NativeMenuActionError.inventoryUnavailable.localizedDescription)
       }
-      guard let snapshot = result, ContinuousClock.now < deadline else { break }
-      guard let changes = operationScanChanges else { continue }
+    }
+    func current(_ snapshot: InventorySnapshot) -> Bool {
+      guard let changes = operationScanChanges else { return false }
       if !changes.isEmpty {
         let sources = items + snapshot.items
         if sources.contains(where: { $0.observation.bundleIdentifier.map(changes.contains) ?? true })
-          || layout.items.contains(where: { changes.contains(Self.bundle(ofKey: $0.id)) }) { continue }
+          || layout.items.contains(where: { changes.contains(Self.bundle(ofKey: $0.id)) }) { return false }
       }
-      return snapshot
+      return true
+    }
+    func sample() async throws -> InventorySnapshot? {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { return nil }
+      let result = await read(deadline)
+      try Task.checkCancellation()
+      try checkPermission(result)
+      return ContinuousClock.now < deadline ? result : nil
+    }
+
+    let display = displayChangeRevision
+    for attempt in 0..<2 {
+      operationScanChanges = []
+      guard let snapshot = try await sample() else { break }
+      guard current(snapshot) else { continue }
+      // Share the single replacement with superseded reads. Keep observing
+      // workspace changes across the pause, including newly discovered owners.
+      guard beforePlacement, attempt == 0, NativeMenuBarController.hasOnlyMissingOwners(snapshot)
+      else { return snapshot }
+      recordInventoryDiagnostic(snapshot, readiness: .unavailable)
+      scanComplete = false
+      return try await NativeMenuBarController.recheckMissingOwners(in: snapshot, until: deadline) {
+        try checkPermission(nil)
+        guard display == displayChangeRevision, current(snapshot) else { throw NativeMenuActionError.inventoryUnavailable }
+        guard inputIsIdle() else { throw NativeMenuActionError.inputNotIdle }
+        guard let fresh = try await sample(), display == displayChangeRevision, current(fresh) else {
+          throw NativeMenuActionError.inventoryUnavailable
+        }
+        guard inputIsIdle() else { throw NativeMenuActionError.inputNotIdle }
+        return fresh
+      }
     }
     scanComplete = false
     throw NativeMenuActionError.inventoryUnavailable
   }
 
-  private func freshOperationInventory(preservingConcealment: Bool = false) async throws {
-    let snapshot = try await readOperationInventory(inventoryService.operationScan)
+  private func freshOperationInventory(beforePlacement: Bool = false, preservingConcealment: Bool = false) async throws {
+    let snapshot = try await readOperationInventory(beforePlacement: beforePlacement, inventoryService.operationScan)
     if preservingConcealment && snapshot.layoutReadiness == .unavailable {
       scanComplete = false
       throw NativeMenuActionError.inventoryUnavailable
@@ -2673,7 +2701,7 @@ final class AppModel: ObservableObject {
     try await native.prepareLayout(keepingVisible: plan.keepingVisible, fixedVisible: plan.fixedVisible,
       hiddenKeys: hidden, inventoryRefused: markFailure)
     markFailure(.init(.operationInventory))
-    try await freshOperationInventory()
+    try await freshOperationInventory(beforePlacement: true)
     if case .only = menuBarMoves {
       for saved in plan.placements where saved.placement == .menuBar {
         let key = saved.id

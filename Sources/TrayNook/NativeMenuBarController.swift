@@ -3480,21 +3480,26 @@ final class NativeMenuBarController: NSObject {
   }
 
   // Owner lookup can briefly fail for several still-present status windows.
-  // Replace only the final read, before expansion. Never retry a move or
-  // combine partial observations, even when every window appears unchanged.
-  static func recheckMissingOwners(in snapshot: InventorySnapshot, until deadline: ContinuousClock.Instant,
-    pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(80)) },
-    read: () async throws -> InventorySnapshot) async throws -> InventorySnapshot {
+  // Mixed or truncated failures must still follow normal refusal handling.
+  static func hasOnlyMissingOwners(_ snapshot: InventorySnapshot) -> Bool {
     let failures = snapshot.metrics.firstFailures
     guard snapshot.permission == .granted, snapshot.completeness == .incomplete,
       Date().timeIntervalSince(snapshot.capturedAt) <= 3, !snapshot.metrics.budgetExceeded,
       !failures.isEmpty, failures.count == snapshot.metrics.incompleteApplicationCount,
       snapshot.metrics.cannotCompleteApplicationCount == 0,
-      let windows = snapshot.statusWindows,
-      failures.allSatisfy({ failure in
-        failure.operation == .ownerUnavailable && !failure.budgetExceeded && failure.processIdentifier > 0
-          && windows.contains { $0.processIdentifier == failure.processIdentifier }
-      }), ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline
+      let windows = snapshot.statusWindows else { return false }
+    return failures.allSatisfy { failure in
+      failure.operation == .ownerUnavailable && !failure.budgetExceeded && failure.processIdentifier > 0
+        && windows.contains { $0.processIdentifier == failure.processIdentifier }
+    }
+  }
+
+  // Replace a read before placement or expansion. Never retry a move or
+  // combine partial observations, even when every window appears unchanged.
+  static func recheckMissingOwners(in snapshot: InventorySnapshot, until deadline: ContinuousClock.Instant,
+    pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(80)) },
+    read: () async throws -> InventorySnapshot) async throws -> InventorySnapshot {
+    guard hasOnlyMissingOwners(snapshot), ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline
     else { throw NativeMenuActionError.inventoryUnavailable }
     try Task.checkCancellation()
     try await pause()
@@ -3503,7 +3508,7 @@ final class NativeMenuBarController: NSObject {
     let fresh = try await read()
     try Task.checkCancellation()
     guard ContinuousClock.now < deadline, fresh.capturedAt > snapshot.capturedAt,
-      fresh.layoutReadiness == .complete, fresh.statusWindows == windows else {
+      fresh.layoutReadiness == .complete, fresh.statusWindows == snapshot.statusWindows else {
       throw NativeMenuActionError.inventoryUnavailable
     }
     return fresh

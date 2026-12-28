@@ -240,14 +240,17 @@ icons. A row can move between those two reads even when every app answers.
 Before expanding the separator, TrayNook checks the window list again.
 A change defers recovery with `inventoryUnavailable` at `finalConcealment`.
 
-If that final scan reports only `ownerUnavailable` failures, TrayNook can
+If the initial `operationInventory` before placement or the final scan
+before expansion reports only `ownerUnavailable` failures, TrayNook can
 wait 80 ms and read the complete inventory once more within the original
 three-second deadline. The new scan must identify the same native windows
 and processes with unchanged geometry and visibility. The usual permission,
 input and final window checks still apply. The first deferred inventory and
 the second read belong to the same layout attempt. No placement or click is
-repeated. Run `Scripts/test.sh --filter finalConcealmentOwnerGap` to check
-the retry and its refusal cases.
+repeated. The initial scan shares its one replacement with workspace
+changes. Reads after a move do not get an owner retry. Run
+`Scripts/test.sh --filter finalConcealmentOwnerGap` and include
+`placementOwnerGap` in the serial AppKit checks to exercise both stages.
 
 The same deferral applies when a saved hidden icon loses its window
 binding and the exact window from the preceding placement scan now appears

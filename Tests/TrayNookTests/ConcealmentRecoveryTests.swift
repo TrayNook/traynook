@@ -889,6 +889,65 @@ struct ConcealmentRecoveryTests {
     if change == "capacity" { #expect(model.layout.rowCapacity == 9) }
   }
 
+  @Test("Only the initial placement scan can spend its one replacement on a missing owner",
+    arguments: ["settled", "afterMove", "alreadyReplaced", "busy", "motion", "revoked",
+      "cancelled", "display", "exit", "unknown", "again", "changed"])
+  func placementOwnerGap(_ scenario: String) async throws {
+    let fixture = Fixture(boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    model.busy = true
+    model.concealed = false
+    let original = model.layout
+    let windows = fixture.windows
+    let gap = InventorySnapshot(capturedAt: Date(), permission: .granted, completeness: .incomplete,
+      items: [], statusWindowRuntimeIDs: Set(windows.map(\.windowIdentifier)), statusWindows: windows,
+      warnings: [], metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2,
+        sourceItemCount: 0, incompleteApplicationCount: 1, firstFailures: [
+          AccessibilityScanFailure(processIdentifier: 100, operation: .ownerUnavailable,
+            elapsedMilliseconds: 0, budgetExceeded: false)
+        ]))
+    var deadlines = [ContinuousClock.Instant]()
+    let task = Task { @MainActor in
+      try await model.readOperationInventory(beforePlacement: scenario != "afterMove", inputIsIdle: {
+        scenario != "busy" && !(scenario == "motion" && deadlines.count == 2)
+      }) { deadline in
+        deadlines.append(deadline)
+        if deadlines.count == 1 {
+          if scenario == "alreadyReplaced" { model.runningApplicationsChanged() }
+          return gap
+        }
+        switch scenario {
+        case "exit": model.runningApplicationsChanged(bundles: [Fixture.hidden])
+        case "unknown": model.runningApplicationsChanged()
+        case "display": model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue)
+        case "cancelled": withUnsafeCurrentTask { $0?.cancel() }
+        case "again", "alreadyReplaced": return gap
+        case "changed": return fixture.snapshot(complete: true, windows: Array(windows.dropLast()))
+        case "revoked": return fixture.snapshot(complete: false, windows: nil, permission: .denied)
+        default: break
+        }
+        return fixture.snapshot()
+      }
+    }
+    do {
+      let accepted = try await task.value
+      if ["afterMove", "alreadyReplaced"].contains(scenario) { #expect(accepted == gap) }
+      else { #expect(scenario == "settled" && accepted.layoutReadiness == .complete) }
+    } catch is CancellationError {
+      #expect(scenario == "cancelled")
+    } catch is AppError {
+      #expect(scenario == "revoked" && !model.permissionGranted)
+    } catch NativeMenuActionError.inputNotIdle {
+      #expect(scenario == "busy" || scenario == "motion")
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(["display", "exit", "unknown", "again", "changed"].contains(scenario))
+    }
+    #expect(deadlines.count == (["afterMove", "busy"].contains(scenario) ? 1 : 2))
+    #expect(deadlines.first == deadlines.last)
+    #expect(model.layout == original && model.pendingPlacementKeys.isEmpty)
+  }
+
   @Test("A revoked grant wins over obsolete operation results and incomplete follow-up polls",
     arguments: ["complete", "superseded", "timeout", "replacement", "partial"])
   func revokedDuringLayoutScan(_ change: String) async throws {
