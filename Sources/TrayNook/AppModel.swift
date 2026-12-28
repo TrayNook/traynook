@@ -3472,13 +3472,16 @@ final class AppModel: ObservableObject {
     let workspace = NSWorkspace.shared
     // Launch and termination notifications omit accessory apps.
     runningApplicationsObservation = workspace.observe(\.runningApplications, options: [.old, .new]) { [weak self] _, change in
-      let changed = Set(change.oldValue ?? []).symmetricDifference(Set(change.newValue ?? []))
+      let previous = Set(change.oldValue ?? [])
+      let changed = previous.symmetricDifference(Set(change.newValue ?? []))
+      let onlyRemovals = !changed.isEmpty && changed.isSubset(of: previous)
       let bundles = changed.compactMap(\.bundleIdentifier)
       let affected = !changed.isEmpty && bundles.count == changed.count ? Set(bundles) : nil
       let unbundledPIDs = bundles.isEmpty ? Set(changed.map(\.processIdentifier)) : []
       Task { @MainActor [weak self] in
         guard let self, self.runningApplicationsObservation != nil else { return }
-        self.runningApplicationsChanged(bundles: affected, unbundledPIDs: unbundledPIDs)
+        self.runningApplicationsChanged(bundles: affected, unbundledPIDs: unbundledPIDs,
+          onlyRemovals: onlyRemovals)
       }
     }
     let center = workspace.notificationCenter
@@ -3490,7 +3493,8 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func runningApplicationsChanged(bundles: Set<String>? = nil, unbundledPIDs: Set<Int32> = []) {
+  func runningApplicationsChanged(bundles: Set<String>? = nil, unbundledPIDs: Set<Int32> = [],
+    onlyRemovals: Bool = false) {
     if case .obstructed = recovery { invalidateRecoveryObservation() }
     if busy {
       if let bundles { operationScanChanges?.formUnion(bundles) }
@@ -3503,6 +3507,13 @@ final class AppModel: ObservableObject {
         if applicationIcons.invalidate(bundle: bundle) { changed = true }
       }
       if changed { objectWillChange.send() }
+      // An unrelated exit cannot introduce a new owner. Still replace a
+      // running scan, which may have discovered the departing app.
+      if onlyRemovals, scanComplete, scanTask == nil, !bundles.isEmpty,
+        !inventory.mayIncludeOwner(in: bundles), !acceptedInventory.mayIncludeOwner(in: bundles),
+        !layout.items.contains(where: { bundles.contains(Self.bundle(ofKey: $0.id)) }) {
+        return
+      }
     } else if !unbundledPIDs.isEmpty, unbundledPIDs.allSatisfy({ $0 > 0 }),
       !items.contains(where: { unbundledPIDs.contains($0.observation.processIdentifier) }),
       !acceptedInventory.items.contains(where: { unbundledPIDs.contains($0.observation.processIdentifier) }) {

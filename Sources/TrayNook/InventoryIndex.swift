@@ -59,6 +59,10 @@ final class InventoryIndex {
     Set(owners.keys).union(previous.owners.keys).filter { owners[$0] != previous.owners[$0] }
   }
 
+  func mayIncludeOwner(in bundles: Set<String>) -> Bool {
+    owners[""] != nil || bundles.contains { owners[$0] != nil }
+  }
+
   /// Keep closed applications, but forget transient system items once they disappear.
   func reconciling(_ layout: SavedLayout, known: Set<String>) -> SavedLayout {
     var next = layout

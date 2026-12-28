@@ -186,6 +186,47 @@ struct IdleInventoryTests {
     #expect(scanner.calls == 2)
   }
 
+  @Test("Unrelated exits skip idle reads but cannot mask an arrival, an owner exit or an in-flight change")
+  func unrelatedExits() async throws {
+    let scanner = HeldInventoryScanner()
+    defer { scanner.release(5) }
+    let fixture = try IdleInventoryFixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    try await model.native.waitForStableControls()
+    let initial = fixture.snapshot(bundles: ["example.baseline"])
+    model.accept(initial)
+    for _ in 0..<60 {
+      model.runningApplicationsChanged(bundles: ["example.helper"], onlyRemovals: true)
+    }
+    // A real launch still needs immediate discovery, including a helper
+    // which has just gained its first status item.
+    let arrival = fixture.snapshot(bundles: ["example.baseline", "example.helper"])
+    scanner.set(arrival)
+    model.runningApplicationsChanged(bundles: ["example.helper"])
+    try await waitUntil { scanner.calls == 1 }
+    model.runningApplicationsChanged(bundles: ["example.unrelated"], onlyRemovals: true)
+    scanner.release()
+    try await waitUntil { scanner.calls == 2 }
+    #expect(model.items == initial.items && fixture.permission.reads == 0)
+    scanner.release()
+    try await waitUntil { model.items == arrival.items }
+    scanner.set(initial)
+    model.runningApplicationsChanged(bundles: ["example.helper"], onlyRemovals: true)
+    try await waitUntil { scanner.calls == 3 }
+    scanner.release()
+    try await waitUntil { model.items == initial.items }
+    for _ in 0..<60 {
+      model.runningApplicationsChanged(bundles: ["example.unrelated"], onlyRemovals: true)
+    }
+    model.refresh()
+    #expect(model.scanning, "Unrelated exits must leave the scanner available for a manual refresh.")
+    try await waitUntil { scanner.calls == 4 }
+    scanner.release()
+    try await waitUntil { !model.scanning }
+    #expect(scanner.calls == 4)
+  }
+
   @Test("Suspension discards queued lifecycle scans and resumes with one fresh scan")
   func suspensionDiscardsQueuedRefresh() async throws {
     let scanner = HeldInventoryScanner()
