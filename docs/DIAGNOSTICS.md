@@ -130,7 +130,10 @@ source's owner when available and valid. This comparison requires a unique
 window with the same process on both reads. While concealed, a Control Center
 visibility mismatch gets one more targeted inspection after 80 ms.
 If the mismatch persists, background polling can spend up to 500 ms on
-one new Accessibility scan. The new scan must be complete, preserve window
+one new Accessibility scan. The same check applies when the indicator
+shifts TrayNook's controls during inspection. In that case the first
+refusal can be `environmentChanged` before the visibility comparison runs.
+The new scan must be complete, preserve window
 identities, owners, heights, widths and vertical positions, and limit
 visibility changes to Control Center. It must pass its own native inspection.
 A user reveal or a newer operation invalidates the pending result. No

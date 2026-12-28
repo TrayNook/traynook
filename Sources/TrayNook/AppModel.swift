@@ -889,10 +889,12 @@ final class AppModel: ObservableObject {
       scanComplete = false
       if concealed {
         if isFresh, case .failure(let refusal) = result {
-          // Re-reading the old window IDs can never validate a Control
-          // Center icon that really toggled. Give a new, complete poll one
-          // chance to pass the entire inspection with the new visibility.
-          if refusal.controlCenterVisibilityChanged, let rescan, unsafeScans == 0,
+          // A Control Center indicator can shift our own windows too. That
+          // invalidates the environment before inspection can report the
+          // visibility change. Only a new, complete poll can prove the toggle.
+          let controlsMoved = refusal.refusal == .environmentChanged && snapshot.statusWindows != nil
+            && snapshot.items.contains { $0.observation.bundleIdentifier == "com.apple.controlcenter" }
+          if refusal.controlCenterVisibilityChanged || controlsMoved, let rescan, unsafeScans == 0,
             !waitingForDisplayInventory, pendingRefreshShowsProgress == nil {
             let fresh = await rescan()
             guard isCurrent(), concealed, pendingRefreshShowsProgress == nil else { return false }

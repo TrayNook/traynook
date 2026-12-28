@@ -13,8 +13,12 @@ struct BackgroundInventoryTests {
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
 
   @Test("A transient horizontal relayout after a visibility mismatch needs fresh full-window proof",
-    arguments: ["settled", "persistent", "visiblePeer", "changedOwner", "lostPermission", "newPoll", "cancelled"])
+    arguments: ["settled", "persistent", "visiblePeer", "changedOwner", "lostPermission", "newPoll", "cancelled",
+      "shiftedControls", "shiftedWithVisiblePeer"])
   func visibilityRelayout(_ scenario: String) async throws {
+    let shiftedControls = scenario.hasPrefix("shifted")
+    let expectNewPoll = scenario == "newPoll" || scenario == "shiftedControls"
+    let visiblePeer = scenario == "visiblePeer" || scenario == "shiftedWithVisiblePeer"
     let control = "com.apple.controlcenter"
     let frame = ItemFrame(x: 1240, y: 0, width: 32, height: 24)
     let off = StatusWindowState(processIdentifier: 102, windowIdentifier: 102, frame: frame, isOnscreen: false)
@@ -35,7 +39,7 @@ struct BackgroundInventoryTests {
         warnings: [], metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2, sourceItemCount: 2))
     }
     let changed = StatusWindowState(processIdentifier: scenario == "changedOwner" ? 101 : 100,
-      windowIdentifier: 103, frame: peer.frame, isOnscreen: scenario == "visiblePeer")
+      windowIdentifier: 103, frame: peer.frame, isOnscreen: visiblePeer)
     let recovered = [off, peer]
     let reads = SourceReadSequence([[shifted, changed], scenario == "persistent" ? [shifted, peer] : recovered])
     let fixture = try await InventoryFixture(sourceWindows: [
@@ -44,7 +48,7 @@ struct BackgroundInventoryTests {
     ], sourceStatusSnapshot: reads.next)
     defer { fixture.close() }
     let model = fixture.model
-    model.accept(snapshot(onscreen: scenario == "newPoll"))
+    model.accept(snapshot(onscreen: expectNewPoll))
     let saved = model.layout
     let scan = snapshot(onscreen: true)
     var rescans = 0
@@ -52,21 +56,25 @@ struct BackgroundInventoryTests {
       await model.acceptLatest(scan) {
         rescans += 1
         if scenario == "cancelled" { model.reveal() }
-        guard ["visiblePeer", "changedOwner", "newPoll", "cancelled"].contains(scenario) else { return nil }
+        guard visiblePeer || expectNewPoll || scenario == "changedOwner" || scenario == "cancelled" else { return nil }
         return snapshot(onscreen: false, replacement: [shifted, changed])
       }
     }
     try await waitUntil { fixture.load.calls == 1 }
     model.concealed = true
-    fixture.load.release(2)
-    if scenario == "newPoll" {
+    // A changed AppKit control frame invalidates inspection before the
+    // visibility mismatch in the very same read can be reported.
+    if shiftedControls { try await fixture.resizeLauncher() }
+    let rejectedReads = shiftedControls ? 1 : 2
+    fixture.load.release(rejectedReads)
+    if expectNewPoll {
       // The fixture uses compact controls, so simulate the concealed state
       // again after the second poll synchronizes it with the native model.
-      try await waitUntil { fixture.load.calls == 3 }
+      try await waitUntil { fixture.load.calls == rejectedReads + 1 }
       model.concealed = true
       fixture.load.release()
       #expect(await pending.value)
-      #expect(rescans == 1 && reads.count == 0 && fixture.load.calls == 3)
+      #expect(rescans == 1 && reads.count == 0 && fixture.load.calls == rejectedReads + 1)
       #expect(model.concealed && model.reapplyNotBefore == nil && model.layout == saved)
       #expect(model.items.first?.observation.frame == shifted.frame)
       #expect(try await fixture.history.read().allSatisfy { $0.category != .concealment })
@@ -84,7 +92,7 @@ struct BackgroundInventoryTests {
     }
     #expect(await pending.value == false)
     #expect(rescans == 1)
-    #expect(fixture.load.calls == 2)
+    #expect(fixture.load.calls == rejectedReads)
     #expect(model.concealed == (scenario == "settled"))
     #expect(!model.canEdit && model.layout == saved && model.pendingPlacementKeys.isEmpty)
     #expect(reads.count == (["settled", "persistent"].contains(scenario) ? 2 : 1))
@@ -96,7 +104,7 @@ struct BackgroundInventoryTests {
       #expect(events.first?.concealmentGeometry == .init(change: .horizontal, changedWindows: 1,
         includesOnscreen: false, controlCenterOnly: true, exceedsOnePoint: true))
     }
-    if scenario == "visiblePeer" || scenario == "changedOwner" {
+    if visiblePeer || scenario == "changedOwner" {
       #expect(events.first?.concealmentGeometry?.change == .identityOrVisibility)
       #expect(events.first?.concealmentGeometry?.controlCenterOnly == false)
     }
@@ -383,6 +391,12 @@ private final class InventoryFixture {
     model.layout = SavedLayout(items: [SavedItem(id: "example.baseline", placement: .dropdown)])
     model.accept(Self.snapshot())
     try await Task.sleep(for: .milliseconds(250))
+  }
+
+  func resizeLauncher() async throws {
+    let width = try #require(controls.launcher.button?.bounds.width)
+    controls.launcher.length = 48
+    try await waitUntil { self.controls.launcher.button?.bounds.width != width }
   }
 
   func begin(extra: String, capturedAt: Date = Date()) -> PendingAcceptance {
