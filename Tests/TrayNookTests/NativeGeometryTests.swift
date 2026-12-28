@@ -11,6 +11,61 @@ struct NativeGeometryTests {
   private let boundary = ItemFrame(x: 1222, y: 0, width: 18, height: 24)
   private let launcher = ItemFrame(x: 1240, y: 0, width: 24, height: 24)
 
+  @Test("Final concealment can replace an owner lookup gap once on the same row",
+    arguments: ["settled", "mixed", "truncated", "budget", "missing", "stale", "expired",
+      "cancelled", "input", "denied", "sameRead", "again", "replaced", "shifted", "visible"])
+  func finalConcealmentOwnerGap(_ scenario: String) async throws {
+    let start = Date().addingTimeInterval(-0.2)
+    func sample(second: Bool) -> InventorySnapshot {
+      let failed = !second || scenario == "again"
+      let windows = [StatusWindowState(processIdentifier: 101, windowIdentifier: 10,
+        frame: boundary, isOnscreen: true),
+        StatusWindowState(processIdentifier: second && scenario == "replaced" ? 202 : 102,
+          windowIdentifier: 11, frame: second && scenario == "shifted" ? boundary : launcher,
+          isOnscreen: second && scenario == "visible")]
+      let failures = failed ? windows.map { window in
+        AccessibilityScanFailure(processIdentifier: window.processIdentifier,
+          operation: scenario == "mixed" && window.windowIdentifier == 11 ? .message : .ownerUnavailable,
+          elapsedMilliseconds: 0, budgetExceeded: false)
+      } : []
+      let captured = second && scenario != "sameRead" ? Date() : start
+      return InventorySnapshot(capturedAt: scenario == "stale" ? .distantPast : captured,
+        permission: second && scenario == "denied" ? .denied : .granted,
+        completeness: failed ? .incomplete : .complete, items: [],
+        statusWindows: scenario == "missing" ? nil : windows, warnings: [],
+        metrics: ScanMetrics(durationMilliseconds: 30, inspectedApplicationCount: 2, sourceItemCount: 0,
+          incompleteApplicationCount: scenario == "truncated" ? 3 : failures.count,
+          firstFailures: failures, budgetExceeded: scenario == "budget"))
+    }
+    let first = sample(second: false)
+    let next = sample(second: true)
+    var reads = 0, waits = 0
+    let task = Task { @MainActor in
+      try await NativeMenuBarController.recheckMissingOwners(in: first,
+        until: scenario == "expired" ? .now : .now + .seconds(3), pause: {
+          waits += 1
+          if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
+        }, read: {
+          if scenario == "input" { throw NativeMenuActionError.inputNotIdle }
+          reads += 1
+          return next
+        })
+    }
+    do {
+      let result = try await task.value
+      #expect(scenario == "settled" && result == next)
+    } catch is CancellationError {
+      #expect(scenario == "cancelled")
+    } catch NativeMenuActionError.inputNotIdle {
+      #expect(scenario == "input")
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(!["settled", "cancelled", "input"].contains(scenario))
+    }
+    let eligible = !["mixed", "truncated", "budget", "missing", "stale", "expired"].contains(scenario)
+    #expect(waits == (eligible ? 1 : 0))
+    #expect(reads == (eligible && scenario != "cancelled" && scenario != "input" ? 1 : 0))
+  }
+
   @Test("An intervening native window can veto a return edge without becoming a target",
     arguments: ["clear", "packed", "touching", "detached", "otherRow", "tallPanel", "before", "after", "unknownOwner"])
   func promotionReturnEdge(_ variant: String) throws {

@@ -1046,7 +1046,7 @@ final class NativeMenuBarController: NSObject {
     do {
       try await pause(0.25, token: token)
       try await waitForIdleInput(token: token, checkingKeys: false)
-      let snapshot = try await freshInventory(token: token)
+      let snapshot = try await freshInventory(token: token, forConcealment: true)
       // The window list precedes AX traversal. A moving row can make its
       // own icons look like additional protected windows. Verify both
       // positive and negative decisions against a single settled row.
@@ -3463,7 +3463,53 @@ final class NativeMenuBarController: NSObject {
   }
 
   private func freshInventory(token: Int,
-    deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3))) async throws -> InventorySnapshot {
+    deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
+    forConcealment: Bool = false) async throws -> InventorySnapshot {
+    var snapshot = try await readActionInventory(token: token, deadline: deadline)
+    if forConcealment, snapshot.layoutReadiness == .unavailable {
+      snapshot = try await Self.recheckMissingOwners(in: snapshot, until: deadline) {
+        try self.requireIdleInput()
+        return try await self.readActionInventory(token: token, deadline: deadline)
+      }
+    }
+    guard snapshot.layoutReadiness != .unavailable else { throw NativeMenuActionError.inventoryUnavailable }
+    // The WindowServer read preceded AX discovery. A row switch invalidates
+    // the operation token and this snapshot before any target can use it.
+    if noteInventory(snapshot) { try checkOperation(token) }
+    return snapshot
+  }
+
+  // Owner lookup can briefly fail for several still-present status windows.
+  // Replace only the final read, before expansion. Never retry a move or
+  // combine partial observations, even when every window appears unchanged.
+  static func recheckMissingOwners(in snapshot: InventorySnapshot, until deadline: ContinuousClock.Instant,
+    pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(80)) },
+    read: () async throws -> InventorySnapshot) async throws -> InventorySnapshot {
+    let failures = snapshot.metrics.firstFailures
+    guard snapshot.permission == .granted, snapshot.completeness == .incomplete,
+      Date().timeIntervalSince(snapshot.capturedAt) <= 3, !snapshot.metrics.budgetExceeded,
+      !failures.isEmpty, failures.count == snapshot.metrics.incompleteApplicationCount,
+      snapshot.metrics.cannotCompleteApplicationCount == 0,
+      let windows = snapshot.statusWindows,
+      failures.allSatisfy({ failure in
+        failure.operation == .ownerUnavailable && !failure.budgetExceeded && failure.processIdentifier > 0
+          && windows.contains { $0.processIdentifier == failure.processIdentifier }
+      }), ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline
+    else { throw NativeMenuActionError.inventoryUnavailable }
+    try Task.checkCancellation()
+    try await pause()
+    try Task.checkCancellation()
+    guard ContinuousClock.now < deadline else { throw NativeMenuActionError.inventoryUnavailable }
+    let fresh = try await read()
+    try Task.checkCancellation()
+    guard ContinuousClock.now < deadline, fresh.capturedAt > snapshot.capturedAt,
+      fresh.layoutReadiness == .complete, fresh.statusWindows == windows else {
+      throw NativeMenuActionError.inventoryUnavailable
+    }
+    return fresh
+  }
+
+  private func readActionInventory(token: Int, deadline: ContinuousClock.Instant) async throws -> InventorySnapshot {
     try checkOperation(token)
     let result = await actionInventory.read(deadline, until: deadline)
     try checkOperation(token)
@@ -3481,10 +3527,7 @@ final class NativeMenuBarController: NSObject {
     guard snapshot.permission == .granted else {
       throw MenuBarFailure(L("Allow TrayNook in System Settings → Privacy & Security → Accessibility, then try again."), reason: .permissionDenied)
     }
-    guard stable, readiness != .unavailable, age <= 3 else { throw NativeMenuActionError.inventoryUnavailable }
-    // The WindowServer read preceded AX discovery. A row switch invalidates
-    // the operation token and this snapshot before any target can use it.
-    if noteInventory(snapshot) { try checkOperation(token) }
+    guard stable, age <= 3 else { throw NativeMenuActionError.inventoryUnavailable }
     return snapshot
   }
 
