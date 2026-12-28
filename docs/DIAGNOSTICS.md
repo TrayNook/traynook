@@ -184,6 +184,16 @@ field. A change between observations cannot establish
 why macOS hid the launcher. Only a single matching launcher window owned
 by TrayNook can confirm clipping for the out-of-range slot repair.
 
+After both launcher checks report it offscreen, `waiting (launcherOffscreen)`
+keeps the normal inventory poll running. Once the retry deadline passes,
+each poll can hold off a full layout attempt while the same home row still
+reports a uniquely owned, offscreen launcher with no slot repair due.
+A usable launcher, a switch to another row or a slot beyond the widest
+display allows another attempt with the usual input and inventory checks.
+Only native preparation can reset the launcher. Apply Saved Layout remains
+available. Replay these cases with
+`Scripts/test.sh --filter 'clippedLauncherRetry|launcherObstruction|launcherResetRequiresExactWindow'`.
+
 ## Incomplete scans and display changes
 
 If a display change interrupts the return of clipped Menu Bar items,

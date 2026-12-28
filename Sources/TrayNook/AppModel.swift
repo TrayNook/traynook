@@ -2141,7 +2141,8 @@ final class AppModel: ObservableObject {
   }
 
   func takeLayoutRecovery(now: Date = Date(), inputIsIdle: @autoclosure () -> Bool) -> Bool {
-    guard let reservation = recovery.reservation(at: now), canApplyLayout, !concealed else { return false }
+    guard let reservation = recovery.reservation(at: now, launcherObstructed: nativeInspection.launcherObstructed),
+      canApplyLayout, !concealed else { return false }
     guard deferredPlacements.requests.isEmpty else { return false }
     guard !dropdownShown, inputIsIdle() else {
       scheduleRecovery(after: 0.25)
@@ -2548,7 +2549,7 @@ final class AppModel: ObservableObject {
     var failure: DiagnosticHistory.SavedLayoutFailure?
     runOperation(revealOnFailure: false, deactivateApp: !fromDropdown, keepDropdown: fromDropdown,
       diagnosticContext: "layout", savedLayoutFailure: { failure }) {
-      try await self.performLayoutAttempt(attempt) {
+      try await self.performLayoutAttempt(attempt, refusal: { failure }) {
         try await operation { failure = $0 }
       }
     }
@@ -2562,10 +2563,11 @@ final class AppModel: ObservableObject {
 
   // Every full apply, including the fallback for an explicit placement,
   // settles here. A retry is always a new Resume without visible reordering.
-  private func performLayoutAttempt(_ attempt: UUID, operation: () async throws -> Void) async throws {
+  private func performLayoutAttempt(_ attempt: UUID, refusal: () -> DiagnosticHistory.SavedLayoutFailure? = { nil },
+    operation: () async throws -> Void) async throws {
     var failure: Error?
     defer {
-      transition(to: recovery.finishing(attempt, error: failure, concealed: native.isConcealed,
+      transition(to: recovery.finishing(attempt, error: failure, refusal: refusal(), concealed: native.isConcealed,
         hasHidden: !hiddenKeys.isEmpty, permission: permissionGranted, storageFailed: recoveryRequired))
     }
     do { try await operation() }

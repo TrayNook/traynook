@@ -181,6 +181,31 @@ struct NativeGeometryTests {
       savedPosition: 6000, displayWidths: [1728, 2560]))
   }
 
+  @Test("An offscreen launcher delays retries only on its own active row with no slot repair due")
+  func launcherObstruction() {
+    let first = CGRect(x: 0, y: 0, width: 1728, height: 37)
+    let second = CGRect(x: 0, y: -1080, width: 1920, height: 24)
+    let frame = CGRect(x: 1320, y: 0, width: 38, height: 37)
+    let home = WindowMetadata(id: 10, pid: 100, frame: frame, isVisible: false)
+    let mirror = WindowMetadata(id: 11, pid: 100, frame: frame.offsetBy(dx: 0, dy: -1080), isVisible: true)
+    let other = WindowMetadata(id: 10, pid: 200, frame: frame, isVisible: false)
+    func blocked(_ metadata: [WindowMetadata], active: UInt32? = 1, position: Double = 372,
+      rows: [(UInt32, CGRect)]? = nil) -> Bool {
+      NativeMenuBarController.launcherObstructed(id: 10, ownPID: 100, metadata: metadata,
+        activeDisplay: active, menuBarRows: rows ?? [(1, first), (2, second)], savedPosition: position)
+    }
+    #expect(blocked([home, mirror], position: 1900))
+    #expect(!blocked([home, mirror], position: 1921))
+    #expect(!blocked([home, mirror], active: 2))
+    #expect(!blocked([home], active: nil))
+    #expect(blocked([home], active: nil, rows: [(UInt32(1), first)]))
+    #expect(!blocked([home], rows: [(UInt32(1), first), (UInt32(2), first)]))
+    #expect(!blocked([.init(id: 10, pid: 100, frame: frame, isVisible: true)]))
+    for sample in [[], [mirror], [other], [home, other], [home, home]] {
+      #expect(!blocked(sample))
+    }
+  }
+
   @Test("Refused separator placement restores its previous preferred slot after cleanup",
     arguments: [600, nil] as [Int?])
   func preparedSeparatorRollsBackRefusal(previous: Int?) async throws {

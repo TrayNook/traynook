@@ -297,6 +297,7 @@ final class NativeMenuBarController: NSObject {
     let items: [String: ItemInspection]
     var menuBarOrder: PreviewMenuBarOrder? = nil
     var expandedBoundary: ItemFrame? = nil
+    var launcherObstructed = false
   }
 
   struct PreviewMenuBarOrder: Equatable {
@@ -348,6 +349,11 @@ final class NativeMenuBarController: NSObject {
     let controls = controlWindows(seed: seed, metadata: windows)
     let environment = environment(seed: seed, controls: controls)
     var inspection = inspect(items, in: environment, proposing: owners, commandDrag: commandDrag)
+    if !seed.isConcealed, separator?.isVisible == false {
+      inspection.launcherObstructed = Self.launcherObstructed(id: seed.launcherID, ownPID: seed.ownPID,
+        metadata: windows, activeDisplay: seed.activeDisplay, menuBarRows: seed.screens.map { ($0.display, $0.row) },
+        savedPosition: Self.launcherPosition)
+    }
     // The preview still works before the separator has been created.
     if let row = environment.map({ ($0.launcher, $0.safeFrame) })
       ?? launcherInRow(seed: seed, controls: controls).map({ ($0.button, $0.safeFrame) }) {
@@ -664,10 +670,26 @@ final class NativeMenuBarController: NSObject {
   }
 
   static func launcherVisibility(id: UInt32, ownPID: Int32, metadata: [WindowMetadata]) -> Bool? {
-    guard metadata.count == 1, let window = metadata.first, window.id == id, window.pid == ownPID else {
+    guard id != 0, metadata.count == 1, let window = metadata.first, window.id == id, window.pid == ownPID else {
       return nil
     }
     return window.isVisible
+  }
+
+  private static var launcherPosition: Double? {
+    (UserDefaults.standard.object(forKey: preferredPositionKey("TrayNookLauncher")) as? NSNumber)?.doubleValue
+  }
+
+  /// Reuse the poll's targeted read. A clipped home window on an inactive
+  /// display must not hold up a usable mirror. Only preparation can reset a slot.
+  static func launcherObstructed(id: UInt32, ownPID: Int32, metadata: [WindowMetadata], activeDisplay: UInt32?,
+    menuBarRows: [(display: UInt32, frame: CGRect)], savedPosition: @autoclosure () -> Double?) -> Bool {
+    let home = metadata.filter { $0.id == id }
+    guard launcherVisibility(id: id, ownPID: ownPID, metadata: home) == false,
+      let window = home.first, let display = controlDisplay(for: window.frame, menuBarRows: menuBarRows),
+      display == activeDisplay || (activeDisplay == nil && menuBarRows.count == 1) else { return false }
+    return !shouldResetLauncher(isVisible: false, savedPosition: savedPosition(),
+      displayWidths: menuBarRows.map(\.frame.width))
   }
 
   static func shouldResetLauncher(isVisible: Bool?, savedPosition: Double?, displayWidths: [CGFloat]) -> Bool {
@@ -812,14 +834,12 @@ final class NativeMenuBarController: NSObject {
         Self.setVisiblePreservingPosition(separator, visible: false)
         try await pause(0.25, token: token)
         let launcherName = "TrayNookLauncher"
-        let launcherPosition = (UserDefaults.standard.object(forKey: Self.preferredPositionKey(launcherName)) as? NSNumber)?
-          .doubleValue
         if let window = launcher.button?.window, let id = UInt32(exactly: window.windowNumber) {
           launcherVisibleWithoutSeparator = Self.launcherVisibility(id: id,
             ownPID: ProcessInfo.processInfo.processIdentifier, metadata: WindowMetadata.read(ids: [id]))
         }
         if Self.shouldResetLauncher(isVisible: launcherVisibleWithoutSeparator,
-          savedPosition: launcherPosition, displayWidths: NSScreen.screens.map(\.frame.width)) {
+          savedPosition: Self.launcherPosition, displayWidths: NSScreen.screens.map(\.frame.width)) {
           try requireIdleInput(checkingKeys: false)
           nativeLog.notice("prepareLayout resetting an out-of-range launcher position")
           Self.restorePosition(of: launcher, name: launcherName, fallback: 0, force: true)

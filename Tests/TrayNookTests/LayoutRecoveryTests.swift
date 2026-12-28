@@ -7,6 +7,45 @@ import Testing
 @Suite("Deferred layout work")
 @MainActor
 struct LayoutRecoveryTests {
+  @Test("Only a repeated, verified launcher obstruction holds a due layout retry")
+  func clippedLauncherRetry() {
+    let start = Date()
+    let attempt = UUID()
+    let active = LayoutRecovery.applying(attempt, automatic: true)
+    func finish(_ state: LayoutRecovery, visible: Bool? = false,
+      stage: DiagnosticHistory.SavedLayoutRefusal = .compactControlGeometry,
+      control: DiagnosticHistory.ControlGeometryRefusal.Control = .launcher,
+      check: DiagnosticHistory.ControlGeometryRefusal.Check = .homeOffscreen) -> LayoutRecovery {
+      var geometry = DiagnosticHistory.ControlGeometryRefusal(check: check, control: control)
+      geometry.launcherVisibleWithoutSeparator = visible
+      return state.finishing(attempt, error: NativeMenuActionError.inventoryUnavailable,
+        refusal: .init(stage, controlGeometry: geometry), concealed: false,
+        hasHidden: true, permission: true, storageFailed: false, now: start)
+    }
+
+    let retry = finish(active)
+    #expect(retry.pending && retry.watchesIdentities)
+    #expect(retry.reservation(at: start.addingTimeInterval(2), launcherObstructed: false) == nil)
+    for tick in 1...100 {
+      let now = start.addingTimeInterval(Double(tick * 3))
+      #expect(retry.reservation(at: now, launcherObstructed: true) == nil)
+      #expect(retry.reservation(at: now, launcherObstructed: false) == .reserved(nil))
+    }
+    for other in [finish(active, visible: true), finish(active, visible: nil),
+      finish(active, stage: .finalConcealment), finish(active, control: .separator),
+      finish(active, check: .mirrorUnavailable)] {
+      #expect(other.reservation(at: .distantFuture, launcherObstructed: true) == .reserved(nil))
+    }
+    for newer in [LayoutRecovery.paused, .temporary, .review(.identityReview), .applying(UUID(), automatic: false)] {
+      #expect(finish(newer) == newer)
+      #expect(newer.reservation(at: .distantFuture, launcherObstructed: false) == nil)
+    }
+    let asleep = retry.interrupted(concealed: false, hasHidden: true, suspending: true)
+    #expect(asleep == .suspended)
+    let awake = asleep.interrupted(concealed: false, hasHidden: true, suspending: false)
+    #expect(awake.reservation(at: .distantFuture, launcherObstructed: true) == .reserved(nil))
+  }
+
   @Test("An interrupted apply always settles, and a late outcome cannot replace newer intent")
   func layoutAttemptOutcomes() {
     let now = Date()

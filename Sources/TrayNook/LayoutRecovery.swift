@@ -69,8 +69,11 @@ enum LayoutRecovery: Equatable {
     }
   }
 
-  func reservation(at now: Date) -> Self? {
+  func reservation(at now: Date, launcherObstructed: Bool = false) -> Self? {
     guard let deadline, now >= deadline else { return nil }
+    // A previous refusal alone cannot tell us whether the launcher is still
+    // clipped. Only the current poll can veto another full preparation.
+    if case .waiting(_, .launcherOffscreen) = self, launcherObstructed { return nil }
     guard case let .obstructed(obstacles, candidate?) = self else { return .reserved(nil) }
     return .reserved(ObstacleRetry(obstacles: obstacles, display: candidate.display, lastPoll: candidate.capturedAt))
   }
@@ -100,7 +103,7 @@ enum LayoutRecovery: Equatable {
     return self
   }
 
-  @MainActor func finishing(_ attempt: UUID, error: Error?, concealed: Bool,
+  @MainActor func finishing(_ attempt: UUID, error: Error?, refusal: DiagnosticHistory.SavedLayoutFailure? = nil, concealed: Bool,
     hasHidden: Bool, permission: Bool, storageFailed: Bool, now: Date = Date()) -> Self {
     guard case let .applying(current, _, retry) = self, current == attempt else { return self }
     if storageFailed { return .review(.operationFailure) }
@@ -116,7 +119,12 @@ enum LayoutRecovery: Equatable {
     let reason = error is CancellationError ? Reason.displayUnavailable
       : NativeMenuBarController.diagnosticReason(error)
     switch reason {
-    case .inventoryUnavailable: return retry?.waiting ?? .waiting(now.addingTimeInterval(3), reason)
+    case .inventoryUnavailable:
+      if let retry { return retry.waiting }
+      let geometry = refusal?.controlGeometry
+      let clipped = refusal?.stage == .compactControlGeometry && geometry?.control == .launcher
+        && geometry?.check == .homeOffscreen && geometry?.launcherVisibleWithoutSeparator == false
+      return .waiting(now.addingTimeInterval(3), clipped ? .launcherOffscreen : reason)
     case .inputNotIdle, .inputInterrupted, .placementInterrupted, .displayUnavailable:
       return retry?.waiting ?? .waiting(now.addingTimeInterval(0.4), reason)
     default: return .review(reason)

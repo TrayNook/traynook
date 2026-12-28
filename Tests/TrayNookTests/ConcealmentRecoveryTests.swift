@@ -9,6 +9,43 @@ import Testing
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct ConcealmentRecoveryTests {
+  @Test("Polls wait out a clipped tray, respect overrides and reserve just one retry on clearance",
+    arguments: ["clear", "keep", "stop", "temporary", "display"])
+  func launcherRecovery(_ scenario: String) async throws {
+    let scanner = HeldInventoryScanner()
+    defer { scanner.release() }
+    let fixture = Fixture(scanner: scanner, boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let sources = model.items.map(\.observation)
+    model.reveal()
+    model.runLayoutOperation(recovering: true) { report in
+      var geometry = DiagnosticHistory.ControlGeometryRefusal(check: .homeOffscreen, control: .launcher)
+      geometry.launcherVisibleWithoutSeparator = false
+      report(.init(.compactControlGeometry, controlGeometry: geometry))
+      throw NativeMenuActionError.inventoryUnavailable
+    }
+    try await waitUntil { !model.busy }
+    let due = try #require(model.reapplyNotBefore)
+    #expect(model.visibilityAction == .keepVisible)
+    for tick in 1...8 {
+      fixture.poll(sources, launcherObstructed: true)
+      #expect(!model.takeLayoutRecovery(now: due.addingTimeInterval(Double(tick * 3)), inputIsIdle: true))
+    }
+    if scenario == "keep" { model.performVisibilityAction(.keepVisible) }
+    if scenario == "stop" { model.performVisibilityAction(.stop) }
+    if scenario == "temporary" { model.performVisibilityAction(.show) }
+    if scenario == "display" { model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
+    try #require(model.acceptScanStatus(fixture.snapshot()))
+    fixture.poll(sources)
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: false))
+    let shouldResume = scenario == "clear" || scenario == "display"
+    #expect(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) == shouldResume)
+    #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true))
+    #expect(model.layout == saved)
+  }
+
   @Test("A divider lost during verification requests one fresh layout unless the user cancelled",
     arguments: ["cleanup", "external", "keep"])
   func dividerLostDuringVerification(_ event: String) {
@@ -2655,7 +2692,7 @@ private final class Fixture {
 
   func poll(_ sources: [RawSourceItemObservation], extra: [StatusWindowState] = [], missingBinding: Bool = false,
     boundary: ItemFrame = ItemFrame(x: -790, y: 7.5, width: 1922, height: 22),
-    offscreenBehindBoundary: Bool = true, protectedTimeout: Bool = false) {
+    offscreenBehindBoundary: Bool = true, protectedTimeout: Bool = false, launcherObstructed: Bool = false) {
     let observed = IdentityAssessor().classify(sources)
     var windows = sources.map {
       StatusWindowState(processIdentifier: $0.processIdentifier, windowIdentifier: $0.statusWindowIdentifier!,
@@ -2673,7 +2710,8 @@ private final class Fixture {
     }
     if protectedTimeout { #expect(model.acceptScanStatus(TimeoutInventory.snapshot())) }
     else { model.scanComplete = true }
-    model.applyInventory(prepared, inspection: .init(setupMessage: nil, items: states, expandedBoundary: boundary))
+    model.applyInventory(prepared, inspection: .init(setupMessage: nil, items: states, expandedBoundary: boundary,
+      launcherObstructed: launcherObstructed))
   }
 
   var windows: [StatusWindowState] {
