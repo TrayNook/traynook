@@ -581,6 +581,12 @@ final class AppModel: ObservableObject {
           }
         }
       }
+      // Requests queued before this task started are already covered by
+      // this read. Only changes during the read need a replacement scan.
+      if let self, self.scanGeneration == generation, let progress = self.pendingRefreshShowsProgress {
+        self.pendingRefreshShowsProgress = nil
+        if progress && !self.scanning { self.scanning = true }
+      }
       guard let snapshot = await service.poll() else {
         guard !Task.isCancelled, let self, self.scanGeneration == generation else { return }
         self.invalidateRecoveryObservation()

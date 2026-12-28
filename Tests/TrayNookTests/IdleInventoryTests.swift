@@ -106,6 +106,25 @@ struct IdleInventoryTests {
     #expect(publications == 2)
   }
 
+  @Test("A burst before discovery starts reads the newest inventory once", arguments: [false, true])
+  func changesBeforeDiscovery(manualRequest: Bool) async throws {
+    let scanner = HeldInventoryScanner()
+    defer { scanner.release(2) }
+    let fixture = try IdleInventoryFixture(scanner: scanner)
+    defer { fixture.close() }
+    let model = fixture.model
+    model.accept(fixture.snapshot(bundles: []))
+    for _ in 0..<3 { model.runningApplicationsChanged(bundles: ["example.arrived"]) }
+    if manualRequest { model.refresh(invalidateIcons: true) }
+    let latest = fixture.snapshot(bundles: ["example.arrived"])
+    scanner.set(latest)
+    try await waitUntil { scanner.calls == 1 }
+    #expect(model.scanning == manualRequest)
+    scanner.release(2)
+    try await waitUntil { model.items == latest.items && !model.scanning }
+    #expect(scanner.calls == 1)
+  }
+
   @Test("App changes during discovery share one fresh scan", arguments: [false, true])
   func appChangesQueueFreshScan(manualRequest: Bool) async throws {
     let scanner = HeldInventoryScanner()
