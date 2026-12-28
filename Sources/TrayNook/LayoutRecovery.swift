@@ -89,6 +89,8 @@ enum LayoutRecovery: Equatable {
   /// clearance of an obstacle. Never lose an override across sleep or wake.
   func interrupted(concealed: Bool, hasHidden: Bool, suspending: Bool,
     placementInProgress: Bool = false, now: Date = Date()) -> Self {
+    // Editing can temporarily empty both hidden lanes while paused.
+    if self == .paused { return .paused }
     if case let .obstructed(obstacles, _) = self { return .obstructed(obstacles, candidate: nil) }
     if !suspending && concealed { return .checking }
     guard hasHidden else { return self == .launch ? .launch : .idle }

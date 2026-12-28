@@ -2348,6 +2348,9 @@ final class AppModel: ObservableObject {
   private func enqueuePlacement(_ key: String,
     visiblePlacement: NativeMenuBarController.VisiblePlacement = .leftmost, automatic: Bool = false,
     priorInterruptions: Int = 0) {
+    // With no divider, moving even one item would reapply every hidden
+    // placement. Stop and Keep All Visible leave edits saved for Resume.
+    guard recovery != .paused else { return }
     guard let source = liveItem(key), let saved = layout.items.first(where: { $0.id == key }) else { return }
     if automatic && deferredPlacements.requests[key] != nil { return }
     // A full Apply would also move every paused row, so save new intent until Resume.
@@ -3366,9 +3369,10 @@ final class AppModel: ObservableObject {
           let changed = target.hiddenKeys.symmetricDifference(restored.hiddenKeys)
             .filter { target.liveItem($0) != nil }
           let merge = restoringAll && restored.hiddenKeys.isEmpty
-          if merge || (!changed.isEmpty && target.busy) { target.reveal() }
+          if target.recovery != .paused, merge || (!changed.isEmpty && target.busy) { target.reveal() }
           guard target.replaceLayout(restored, undoable: true, applyingMenuBarOrder: applyingMenuBarOrder,
-            restoringAll: restoringAll, originalKeys: orderKeys), !applyingMenuBarOrder else { return }
+            restoringAll: restoringAll, originalKeys: orderKeys), !applyingMenuBarOrder,
+            target.recovery != .paused else { return }
           // Undo of Forget or a lane change can restore an offline slot,
           // including its position relative to other still-absent owners.
           // Never revive a native request or carry a slot across a reveal.

@@ -368,6 +368,55 @@ struct ModelSmokeTests {
     }
   }
 
+  @Test("Stop and Keep All Visible allow saved edits and Undo without restarting concealment",
+    arguments: [VisibilityAction.stop, .keepVisible], ["picker", "preview", "undo", "display"])
+  func editWhileVisible(_ action: VisibilityAction, _ path: String) throws {
+    let model = launchModel()
+    defer { controls.close(stopping: model) }
+    let key = "example.edit"
+    model.layout.items.append(SavedItem(id: key))
+    let original = model.layout
+    let undo = model.undoManager
+    undo.groupsByEvent = false
+    model.performVisibilityAction(action)
+    if path == "display" {
+      model.layout.items = [SavedItem(id: key)]
+      model.environmentChanged(displayChange)
+      model.scanComplete = true
+    }
+    func arrive() {
+      model.items = IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "edit",
+        processIdentifier: 101, bundleIdentifier: key, applicationName: key, role: "AXMenuBarItem",
+        frame: ItemFrame(x: 1100, y: 0, width: 24, height: 24), actions: ["AXPress"],
+        metadata: .init(), observedOrder: 0)])
+    }
+    // Undo can encounter a live owner even when the edit was made offline.
+    if path != "undo" { arrive() }
+    undo.beginUndoGrouping()
+    if path == "preview" {
+      #expect(model.commitPreviewMove(key, to: .dropdown))
+    } else {
+      model.setPlacement(key, .dropdown)
+    }
+    undo.endUndoGrouping()
+    let edited = model.layout
+    #expect(edited.items.contains(SavedItem(id: key, placement: .dropdown)))
+    try #require(!model.busy && model.pendingPlacementKeys.isEmpty)
+    if path == "undo" { arrive() }
+    undo.undo()
+    if path != "display" { #expect(model.layout == original) }
+    try #require(!model.busy)
+    undo.redo()
+    #expect(model.layout == edited)
+    model.dropdownOpened()
+    #expect(!model.busy && !model.concealed && !model.resumesOnOpen)
+    #expect(model.visibilityAction == .resume)
+    model.dropdownClosed()
+    model.performVisibilityAction(.resume)
+    #expect(model.busy)
+    model.performVisibilityAction(.stop) // Cancel before any native work.
+  }
+
   @Test("Preview edits reject unsafe drops, support Undo and batch independent moves")
   func editing() {
     let editing = launchModel()

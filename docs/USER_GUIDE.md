@@ -64,6 +64,7 @@ menu bar again. After three interruptions, it pauses pending moves. Choose
 
 **Stop and Show All** cancels active moves. After **Stop and Show All** or
 **Keep All Visible**, icons stay visible even when you open the dropdown.
+You can still edit placements and use Undo or Redo while icons stay visible.
 Choose **Resume Layout** or **Apply Saved Layout** to hide them again.
 
 ### What if macOS can’t verify TrayNook?
