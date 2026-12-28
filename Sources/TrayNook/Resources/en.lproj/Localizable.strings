@@ -167,6 +167,8 @@
 "Include protected items and saved apps that aren’t running." = "Include protected items and saved apps that aren’t running.";
 "Input Menu" = "Input Menu";
 "Items are visible. Opening the tray resumes your saved layout." = "Items are visible. Opening the tray resumes your saved layout.";
+"Items stay visible until you choose Resume Layout or Apply Saved Layout." = "Items stay visible until you choose Resume Layout or Apply Saved Layout.";
+"Show the menu bar or free up space. TrayNook will retry when its icon is visible." = "Show the menu bar or free up space. TrayNook will retry when its icon is visible.";
 "Keep All Visible" = "Keep All Visible";
 "Keep essentials in sight, put occasional apps in the dropdown, and hide the rest." = "Keep essentials in sight, put occasional apps in the dropdown, and hide the rest.";
 "Kerberos" = "Kerberos";

@@ -163,6 +163,11 @@ final class AppModel: ObservableObject {
   private var recovery = LayoutRecovery.launch
   var reapplyNotBefore: Date? { recovery.deadline }
   var awaitingLayoutRecovery: Bool { recovery.pending }
+  var waitingForLauncher: Bool {
+    if case .waiting(_, .launcherOffscreen) = recovery { return nativeInspection.launcherObstructed }
+    return false
+  }
+  var resumesOnOpen: Bool { recovery.resumesOnOpen }
   private var attemptedLaunchRestore: Bool { recovery != .launch }
   private var applyingFullLayout: Bool { recovery.applying }
   private var recoveringLayout: Bool { recovery.applying && recovery.watchesIdentities }
@@ -174,7 +179,8 @@ final class AppModel: ObservableObject {
     let oldDeadline = recovery.deadline
     // Internal progress (including launch → idle) must not invalidate an
     // unchanged dropdown. Views read only the deadline and pending action.
-    if oldDeadline != next.deadline || recovery.pending != next.pending { objectWillChange.send() }
+    if oldDeadline != next.deadline || recovery.pending != next.pending
+      || recovery.resumesOnOpen != next.resumesOnOpen { objectWillChange.send() }
     recovery = next
     if let date = next.deadline, date != oldDeadline {
       scheduleRecovery(after: max(0.25, date.timeIntervalSinceNow))

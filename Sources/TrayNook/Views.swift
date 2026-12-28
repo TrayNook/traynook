@@ -192,8 +192,7 @@ struct SettingsView: View {
     if let guidance = model.deferredPlacementGuidance { return guidance }
     if model.usingProtectedTimeouts { return L("Unresponsive apps stay visible. Editing resumes when they respond.") }
     if !model.scanComplete { return L("Checking menu-bar items…") }
-    if model.reapplyNotBefore != nil { return L("Your layout is saved. TrayNook will retry when the menu bar is ready.") }
-    if model.visibilityAction == .resume { return L("Items are visible. Opening the tray resumes your saved layout.") }
+    if let guidance = model.layoutVisibilityGuidance { return guidance }
     return L("Drag to reorder or choose a destination beside each app.")
   }
 

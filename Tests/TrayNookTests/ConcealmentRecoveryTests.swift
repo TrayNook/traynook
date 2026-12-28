@@ -33,12 +33,21 @@ struct ConcealmentRecoveryTests {
       fixture.poll(sources, launcherObstructed: true)
       #expect(!model.takeLayoutRecovery(now: due.addingTimeInterval(Double(tick * 3)), inputIsIdle: true))
     }
+    #expect(model.layoutVisibilityGuidance == L("Show the menu bar or free up space. TrayNook will retry when its icon is visible."))
+    #expect(model.dropdownGuidance == model.layoutVisibilityGuidance)
     if scenario == "keep" { model.performVisibilityAction(.keepVisible) }
     if scenario == "stop" { model.performVisibilityAction(.stop) }
     if scenario == "temporary" { model.performVisibilityAction(.show) }
     if scenario == "display" { model.environmentChanged(NSApplication.didChangeScreenParametersNotification.rawValue) }
     try #require(model.acceptScanStatus(fixture.snapshot()))
     fixture.poll(sources)
+    if scenario == "temporary" {
+      #expect(model.layoutVisibilityGuidance == L("Items are visible. Opening the tray resumes your saved layout."))
+    } else if scenario == "stop" || scenario == "keep" {
+      #expect(model.layoutVisibilityGuidance == L("Items stay visible until you choose Resume Layout or Apply Saved Layout."))
+    } else {
+      #expect(model.layoutVisibilityGuidance == L("Your layout is saved. TrayNook will retry when the menu bar is ready."))
+    }
     #expect(!model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: false))
     let shouldResume = scenario == "clear" || scenario == "display"
     #expect(model.takeLayoutRecovery(now: .distantFuture, inputIsIdle: true) == shouldResume)

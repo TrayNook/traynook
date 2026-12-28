@@ -53,6 +53,20 @@ extension AppModel {
     return L("Changes saved. Moves resume when input stops.")
   }
 
+  var layoutVisibilityGuidance: String? {
+    switch visibilityAction {
+    case .keepVisible:
+      if waitingForLauncher {
+        return L("Show the menu bar or free up space. TrayNook will retry when its icon is visible.")
+      }
+      return L("Your layout is saved. TrayNook will retry when the menu bar is ready.")
+    case .resume:
+      return resumesOnOpen ? L("Items are visible. Opening the tray resumes your saved layout.")
+        : L("Items stay visible until you choose Resume Layout or Apply Saved Layout.")
+    default: return nil
+    }
+  }
+
   var dropdownGuidance: String? {
     if recoveryRequired { return L("Open Settings to recover your layout.") }
     if !permissionGranted { return L("Allow Accessibility in Settings to use your dropdown.") }
@@ -63,6 +77,7 @@ extension AppModel {
       return dropdownSelections.contains(where: canActivate)
         ? L("Click an item to check it again and open its menu.") : L("Checking menu-bar items…")
     }
+    if waitingForLauncher { return layoutVisibilityGuidance }
     if reapplyNotBefore != nil || deferredPlacements.isWaiting {
       return L("Close the dropdown to resume pending moves.")
     }
