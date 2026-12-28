@@ -184,15 +184,15 @@ struct BackgroundInventoryTests {
     #expect(model.layout.items.first { $0.id == "example.baseline" }?.placement == .dropdown)
   }
 
-  @Test("Expired inventories never request targeted metadata or replace the accepted layout",
-    arguments: [false, true])
-  func expiredInventoryIsDiscardedBeforeInspection(concealed: Bool) async throws {
+  @Test("Expired or future-dated inventories never request metadata or replace the accepted layout",
+    arguments: [false, true], [Date.distantPast, Date.distantFuture])
+  func expiredInventoryIsDiscardedBeforeInspection(concealed: Bool, capturedAt: Date) async throws {
     let fixture = try await InventoryFixture()
     defer { fixture.close() }
     let saved = fixture.model.layout
     let originalItems = fixture.model.items
     fixture.model.concealed = concealed
-    let expired = fixture.begin(extra: "example.obsolete", capturedAt: .distantPast)
+    let expired = fixture.begin(extra: "example.obsolete", capturedAt: capturedAt)
     #expect(try await finish(expired) == false)
     #expect(fixture.load.calls == 0)
     #expect(fixture.model.items == originalItems)

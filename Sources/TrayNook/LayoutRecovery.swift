@@ -185,7 +185,7 @@ enum LayoutRecovery: Equatable {
   private static func clearWindows(in snapshot: InventorySnapshot, obstacles: [ConcealmentObstacle],
     hidden: Set<String>, now: Date) -> [StatusWindowState]? {
     guard snapshot.layoutReadiness == .complete, !hidden.isEmpty,
-      (0...3).contains(now.timeIntervalSince(snapshot.capturedAt)),
+      snapshot.isFresh(at: now),
       let windows = snapshot.statusWindows, !windows.isEmpty,
       windows.allSatisfy({ $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable }),
       Set(windows.map(\.windowIdentifier)).count == windows.count else { return nil }

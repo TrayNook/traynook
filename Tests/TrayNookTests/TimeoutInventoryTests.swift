@@ -36,7 +36,8 @@ enum TimeoutInventory {
       bundleIdentifier: change == "bundle" ? "example.other" : "example.slow", operation: .message,
       errorCode: change == "error" ? AXError.invalidUIElement.rawValue : AXError.cannotComplete.rawValue,
       elapsedMilliseconds: 204, budgetExceeded: false)
-    return InventorySnapshot(capturedAt: change == "stale" ? .distantPast : Date(),
+    let capturedAt = change == "stale" ? Date.distantPast : change == "future" ? .distantFuture : Date()
+    return InventorySnapshot(capturedAt: capturedAt,
       permission: change == "denied" ? .denied : .granted, completeness: .incomplete,
       items: change == "missing" ? [items[0]] : items, statusWindowRuntimeIDs: Set(windows.map(\.windowIdentifier)),
       statusWindows: change == "unavailable" ? nil : windows, warnings: [],
@@ -48,6 +49,14 @@ enum TimeoutInventory {
 
 @Suite("Layout with unresponsive owners")
 struct TimeoutInventoryTests {
+  @Test("A clock rollback cannot make a complete inventory fresh")
+  func clockRollback() {
+    let snapshot = InventorySnapshot(capturedAt: Date().addingTimeInterval(60), permission: .granted,
+      items: [], warnings: [], metrics: ScanMetrics(durationMilliseconds: 1,
+        inspectedApplicationCount: 0, sourceItemCount: 0))
+    #expect(snapshot.layoutReadiness == .unavailable)
+  }
+
   @Test("An unresponsive app mirrored on another display leaves the healthy dropdown item available")
   func mirroredTimeout() {
     let snapshot = TimeoutInventory.snapshot("mirror")
@@ -57,7 +66,7 @@ struct TimeoutInventoryTests {
   @Test("Only freshly located protected windows can stand in for timed-out owners",
     arguments: ["covered", "unavailable", "owner", "bundle", "geometry", "offscreen", "sibling", "duplicate",
       "mirrorWidth", "mirrorHidden", "mirrorUnknown", "missing", "denied", "unaccounted", "budget", "error",
-      "actionable", "stale"])
+      "actionable", "stale", "future"])
   func coverage(_ change: String) {
     let snapshot = TimeoutInventory.snapshot(change)
     #expect(snapshot.layoutReadiness == (change == "covered" ? .protectedTimeouts : .unavailable))

@@ -1052,7 +1052,7 @@ final class NativeMenuBarController: NSObject {
       // positive and negative decisions against a single settled row.
       if snapshot.completeness == .complete {
         guard let windows = snapshot.statusWindows, await readSourceStatusWindows() == windows,
-          Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
+          snapshot.isFresh() else {
           nativeLog.notice("final concealment deferred: source windows changed or unavailable after AX scan")
           throw NativeMenuActionError.inventoryUnavailable
         }
@@ -3484,7 +3484,7 @@ final class NativeMenuBarController: NSObject {
   static func hasOnlyMissingOwners(_ snapshot: InventorySnapshot) -> Bool {
     let failures = snapshot.metrics.firstFailures
     guard snapshot.permission == .granted, snapshot.completeness == .incomplete,
-      Date().timeIntervalSince(snapshot.capturedAt) <= 3, !snapshot.metrics.budgetExceeded,
+      snapshot.isFresh(), !snapshot.metrics.budgetExceeded,
       !failures.isEmpty, failures.count == snapshot.metrics.incompleteApplicationCount,
       snapshot.metrics.cannotCompleteApplicationCount == 0,
       let windows = snapshot.statusWindows else { return false }
@@ -3521,18 +3521,19 @@ final class NativeMenuBarController: NSObject {
     guard case .sample(let snapshot, let stable) = result, ContinuousClock.now < deadline else {
       throw NativeMenuActionError.inventoryUnavailable
     }
-    let age = Date().timeIntervalSince(snapshot.capturedAt)
+    let now = Date()
+    let fresh = snapshot.isFresh(at: now)
     let readiness = snapshot.layoutReadiness
-    let accepted = snapshot.permission == .granted && snapshot.completeness == .complete && age <= 3
+    let accepted = snapshot.permission == .granted && snapshot.completeness == .complete && fresh
     DiagnosticHistory.shared.record(.inventory, outcome: accepted ? .completed : .deferred,
       reason: accepted ? nil : (snapshot.permission != .granted ? .permissionDenied
         : (snapshot.completeness != .complete ? .scanIncomplete : .inventoryUnavailable)),
-      metrics: snapshot.metrics, scanAgeMilliseconds: max(0, age * 1000),
+      metrics: snapshot.metrics, scanAgeMilliseconds: now.timeIntervalSince(snapshot.capturedAt) * 1000,
       protectedTimeouts: snapshot.completeness == .incomplete ? stable && readiness == .protectedTimeouts : nil)
     guard snapshot.permission == .granted else {
       throw MenuBarFailure(L("Allow TrayNook in System Settings → Privacy & Security → Accessibility, then try again."), reason: .permissionDenied)
     }
-    guard stable, age <= 3 else { throw NativeMenuActionError.inventoryUnavailable }
+    guard stable, fresh else { throw NativeMenuActionError.inventoryUnavailable }
     return snapshot
   }
 
@@ -3639,7 +3640,7 @@ final class NativeMenuBarController: NSObject {
       throw NativeMenuActionError.inventoryUnavailable
     }
     try checkOperation(token)
-    guard Date().timeIntervalSince(target.snapshot.capturedAt) <= 3,
+    guard target.snapshot.isFresh(),
       let expected = target.row.first(where: { $0.binding == window && $0.isOnscreen }),
       try checkedEnvironment(allowingExpanded: allowingExpanded, verifying: expected) == target.environment,
       pendingActivation.map({ $0.sourceWindow == window }) ?? true

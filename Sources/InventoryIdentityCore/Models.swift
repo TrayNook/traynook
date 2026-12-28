@@ -267,7 +267,12 @@ public struct InventorySnapshot: Equatable, Sendable {
 
   /// The evidence is immutable. Its age can change while an operation is suspended.
   public var layoutReadiness: LayoutReadiness {
-    Date().timeIntervalSince(capturedAt) <= 3 ? verifiedReadiness : .unavailable
+    isFresh() ? verifiedReadiness : .unavailable
+  }
+
+  /// A backwards clock adjustment leaves the elapsed time unknown.
+  public func isFresh(at now: Date = Date()) -> Bool {
+    (0...3).contains(now.timeIntervalSince(capturedAt))
   }
 
   public init(

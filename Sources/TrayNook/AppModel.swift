@@ -857,7 +857,7 @@ final class AppModel: ObservableObject {
     rescan: (@MainActor () async -> InventorySnapshot?)? = nil) async -> Bool {
     observationRevision &+= 1
     guard !busy, !Task.isCancelled, !sessionSuspended else { return false }
-    guard Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
+    guard snapshot.isFresh() else {
       invalidateRecoveryObservation()
       recordInventoryDiagnostic(snapshot, readiness: .unavailable)
       scanComplete = false
@@ -879,8 +879,7 @@ final class AppModel: ObservableObject {
       !Task.isCancelled && !busy && revision == observationRevision && generation == scanGeneration
     }
     let result = await InventoryService.inspect(isCurrent: {
-      concealed && isCurrent()
-        && Date().timeIntervalSince(snapshot.capturedAt) <= 3
+      concealed && isCurrent() && snapshot.isFresh()
     }, read: { await native.inspectLatest(prepared.observed, proposing: prepared.proposedOwners) })
     guard isCurrent() else { return false }
     guard currentAccessibilityPermission() else {
@@ -889,7 +888,7 @@ final class AppModel: ObservableObject {
     }
     let geometryUnavailable = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
     let inventoryUnavailable = NativeMenuActionError.inventoryUnavailable.localizedDescription
-    let isFresh = Date().timeIntervalSince(snapshot.capturedAt) <= 3
+    let isFresh = snapshot.isFresh()
     guard case .success(let inspection) = result, isFresh else {
       invalidateRecoveryObservation()
       scanComplete = false
@@ -1683,8 +1682,7 @@ final class AppModel: ObservableObject {
       return false
     }
     // Keep the section concealed while WindowServer can verify native visibility.
-    if permissionGranted, concealed, !busy,
-      Date().timeIntervalSince(snapshot.capturedAt) <= 3,
+    if permissionGranted, concealed, !busy, snapshot.isFresh(),
       (Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows,
         current: snapshot.statusWindows, unsafeScans: unsafeScans, sources: items)
         || canRetainConcealmentDuringAXTimeout(snapshot)) {
@@ -1737,8 +1735,8 @@ final class AppModel: ObservableObject {
 
   private func recordInventoryDiagnostic(_ snapshot: InventorySnapshot, readiness: LayoutReadiness) {
     let now = Date()
-    let age = max(0, now.timeIntervalSince(snapshot.capturedAt))
-    let complete = snapshot.permission == .granted && snapshot.completeness == .complete && age <= 3
+    let age = now.timeIntervalSince(snapshot.capturedAt)
+    let complete = snapshot.permission == .granted && snapshot.completeness == .complete && snapshot.isFresh(at: now)
     let reason: DiagnosticHistory.Reason? = complete ? nil
       : (snapshot.permission != .granted ? .permissionDenied
         : (snapshot.metrics.budgetExceeded ? .budgetExceeded
@@ -2670,7 +2668,7 @@ final class AppModel: ObservableObject {
     guard permissionGranted, !recoveryRequired else {
       throw AppError.message(message ?? L("A complete, fresh menu-bar inventory is unavailable. Refresh and try again."))
     }
-    guard layoutReadiness != .unavailable, Date().timeIntervalSince(snapshot.capturedAt) <= 3 else {
+    guard layoutReadiness != .unavailable, snapshot.isFresh() else {
       throw NativeMenuActionError.inventoryUnavailable
     }
   }
