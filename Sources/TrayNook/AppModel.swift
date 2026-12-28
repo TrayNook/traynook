@@ -2553,10 +2553,13 @@ final class AppModel: ObservableObject {
     guard canApplyLayout else { return }
     discardDeferredPlacements()
     let attempt = beginLayoutAttempt(automatic: recovering || launchRestoreRunning)
-    message = L("Applying placements…")
+    let progress = L("Applying placements…")
+    message = progress
     var failure: DiagnosticHistory.SavedLayoutFailure?
     runOperation(revealOnFailure: false, deactivateApp: !fromDropdown, keepDropdown: fromDropdown,
-      diagnosticContext: "layout", savedLayoutFailure: { failure }) {
+      diagnosticContext: "layout", savedLayoutFailure: { failure }, cleanup: {
+        if self.message == progress { self.message = nil }
+      }) {
       try await self.performLayoutAttempt(attempt, refusal: { failure }) {
         try await operation { failure = $0 }
       }
@@ -3076,10 +3079,12 @@ final class AppModel: ObservableObject {
       catch {
         diagnosticOutcome = NativeMenuBarController.shouldRetrySelectedReturn(after: error) ? .deferred : .failed
         diagnosticReason = NativeMenuBarController.diagnosticReason(error)
-        if operationDisplayRevision == displayChangeRevision {
+        // A stopped operation can still return a native error. Keep its
+        // diagnostic outcome without replacing the new choice's feedback.
+        if !Task.isCancelled, operationDisplayRevision == displayChangeRevision {
           // A failed handoff must not bring Settings in front of the selected app.
           // Keep the explanation for the next dropdown, even if a poll clears message.
-          if diagnosticOperation == .activation && !Task.isCancelled {
+          if diagnosticOperation == .activation {
             dropdownFailure = diagnosticReason == .inventoryUnavailable && activationRefusal?() == .preparation
               ? L("Couldn’t verify this icon. Click it to try again.") : error.localizedDescription
           }
@@ -3117,7 +3122,7 @@ final class AppModel: ObservableObject {
       operationInitialReveal = nil
       operationTask = nil
       applyPendingMenuBarOrder()
-      if deactivateApp && restoreSettingsFocus && wasActive { NSApp.activate(ignoringOtherApps: true) }
+      if deactivateApp && restoreSettingsFocus && wasActive && !Task.isCancelled { NSApp.activate(ignoringOtherApps: true) }
       if diagnosticContext != "placement" || !deferredPlacements.isWaiting { refresh() }
     }
     if !keepDropdown { closeDropdown?() }

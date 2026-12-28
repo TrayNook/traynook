@@ -146,6 +146,26 @@ struct ModelSmokeTests {
     #expect(model.reapplyNotBefore == nil && model.lastReveal?.reason == .userReveal)
   }
 
+  @Test("Stopping a launch restore dismisses progress and ignores late native errors",
+    arguments: ["cancelled", "timeout", "inventory"])
+  func stopLaunchFeedback(_ outcome: String) async throws {
+    let model = launchModel()
+    defer { controls.close(stopping: model) }
+    model.showSettings = { Issue.record("A stopped restore opened Settings") }
+    model.runLayoutOperation(recovering: true) { _ in
+      model.performVisibilityAction(.stop)
+      if outcome == "cancelled" { throw CancellationError() }
+      if outcome == "timeout" { throw NativeMenuActionError.responseTimedOut }
+      throw NativeMenuActionError.inventoryUnavailable
+    }
+    try await finish(model)
+    #expect(model.message == nil)
+    #expect(model.visibilityAction == .resume && !model.resumesOnOpen)
+    #expect(model.lastReveal?.reason == .userReveal)
+    model.dropdownOpened()
+    #expect(!model.busy && !model.concealed && !model.awaitingLayoutRecovery)
+  }
+
   @Test("Display cancellation retains the divider through verification", arguments: [false, true], [false, true])
   func displayCancellation(verified: Bool, cancelled: Bool) async throws {
     let model = launchModel()
