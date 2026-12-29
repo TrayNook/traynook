@@ -41,7 +41,7 @@ struct NativeGeometryTests {
     let next = sample(second: true)
     var reads = 0, waits = 0
     let task = Task { @MainActor in
-      try await NativeMenuBarController.recheckMissingOwners(in: first,
+      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: .finalConcealment,
         until: scenario == "expired" ? .now : .now + .seconds(3), pause: {
           waits += 1
           if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
@@ -64,6 +64,47 @@ struct NativeGeometryTests {
     let eligible = !["mixed", "truncated", "budget", "missing", "stale", "expired"].contains(scenario)
     #expect(waits == (eligible ? 1 : 0))
     #expect(reads == (eligible && scenario != "cancelled" && scenario != "input" ? 1 : 0))
+  }
+
+  @Test("Only initial preparation can replace a single AX timeout on an unchanged, verified row",
+    arguments: ["settled", "stale", "future", "unavailable", "owner", "unaccounted", "budget", "error",
+      "again", "changed", "bundle", "placeholder", "cancelled", "input", "denied", "revoked", "late", "placement", "final"])
+  func initialLayoutTimeout(_ scenario: String) async throws {
+    let first = TimeoutInventory.snapshot(["stale", "future", "unavailable", "owner", "unaccounted", "budget",
+      "error", "bundle", "denied"].contains(scenario) ? scenario : "missing")
+    let source = TimeoutInventory.snapshot(scenario == "placeholder" ? "" : "actionable")
+    let stage: DiagnosticHistory.SavedLayoutRefusal = switch scenario {
+    case "placement": .operationInventory
+    case "final": .finalConcealment
+    default: .initialNativeInventory
+    }
+    var reads = 0
+    let task = Task { @MainActor in
+      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: stage,
+        until: scenario == "late" ? .now : .now + .seconds(3),
+        pause: { if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } } },
+        read: {
+          reads += 1
+          if scenario == "input" { throw NativeMenuActionError.inputNotIdle }
+          if scenario == "again" { return TimeoutInventory.snapshot("missing") }
+          return InventorySnapshot(capturedAt: Date(), permission: scenario == "revoked" ? .denied : .granted,
+            items: source.items, statusWindowRuntimeIDs: source.statusWindowRuntimeIDs,
+            statusWindows: scenario == "changed" ? TimeoutInventory.snapshot("geometry").statusWindows : source.statusWindows,
+            warnings: [], metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2, sourceItemCount: 2))
+        })
+    }
+    do {
+      let accepted = try await task.value
+      #expect(scenario == "settled" && accepted.items == source.items)
+    } catch is CancellationError {
+      #expect(scenario == "cancelled")
+    } catch NativeMenuActionError.inputNotIdle {
+      #expect(scenario == "input")
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(!["settled", "input", "cancelled"].contains(scenario))
+    }
+    let replaced = ["settled", "again", "changed", "bundle", "placeholder", "input", "revoked"].contains(scenario)
+    #expect(reads == (replaced ? 1 : 0))
   }
 
   @Test("An intervening native window can veto a return edge without becoming a target",

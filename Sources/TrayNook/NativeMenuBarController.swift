@@ -800,7 +800,7 @@ final class NativeMenuBarController: NSObject {
       }
       @MainActor func scan(_ stage: DiagnosticHistory.SavedLayoutRefusal) async throws -> InventorySnapshot {
         refusal = stage
-        let snapshot = try await freshInventory(token: token)
+        let snapshot = try await freshInventory(token: token, layoutStage: stage)
         refusal = .controlPlacement
         // Accepting the scan can switch menu-bar rows and invalidate this operation.
         try checkOperation(token)
@@ -1046,7 +1046,7 @@ final class NativeMenuBarController: NSObject {
     do {
       try await pause(0.25, token: token)
       try await waitForIdleInput(token: token, checkingKeys: false)
-      let snapshot = try await freshInventory(token: token, forConcealment: true)
+      let snapshot = try await freshInventory(token: token, layoutStage: .finalConcealment)
       // The window list precedes AX traversal. A moving row can make its
       // own icons look like additional protected windows. Verify both
       // positive and negative decisions against a single settled row.
@@ -3464,12 +3464,17 @@ final class NativeMenuBarController: NSObject {
 
   private func freshInventory(token: Int,
     deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
-    forConcealment: Bool = false) async throws -> InventorySnapshot {
+    layoutStage: DiagnosticHistory.SavedLayoutRefusal? = nil) async throws -> InventorySnapshot {
     var snapshot = try await readActionInventory(token: token, deadline: deadline)
-    if forConcealment, snapshot.layoutReadiness == .unavailable {
-      snapshot = try await Self.recheckMissingOwners(in: snapshot, until: deadline) {
+    if let layoutStage, snapshot.layoutReadiness == .unavailable {
+      snapshot = try await Self.recheckLayoutInventory(in: snapshot, at: layoutStage, until: deadline) {
+        try self.checkOperation(token)
+        try self.requirePermission()
         try self.requireIdleInput()
-        return try await self.readActionInventory(token: token, deadline: deadline)
+        let replacement = try await self.readActionInventory(token: token, deadline: deadline)
+        try self.requirePermission()
+        try self.requireIdleInput()
+        return replacement
       }
     }
     guard snapshot.layoutReadiness != .unavailable else { throw NativeMenuActionError.inventoryUnavailable }
@@ -3496,11 +3501,30 @@ final class NativeMenuBarController: NSObject {
 
   // Replace a read before placement or expansion. Never retry a move or
   // combine partial observations, even when every window appears unchanged.
-  static func recheckMissingOwners(in snapshot: InventorySnapshot, until deadline: ContinuousClock.Instant,
+  static func recheckLayoutInventory(in snapshot: InventorySnapshot, at stage: DiagnosticHistory.SavedLayoutRefusal,
+    until deadline: ContinuousClock.Instant,
     pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(80)) },
     read: () async throws -> InventorySnapshot) async throws -> InventorySnapshot {
-    guard hasOnlyMissingOwners(snapshot), ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline
-    else { throw NativeMenuActionError.inventoryUnavailable }
+    guard ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline else {
+      throw NativeMenuActionError.inventoryUnavailable
+    }
+    // Only the first preparation read precedes all layout moves. A single
+    // timed-out app may answer on a new scan of the very same native row.
+    let timeout: AccessibilityScanFailure?
+    switch stage {
+    case .initialNativeInventory:
+      guard snapshot.isFresh(), let failures = snapshot.timedOutOwners, failures.count == 1,
+        let failure = failures.first, failure.operation == .message, failure.bundleIdentifier?.isEmpty == false,
+        let windows = snapshot.statusWindows,
+        windows.contains(where: { $0.processIdentifier == failure.processIdentifier }) else {
+        throw NativeMenuActionError.inventoryUnavailable
+      }
+      timeout = failure
+    case .operationInventory, .finalConcealment:
+      guard hasOnlyMissingOwners(snapshot) else { throw NativeMenuActionError.inventoryUnavailable }
+      timeout = nil
+    default: throw NativeMenuActionError.inventoryUnavailable
+    }
     try Task.checkCancellation()
     try await pause()
     try Task.checkCancellation()
@@ -3510,6 +3534,15 @@ final class NativeMenuBarController: NSObject {
     guard ContinuousClock.now < deadline, fresh.capturedAt > snapshot.capturedAt,
       fresh.layoutReadiness == .complete, fresh.statusWindows == snapshot.statusWindows else {
       throw NativeMenuActionError.inventoryUnavailable
+    }
+    if let timeout {
+      guard let item = fresh.items.only(where: { $0.observation.processIdentifier == timeout.processIdentifier }),
+        item.observation.bundleIdentifier == timeout.bundleIdentifier, item.observation.role == "AXMenuBarItem",
+        let id = item.observation.statusWindowIdentifier,
+        let window = fresh.statusWindows?.only(where: { $0.windowIdentifier == id }),
+        window.processIdentifier == timeout.processIdentifier, window.isOnscreen == item.observation.isOnscreen,
+        window.frame.isUsable, let frame = item.observation.frame, frame.isUsable, window.frame.contains(frame)
+      else { throw NativeMenuActionError.inventoryUnavailable }
     }
     return fresh
   }
