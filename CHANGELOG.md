@@ -1,8 +1,9 @@
-# TrayNook 1.1.0
+# TrayNook 1.1.1
 
-- Organize apps into Menu Bar, Dropdown and Always Hidden. TrayNook saves your layout and restores it at launch.
-- Drag rows between sections or use the arrow keys to reorder and move apps. Undo and redo changes in Layout. Choose Show system and offline items to include system controls and saved apps that aren’t running.
-- Choose Show All Temporarily to reveal hidden items. Open the dropdown or choose Resume Layout to restore your arrangement.
-- Settings opens on the display under the pointer and adjusts to the current tab. Animations respect Reduce Motion.
-- Choose Launch at Login or enable optional menu-bar glyphs in General. Review local diagnostics before sharing them in a GitHub issue.
-- Sparkle checks for signed updates and can install them when you quit. Review release notes from the tray menu and manage automatic updates in General.
+- After Stop and Show All or Keep All Visible, icons stay visible while you edit placements, undo or redo changes, or open the dropdown. Choose Resume Layout or Apply Saved Layout to hide them again.
+- TrayNook now explains when opening the dropdown will restore your layout. Stopping a move clears outdated instructions and prevents the canceled move from reopening Settings.
+- If the menu bar is too crowded to show the TrayNook icon, automatic layout restoration waits until the icon is visible again.
+- When you reorder icons, a neighboring icon is less likely to pop into view and interrupt the move.
+- When an app briefly stops responding, TrayNook can restore your layout and let you edit it again sooner.
+- TrayNook rechecks the menu bar when a Control Center indicator appears or disappears, reducing unexpected reveals.
+- TrayNook skips unnecessary menu bar scans and keeps cached icons when unrelated background helpers start or quit.
