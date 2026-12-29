@@ -143,6 +143,15 @@ whether it lasted. Older records can omit these fields. To exercise the
 reveal and history readback, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter BackgroundInventoryTests/visibilityChangeHistory`.
 
+While Settings has keyboard focus on Layout, one hidden app timing out
+can temporarily disable editing. If the last complete row is unchanged
+and the app has a single verified window, TrayNook waits 80 ms and
+requests one fresh scan with a 500 ms limit. Only a complete scan of the
+same owner and row followed by native inspection can restore editing.
+A repeated failure waits for normal polling. This check does not run in
+the background or replay an edit. Run the serial AppKit suite with
+`--filter editingTimeout` to exercise this case.
+
 When a poll misses its deadline, goes stale or fails native inspection,
 TrayNook can still keep items concealed if the full set of source windows
 matches the last verified snapshot. One uniquely bound offscreen Control

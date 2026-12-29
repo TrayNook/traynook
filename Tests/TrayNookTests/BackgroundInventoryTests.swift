@@ -9,6 +9,61 @@ import Testing
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct BackgroundInventoryTests {
+  @Test("An interrupted edit waits for one fresh scan of the same hidden owner and a native inspection",
+    arguments: ["recovered", "background", "otherTab", "again", "changed", "cancelled", "revoked", "stale",
+      "leftTab", "sibling", "alreadyDisabled"])
+  func editingTimeout(_ scenario: String) async throws {
+    let frame = ItemFrame(x: -1000, y: 0, width: 24, height: 24)
+    let window = StatusWindowState(processIdentifier: 100, windowIdentifier: 103, frame: frame, isOnscreen: false)
+    let bundle = "example.baseline"
+    let fixture = try await InventoryFixture(sourceWindows: [
+      WindowMetadata(id: 103, pid: 100, frame: CGRect(x: -1000, y: 0, width: 24, height: 24), isVisible: false)
+    ])
+    defer { fixture.close() }
+    let model = fixture.model
+    model.settingsIsKey = { scenario != "background" }
+    if scenario == "otherTab" { model.selectedTab = 1 }
+    func snapshot(failed: Bool = false, changed: Bool = false, stale: Bool = false,
+      sibling: Bool = false) -> InventorySnapshot {
+      let items = IdentityAssessor().classify([RawSourceItemObservation(runtimeID: "100:0",
+        processIdentifier: 100, bundleIdentifier: bundle, applicationName: nil, role: "AXMenuBarItem",
+        frame: frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(), observedOrder: 0,
+        isOnscreen: false, statusWindowIdentifier: 103)])
+      let failure = AccessibilityScanFailure(processIdentifier: 100, bundleIdentifier: bundle,
+        operation: .message, errorCode: AXError.cannotComplete.rawValue,
+        elapsedMilliseconds: 350, budgetExceeded: false)
+      return InventorySnapshot(capturedAt: stale ? .distantPast : Date(), permission: .granted,
+        completeness: failed ? .incomplete : .complete, items: failed ? [] : (sibling ? items + items : items),
+        statusWindows: changed ? [] : [window], warnings: [],
+        metrics: ScanMetrics(durationMilliseconds: failed ? 410 : 55, inspectedApplicationCount: 1,
+          sourceItemCount: failed ? 0 : 1, incompleteApplicationCount: failed ? 1 : 0,
+          cannotCompleteApplicationCount: failed ? 1 : 0, firstFailures: failed ? [failure] : []))
+    }
+    model.accept(snapshot())
+    model.concealed = true
+    let saved = model.layout
+    try #require(model.canEdit)
+    if scenario == "alreadyDisabled" { model.scanComplete = false }
+    let partial = snapshot(failed: true)
+    var reads = 0
+    fixture.load.release()
+    _ = await model.acceptLatest(partial) {
+      reads += 1
+      #expect(!model.canEdit)
+      if scenario == "cancelled" { model.reveal(keepingVisible: true) }
+      if scenario == "revoked" { fixture.permission.granted = false }
+      if scenario == "leftTab" { model.selectedTab = 1 }
+      return snapshot(failed: scenario == "again", changed: scenario == "changed",
+        stale: scenario == "stale", sibling: scenario == "sibling")
+    }
+    #expect(reads == (["background", "otherTab", "alreadyDisabled"].contains(scenario) ? 0 : 1))
+    #expect(fixture.load.calls == (scenario == "recovered" ? 1 : 0))
+    #expect(model.canEdit == (scenario == "recovered"))
+    #expect(model.layout == saved)
+    if scenario == "revoked" { #expect(!model.permissionGranted && !model.concealed) }
+    if scenario == "cancelled" { #expect(!model.resumesOnOpen && !model.concealed) }
+  }
+
   private let unverifiedInventoryRevealMessage =
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
 

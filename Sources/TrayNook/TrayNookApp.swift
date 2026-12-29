@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     model = AppModel(native: native, store: smokeTest ? nil : store)
     model.closeDropdown = { [weak self] in self?.popover.performClose(nil) }
     model.showSettings = { [weak self] in self?.openSettings() }
+    model.settingsIsKey = { [weak self] in self?.settingsWindow?.isKeyWindow == true }
     updates.onReminderChange = { [weak self] in self?.setUpdateReminder($0) }
     updates.start()
     installMainMenu()

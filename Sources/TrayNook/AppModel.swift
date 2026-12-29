@@ -139,6 +139,7 @@ final class AppModel: ObservableObject {
   let undoManager = UndoManager()
   var closeDropdown: (() -> Void)?
   var showSettings: (() -> Void)?
+  var settingsIsKey: () -> Bool = { false }
   private let store: LayoutStore?
   private let loginItemStatus: LoginItemStatus
   private let applicationIcons = ApplicationIconCache()
@@ -871,6 +872,20 @@ final class AppModel: ObservableObject {
         ?? ScanMetrics(durationMilliseconds: 0, inspectedApplicationCount: 0, sourceItemCount: 0)))
   }
 
+  private func interruptedEditorSource(_ snapshot: InventorySnapshot) -> ClassifiedSourceItem? {
+    guard snapshot.layoutReadiness == .unavailable, canEdit, concealed, !native.hasPendingActivation,
+      selectedTab == 0, settingsIsKey(), let failures = snapshot.timedOutOwners,
+      failures.count == 1, let failure = failures.first, failure.operation == .message,
+      let bundle = failure.bundleIdentifier, !bundle.isEmpty,
+      let windows = snapshot.statusWindows, windows == lastCompleteStatusWindows,
+      Self.canRetainConcealment(lastVerified: lastCompleteStatusWindows, current: windows, unsafeScans: unsafeScans),
+      let source = items.only(where: { $0.observation.processIdentifier == failure.processIdentifier }),
+      source.observation.bundleIdentifier == bundle, source.observation.isOnscreen == false,
+      let key = source.identity.persistentKey, hiddenKeys.contains(key),
+      HiddenSourceRepair.hasSingleBinding(source, in: items, windows: windows) else { return nil }
+    return source
+  }
+
   /// Polling suspends for metadata without blocking scrolling or native actions.
   @discardableResult func acceptLatest(_ snapshot: InventorySnapshot,
     rescan: (@MainActor () async -> InventorySnapshot?)? = nil) async -> Bool {
@@ -891,12 +906,37 @@ final class AppModel: ObservableObject {
       acceptPermissionLoss(snapshot)
       return true
     }
-    guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
     let revision = observationRevision
     let generation = scanGeneration
     func isCurrent() -> Bool {
       !Task.isCancelled && !busy && revision == observationRevision && generation == scanGeneration
     }
+    // A single hidden app can stall the entire foreground editor until the
+    // next periodic poll. Disable editing immediately, then give that owner
+    // one chance to answer. A continuing outage must not raise the poll rate.
+    if let rescan, let source = interruptedEditorSource(snapshot) {
+      updateScreenRecordingPermission()
+      _ = acceptScanStatus(snapshot, publishCompletion: false)
+      do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
+      guard isCurrent(), pendingRefreshShowsProgress == nil, concealed, selectedTab == 0, settingsIsKey() else { return false }
+      guard currentAccessibilityPermission() else { acceptPermissionLoss(snapshot); return true }
+      let fresh = await rescan()
+      guard isCurrent(), pendingRefreshShowsProgress == nil, concealed else { return false }
+      guard currentAccessibilityPermission(), fresh?.permission != .denied else {
+        acceptPermissionLoss(fresh)
+        return true
+      }
+      guard selectedTab == 0, settingsIsKey(), let fresh, fresh.capturedAt > snapshot.capturedAt,
+        fresh.layoutReadiness == .complete, fresh.statusWindows == snapshot.statusWindows,
+        let current = fresh.items.only(where: { $0.observation.processIdentifier == source.observation.processIdentifier }),
+        current.observation.role == "AXMenuBarItem",
+        current.observation.statusWindowIdentifier == source.observation.statusWindowIdentifier,
+        HiddenSourceRepair.hasSingleBinding(current, in: fresh.items, windows: fresh.statusWindows),
+        NativeMenuBarController.preservesSourceIdentity(original: source, current: current)
+      else { return false }
+      return await acceptLatest(fresh)
+    }
+    guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
     let result = await InventoryService.inspect(isCurrent: {
       concealed && isCurrent() && snapshot.isFresh()
     }, read: { await native.inspectLatest(prepared.observed, proposing: prepared.proposedOwners) })
@@ -969,6 +1009,11 @@ final class AppModel: ObservableObject {
     return changed
   }
 
+  private func updateScreenRecordingPermission() {
+    let granted = ProxyImageCapture.isAuthorized
+    if screenRecordingGranted != granted { screenRecordingGranted = granted }
+  }
+
   func prepareInventory(_ snapshot: InventorySnapshot, publishCompletion: Bool = true) -> PreparedInventory? {
     guard !sessionSuspended else { return nil }
     let displayRevision = displayChangeRevision
@@ -977,8 +1022,7 @@ final class AppModel: ObservableObject {
     guard displayRevision == displayChangeRevision else { return nil }
     let firstSnapshot = !hasAcceptedSnapshot
     hasAcceptedSnapshot = true
-    let recordingGranted = ProxyImageCapture.isAuthorized
-    if screenRecordingGranted != recordingGranted { screenRecordingGranted = recordingGranted }
+    updateScreenRecordingPermission()
     if concealed != native.isConcealed { concealed = native.isConcealed }
     guard acceptScanStatus(snapshot, firstSnapshot: firstSnapshot, publishCompletion: publishCompletion) else { return nil }
     // The scanner already excludes our controls. Keep the array storage
