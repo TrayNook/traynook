@@ -9,6 +9,20 @@ import Testing
   .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_APPKIT_TESTS"] == "1"))
 @MainActor
 struct BackgroundInventoryTests {
+  @Test("The first granted scan can restore the saved layout without waiting for another poll")
+  func firstGrantedScan() async throws {
+    let fixture = try await InventoryFixture(acceptBaseline: false)
+    defer { fixture.close() }
+    let model = fixture.model
+    try #require(!model.permissionGranted && !model.canApplyLayout)
+    fixture.load.release()
+    let accepted = await model.acceptLatest(InventoryFixture.snapshot())
+    #expect(accepted)
+    #expect(model.permissionGranted)
+    #expect(model.canApplyLayout && model.canEdit)
+    #expect(model.items.compactMap(\.identity.persistentKey) == ["example.baseline"])
+  }
+
   @Test("An interrupted edit waits for one fresh scan of the same hidden owner and a native inspection",
     arguments: ["recovered", "background", "otherTab", "again", "changed", "cancelled", "revoked", "stale",
       "leftTab", "sibling", "alreadyDisabled"])
@@ -425,7 +439,7 @@ private final class InventoryFixture {
   private let historyDirectory: URL
   private let controls: StatusBarFixture
 
-  init(metadataTimeout: Duration = WindowMetadataReader.defaultReadTimeout,
+  init(acceptBaseline: Bool = true, metadataTimeout: Duration = WindowMetadataReader.defaultReadTimeout,
     sourceWindows: [WindowMetadata] = [],
     sourceStatusSnapshot: @escaping @Sendable () -> [StatusWindowState]? = { nil }) async throws {
     try StatusBarFixture.requireAppClosed()
@@ -444,7 +458,7 @@ private final class InventoryFixture {
       currentAccessibilityPermission: { permission.granted }, diagnosticHistory: history,
       sourceStatusSnapshot: sourceStatusSnapshot)
     model.layout = SavedLayout(items: [SavedItem(id: "example.baseline", placement: .dropdown)])
-    model.accept(Self.snapshot())
+    if acceptBaseline { model.accept(Self.snapshot()) }
     try await Task.sleep(for: .milliseconds(250))
   }
 

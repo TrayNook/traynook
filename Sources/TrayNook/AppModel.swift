@@ -906,15 +906,16 @@ final class AppModel: ObservableObject {
       acceptPermissionLoss(snapshot)
       return true
     }
-    let revision = observationRevision
-    let generation = scanGeneration
-    func isCurrent() -> Bool {
-      !Task.isCancelled && !busy && revision == observationRevision && generation == scanGeneration
+    func observationCheck() -> () -> Bool {
+      let revision = observationRevision
+      let generation = scanGeneration
+      return { !Task.isCancelled && !self.busy && revision == self.observationRevision && generation == self.scanGeneration }
     }
     // A single hidden app can stall the entire foreground editor until the
     // next periodic poll. Disable editing immediately, then give that owner
     // one chance to answer. A continuing outage must not raise the poll rate.
     if let rescan, let source = interruptedEditorSource(snapshot) {
+      let isCurrent = observationCheck()
       updateScreenRecordingPermission()
       _ = acceptScanStatus(snapshot, publishCompletion: false)
       do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
@@ -936,7 +937,10 @@ final class AppModel: ObservableObject {
       else { return false }
       return await acceptLatest(fresh)
     }
+    // A first grant changes observationRevision during preparation. Only
+    // changes after that point can supersede this native inspection.
     guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
+    let isCurrent = observationCheck()
     let result = await InventoryService.inspect(isCurrent: {
       concealed && isCurrent() && snapshot.isFresh()
     }, read: { await native.inspectLatest(prepared.observed, proposing: prepared.proposedOwners) })
