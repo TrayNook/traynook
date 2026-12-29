@@ -7,6 +7,30 @@ import Testing
 @Suite("Targeted menu-bar event delivery")
 @MainActor
 struct TargetedMenuBarEventRelayTests {
+  @Test("Visible reorder holds its slot without accepting a newly exposed neighbouring window")
+  func crowdedReorderHold() {
+    typealias Controller = NativeMenuBarController
+    typealias Window = Controller.StatusWindow
+    let row = ItemFrame(x: 1000, y: -1, width: 700, height: 39)
+    func window(_ id: UInt32, x: Double, visible: Bool = true) -> Window {
+      (.init(id: id, pid: 12, bundle: "example.fixture"),
+        ItemFrame(x: x, y: 0, width: 36, height: 37), visible)
+    }
+    let clipped = window(1, x: 976, visible: false)
+    let source = window(2, x: 1400)
+    let anchor = window(3, x: 1472)
+    let before = [clipped, source, anchor]
+    let origin = CGPoint(x: 610, y: 980)
+    let hold = Controller.placementHoldPoint(origin, source: source.frame, row: row)
+    #expect(hold == CGPoint(x: 1418, y: 18))
+    func canDrop(_ live: [Window]) -> Bool {
+      Controller.dragRowMatches(before, live: live, row: row,
+        source: source.binding, pressing: false, anchor: anchor.binding, frame: anchor.frame)
+    }
+    #expect(canDrop(before))
+    #expect(!canDrop([window(1, x: clipped.frame.x + source.frame.width), source, anchor]))
+  }
+
   @Test("A queued drag follows a sliding neighbour only at its fresh edge and in its original slot",
     arguments: [false, true])
   func dragAnchorDuringHold(hidden: Bool) {

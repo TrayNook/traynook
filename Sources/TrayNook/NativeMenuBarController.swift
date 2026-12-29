@@ -2779,7 +2779,8 @@ final class NativeMenuBarController: NSObject {
 
   private func moveTargeted(source: StatusWindowBinding, anchor: StatusWindowBinding,
     fallback: StatusWindowBinding, token: Int, rightEdgeInHiddenSection: Bool? = nil,
-    hiding: StableTarget? = nil, requireSingleWindow: Bool = false, offscreenReturn: (StableTarget, ItemFrame)? = nil,
+    reordering: Bool = false, hiding: StableTarget? = nil, requireSingleWindow: Bool = false,
+    offscreenReturn: (StableTarget, ItemFrame)? = nil,
     validatePromotion: (([StatusWindow]) -> Bool)? = nil,
     alreadyRestored: (([StatusWindow]) throws -> Bool)? = nil) async throws {
     try checkOperation(token)
@@ -2845,9 +2846,10 @@ final class NativeMenuBarController: NSObject {
       }
       return (target, Self.targetedRowEdge(at: point, on: initial.displayFrame, displays: displays))
     }
-    // A visible source must hold its slot even when the divider is expanded.
+    // Lifting a visible source away from the row can pull a clipped neighbour
+    // onscreen and invalidate the drop before mouse-up, even on a compact row.
     let returning = alreadyRestored != nil && isConcealed
-    let pointer = hiding != nil || source == initial.boundaryWindow || returning
+    let pointer = reordering || hiding != nil || source == initial.boundaryWindow || returning
       ? Self.placementHoldPoint(origin, source: original, row: initial.safeFrame,
         returningOn: returning ? initial.displayFrame : nil)
       : origin
@@ -3053,7 +3055,7 @@ final class NativeMenuBarController: NSObject {
       var expected = currentKeys.filter { $0 != move.source }
       guard let index = expected.firstIndex(of: move.anchor) else { throw failure }
       expected.insert(move.source, at: index)
-      try await moveTargeted(source: source, anchor: anchor, fallback: anchor, token: token)
+      try await moveTargeted(source: source, anchor: anchor, fallback: anchor, token: token, reordering: true)
       let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
       // Avoid rescanning every owner's AX tree mid-animation. Reserve at
       // least 300 ms of the same budget for mandatory full verification.

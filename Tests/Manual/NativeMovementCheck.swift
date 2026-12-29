@@ -273,6 +273,16 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
 
   private func checkReordering(processIdentifier: Int32, native: NativeMenuBarController,
     hidden: Set<String>) async throws {
+    func reorder(_ targets: [ClassifiedSourceItem],
+      allowing moves: MenuBarMoves = .savedOrder) async throws {
+      guard let origin = CGEvent(source: nil)?.location else { throw CheckFailure("Missing initial pointer position.") }
+      try await native.reorderMenuBarItems(targets, allowing: moves)
+      guard CGEvent(source: nil)?.location == origin,
+        !CGEventSource.buttonState(.combinedSessionState, button: .left) else {
+        throw CheckFailure("Reorder did not restore the idle pointer and release the button.")
+      }
+    }
+
     func read() async throws -> (snapshot: InventorySnapshot, fixtures: [ClassifiedSourceItem]) {
       let snapshot = try await readFixtureInventory()
       let fixtures = snapshot.items.filter { $0.observation.bundleIdentifier == fixtureBundle }
@@ -311,7 +321,7 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           native.isVerifiedVisible(item) else { throw CheckFailure("A retry fixture is no longer safely visible.") }
         return item
       }
-      try await native.reorderMenuBarItems(targets, allowing: .only([sentinelKey]))
+      try await reorder(targets, allowing: .only([sentinelKey]))
       observed = try await read()
       guard observed.fixtures.compactMap(\.identity.persistentKey) == requested,
         !native.isConcealed, try String(contentsOf: eventsURL, encoding: .utf8).isEmpty else {
@@ -378,7 +388,7 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           }
           print("PASS: in-flight concealed reorder cancellation preserved the pair and sentinel")
         }
-        try await native.reorderMenuBarItems(pair)
+        try await reorder(pair)
         monitor?.invalidate()
         observed = try await read()
         let actual = observed.fixtures.compactMap(\.identity.persistentKey).filter { pairKeys.contains($0) }

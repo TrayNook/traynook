@@ -220,12 +220,15 @@ other skipped icons until the next reveal. Run
 to check the wait, Undo and the safety reveal for an unverified row.
 
 While a Command-drag is in progress, lifting one icon can shift its
-neighbours. TrayNook reads the drop edge again after the hold and checks
+neighbours. For visible reordering, TrayNook holds the hidden, idle
+pointer in the source slot so a clipped neighbour does not slide into
+view. A visibility change still invalidates the drop. TrayNook reads
+the drop edge again after the hold and checks
 the row when the event is posted. A changed owner, order or display
 invalidates the destination. If the original fallback is also stale,
 cleanup addresses the release to the pressed source. A missing relay
 acknowledgment alone cannot establish that the button is still down.
-Run `Scripts/test.sh --filter 'dragAnchorDuringHold|interruptedDragRelease'`
+Run `Scripts/test.sh --filter 'crowdedReorderHold|dragAnchorDuringHold|interruptedDragRelease'`
 to check the row and release decisions without sending input. To verify that
 the expanded separator can still be found by window ID while offscreen, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter offscreenDragAnchor`.
