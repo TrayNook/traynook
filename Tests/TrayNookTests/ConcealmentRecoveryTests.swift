@@ -1851,6 +1851,40 @@ struct ConcealmentRecoveryTests {
     #expect(fixture.model.message == nil)
   }
 
+  @Test("A missing source list after slow discovery needs a fresh match before retaining concealment",
+    arguments: ["recovered", "changed", "stillMissing", "revealed", "revoked"])
+  func slowDiscoverySourceGap(_ scenario: String) async throws {
+    let scanner = HeldInventoryScanner()
+    let metadata = HeldSourceMetadata(blocked: true)
+    defer { scanner.release(); metadata.release(); metadata.release() }
+    final class Permission { var granted = true }
+    let permission = Permission()
+    let fixture = Fixture(scanner: scanner, sourceStatusSnapshot: metadata.read,
+      currentPermission: { permission.granted })
+    defer { fixture.close() }
+    try await beginSlowScan(fixture, scanner: scanner, metadata: metadata)
+    let model = fixture.model
+    let saved = model.layout
+    metadata.set(nil)
+    let check = Task { await model.handleSlowInventory() }
+    try await waitUntil { metadata.calls == 1 }
+    if scenario == "revealed" { model.reveal(keepingVisible: true) }
+    if scenario == "revoked" { permission.granted = false }
+    if scenario != "stillMissing" {
+      metadata.set(scenario == "changed" ? Array(fixture.windows.dropLast()) : fixture.windows)
+    }
+    metadata.release()
+    metadata.release()
+    await check.value
+    #expect(metadata.calls == (["revealed", "revoked"].contains(scenario) ? 1 : 2))
+    #expect(model.concealed == (scenario == "recovered"))
+    #expect(!model.scanComplete && !model.canEdit)
+    #expect(model.layout == saved)
+    #expect(model.permissionGranted == (scenario != "revoked"))
+    #expect((model.reapplyNotBefore == nil) == (scenario == "recovered" || scenario == "revealed"))
+    if scenario == "revealed" { #expect(!model.resumesOnOpen) }
+  }
+
   @Test("An expired AX result is discarded before adoption and uses fresh full-window proof",
     arguments: [false, true])
   func expiredInventoryRequiresFreshNativeProof(changed: Bool) async throws {

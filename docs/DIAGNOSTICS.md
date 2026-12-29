@@ -155,8 +155,10 @@ records why that fallback was unavailable. Check it separately from
 After a missed deadline, stale scan or failed inspection, a full read showing
 only horizontal movement gets one more full read after 80 ms within the same
 one-second budget. Every owner, window, row, size and visibility bit must agree before
-this retry. The final read must pass the original baseline check. The rejected
-scan cannot enable edits or deliver input.
+this retry. If discovery missed its deadline and the full window list is
+unavailable, TrayNook can use the same single retry while time remains.
+The final read must pass the original baseline check. The rejected scan
+cannot enable edits or deliver input.
 
 For `geometryChanged`, optional `concealmentGeometry` summarizes all differences
 on the final comparison. Its `change` is `horizontal`, `otherGeometry` (including

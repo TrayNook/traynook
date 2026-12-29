@@ -663,10 +663,10 @@ final class AppModel: ObservableObject {
       unsafeScans: unsafeScans, sources: items)
     var geometry = refusal == .geometryChanged
       ? Self.concealmentGeometry(baseline, current, sources: items) : nil
-    // Both discovery and targeted reads can straddle a relayout. Only a horizontal
-    // shift with every owner and visibility bit intact merits one more
-    // full read. Keep the original deadline, baseline and refusal rules.
-    if geometry?.change == .horizontal,
+    // A slow discovery can coincide with a temporarily unavailable window list.
+    // Share the relayout recheck and its deadline. Never retry a changed
+    // binding or use the second read to authorize editing or input.
+    if geometry?.change == .horizontal || (requiringScan && refusal == .sourcesUnavailable),
       !waitingForDisplayInventory, currentAccessibilityPermission(),
       ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline {
       do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
