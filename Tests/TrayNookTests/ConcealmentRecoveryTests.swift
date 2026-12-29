@@ -2650,6 +2650,28 @@ struct ConcealmentRecoveryTests {
     #expect(model.reapplyNotBefore == nil)
   }
 
+  @Test("Keep All Visible retires recovery instructions while preserving unrelated feedback",
+    arguments: ["geometry", "environment", "other"])
+  func keepVisibleFeedback(_ scenario: String) throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    if scenario == "geometry" {
+      let start = ContinuousClock.now
+      model.validateConcealment(now: start) { _ in nil }
+      model.validateConcealment(now: start + .milliseconds(500)) { _ in nil }
+    } else {
+      model.environmentChanged("fixture")
+    }
+    try #require(model.visibilityAction == .keepVisible && model.message != nil)
+    if scenario == "other" { model.message = "Unrelated feedback" }
+    model.performVisibilityAction(.keepVisible)
+    #expect(model.message == (scenario == "other" ? "Unrelated feedback" : nil))
+    #expect(!model.awaitingLayoutRecovery && !model.resumesOnOpen)
+    model.dropdownOpened()
+    #expect(!model.busy && !model.concealed)
+  }
+
   @Test("A safe scan clears a single unknown-geometry observation")
   func safeScanResetsDebounce() {
     let fixture = Fixture()

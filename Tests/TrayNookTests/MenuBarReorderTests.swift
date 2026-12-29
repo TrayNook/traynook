@@ -412,6 +412,29 @@ struct MenuBarReorderTests {
     #expect(fixture.recorder.reveals == 0)
   }
 
+  @Test("A late reorder error cannot replace the user's decision to show items", arguments: [false, true])
+  func stoppedReorderFeedback(external: Bool) async throws {
+    let fixture = try Fixture()
+    defer { fixture.recorder.release(); fixture.close() }
+    let model = fixture.model
+    fixture.recorder.holdNextRequest = true
+    fixture.recorder.failure = NativeMenuActionError.inventoryUnavailable
+    model.undoManager.beginUndoGrouping()
+    model.setOrder([Fixture.tunnelblick, Fixture.broglow], undoable: true)
+    model.undoManager.endUndoGrouping()
+    await fixture.waitForRequestCount(1)
+    if external { fixture.notifyExternalReveal() }
+    else { model.performVisibilityAction(.stop) }
+    let decision = try #require(model.lastReveal)
+    #expect(decision.reason == .userReveal)
+    fixture.recorder.release()
+    await fixture.settle()
+    #expect(model.lastReveal == decision && model.message == nil)
+    #expect(model.resumesOnOpen == external)
+    #expect(fixture.recorder.requests.count == 1 && model.pendingMenuBarOrder == nil)
+    #expect(try fixture.store.load() == model.layout)
+  }
+
   @Test("An external reveal discards queued order work before cancelling the in-flight move")
   func externalRevealDiscardsQueuedOrder() async throws {
     let fixture = try Fixture()

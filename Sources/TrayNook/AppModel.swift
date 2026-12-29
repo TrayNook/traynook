@@ -640,6 +640,25 @@ final class AppModel: ObservableObject {
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
   }
 
+  private static var slowDiscoveryMessage: String {
+    L("Discovery is taking too long. Items are revealed until a fresh scan completes.")
+  }
+
+  private static var geometryRecoveryMessage: String {
+    L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
+  }
+
+  private static var environmentRecoveryMessage: String {
+    L("Display or session changed. Items are revealed; the saved layout is applied again shortly.")
+  }
+
+  private func clearRecoveryMessage() {
+    guard let message else { return }
+    if message == Self.geometryRecoveryMessage || message == Self.environmentRecoveryMessage
+      || message == Self.slowDiscoveryMessage || message == Self.unverifiedInventoryRevealMessage
+      || message == Self.waitingForRecovery { self.message = nil }
+  }
+
   private func verifyConcealmentDuringInventoryFailure(_ failure: DiagnosticHistory.InventoryFailure,
     inspectionRefusal: DiagnosticHistory.NativeInspectionFailure? = nil) async {
     let requiringScan = failure == .discoveryDeadline
@@ -705,7 +724,7 @@ final class AppModel: ObservableObject {
     if !granted {
       message = L("Grant Accessibility to discover and organize menu-bar items.")
     } else if failure == .discoveryDeadline {
-      message = L("Discovery is taking too long. Items are revealed until a fresh scan completes.")
+      message = Self.slowDiscoveryMessage
     } else {
       message = Self.unverifiedInventoryRevealMessage
     }
@@ -886,7 +905,6 @@ final class AppModel: ObservableObject {
       acceptPermissionLoss(snapshot)
       return true
     }
-    let geometryUnavailable = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
     let inventoryUnavailable = NativeMenuActionError.inventoryUnavailable.localizedDescription
     let isFresh = snapshot.isFresh()
     guard case .success(let inspection) = result, isFresh else {
@@ -917,9 +935,8 @@ final class AppModel: ObservableObject {
       }
       return false
     }
-    if message == geometryUnavailable || message == inventoryUnavailable
-      || message == Self.unverifiedInventoryRevealMessage || message == Self.waitingForRecovery
-      || message == Self.waitingForInventory { message = nil }
+    clearRecoveryMessage()
+    if message == inventoryUnavailable || message == Self.waitingForInventory { message = nil }
     let readiness = snapshot.layoutReadiness
     if layoutReadiness != readiness { layoutReadiness = readiness }
     applyInventory(prepared, inspection: inspection)
@@ -1638,7 +1655,7 @@ final class AppModel: ObservableObject {
       message = L("An unassigned or protected item is behind the separator. Items have been revealed.")
     } else {
       revealForInventoryRecovery(.geometryUnavailable, affectedBundles: affected)
-      message = L("Menu-bar geometry could not be verified. Items are revealed; the saved layout is applied again shortly.")
+      message = Self.geometryRecoveryMessage
     }
   }
 
@@ -2108,7 +2125,7 @@ final class AppModel: ObservableObject {
     guard recovery != .paused, recovery != .temporary else { return }
     modelLog.notice("environment changed: \(reason, privacy: .public); revealing, re-applying in 10 s")
     reveal(cause: .environmentChange)
-    message = L("Display or session changed. Items are revealed; the saved layout is applied again shortly.")
+    message = Self.environmentRecoveryMessage
     if !hiddenKeys.isEmpty {
       transition(to: .waiting(Date().addingTimeInterval(10), .environmentChange))
     }
@@ -2186,6 +2203,7 @@ final class AppModel: ObservableObject {
 
   func reveal(keepingVisible: Bool = false) {
     renewDropdownSelections()
+    clearRecoveryMessage()
     reveal(cause: .userReveal)
     if keepingVisible { transition(to: .paused) }
   }
@@ -2226,6 +2244,9 @@ final class AppModel: ObservableObject {
   }
 
   func recordOperationFailure(_ error: Error, context: String, affectedBundles: [String] = []) {
+    // A native call can report an error after Stop or an external reveal.
+    // Its outcome belongs in history, but the newer decision owns lastReveal.
+    guard !Task.isCancelled else { return }
     let code = (error as? NativeMenuActionError).map { NativeMenuBarController.diagnosticReason($0).rawValue } ?? "failed"
     // Localized errors may contain item labels; copy only fixed categories.
     recordReveal(code == "inventoryUnavailable" ? .inventoryUnavailable : .operationFailure,
