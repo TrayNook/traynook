@@ -11,10 +11,11 @@ struct NativeGeometryTests {
   private let boundary = ItemFrame(x: 1222, y: 0, width: 18, height: 24)
   private let launcher = ItemFrame(x: 1240, y: 0, width: 24, height: 24)
 
-  @Test("Final concealment can replace an owner lookup gap once on the same row",
+  @Test("Repositioning and final concealment can replace an owner lookup gap on the same row",
     arguments: ["settled", "mixed", "truncated", "budget", "missing", "stale", "expired",
-      "cancelled", "input", "denied", "sameRead", "again", "replaced", "shifted", "visible"])
-  func finalConcealmentOwnerGap(_ scenario: String) async throws {
+      "cancelled", "input", "denied", "sameRead", "again", "replaced", "shifted", "visible"],
+    [DiagnosticHistory.SavedLayoutRefusal.finalConcealment, .repositionedNativeInventory])
+  func finalConcealmentOwnerGap(_ scenario: String, stage: DiagnosticHistory.SavedLayoutRefusal) async throws {
     let start = Date().addingTimeInterval(-0.2)
     func sample(second: Bool) -> InventorySnapshot {
       let failed = !second || scenario == "again"
@@ -41,7 +42,7 @@ struct NativeGeometryTests {
     let next = sample(second: true)
     var reads = 0, waits = 0
     let task = Task { @MainActor in
-      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: .finalConcealment,
+      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: stage,
         until: scenario == "expired" ? .now : .now + .seconds(3), pause: {
           waits += 1
           if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
@@ -66,17 +67,19 @@ struct NativeGeometryTests {
     #expect(reads == (eligible && scenario != "cancelled" && scenario != "input" ? 1 : 0))
   }
 
-  @Test("Only initial preparation can replace a single AX timeout on an unchanged, verified row",
+  @Test("Separator preparation can replace a single AX timeout on an unchanged, verified row",
     arguments: ["settled", "stale", "future", "unavailable", "owner", "unaccounted", "budget", "error",
-      "again", "changed", "bundle", "placeholder", "cancelled", "input", "denied", "revoked", "late", "placement", "final"])
-  func initialLayoutTimeout(_ scenario: String) async throws {
+      "again", "changed", "bundle", "placeholder", "cancelled", "input", "denied", "revoked", "late", "placement", "final",
+      "fallback"], [DiagnosticHistory.SavedLayoutRefusal.initialNativeInventory, .repositionedNativeInventory])
+  func initialLayoutTimeout(_ scenario: String, preparation: DiagnosticHistory.SavedLayoutRefusal) async throws {
     let first = TimeoutInventory.snapshot(["stale", "future", "unavailable", "owner", "unaccounted", "budget",
       "error", "bundle", "denied"].contains(scenario) ? scenario : "missing")
     let source = TimeoutInventory.snapshot(scenario == "placeholder" ? "" : "actionable")
     let stage: DiagnosticHistory.SavedLayoutRefusal = switch scenario {
     case "placement": .operationInventory
     case "final": .finalConcealment
-    default: .initialNativeInventory
+    case "fallback": .fallbackNativeInventory
+    default: preparation
     }
     var reads = 0
     let task = Task { @MainActor in

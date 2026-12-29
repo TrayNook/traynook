@@ -245,22 +245,24 @@ icons. A row can move between those two reads even when every app answers.
 Before expanding the separator, TrayNook checks the window list again.
 A change defers recovery with `inventoryUnavailable` at `finalConcealment`.
 
-At `initialNativeInventory`, before positioning the separator, a single
-Accessibility message timeout can get one new scan after 80 ms within the
-original three-second deadline. It must be complete, with unchanged native
-windows and a single verified item for the same process and bundle. A
-second timeout, a changed row or interrupted input stops the attempt.
+During separator preparation, a single Accessibility message timeout
+can get one new scan after 80 ms within the original three-second deadline.
+`initialNativeInventory` and all `repositionedNativeInventory` reads share
+one replacement. It must be complete, with unchanged native windows and a
+single verified item for the same process and bundle. After repositioning,
+the separator and launcher must also stay in place. A second timeout, a
+changed row or interrupted input stops the attempt.
 Run `Scripts/test.sh --filter initialLayoutTimeout` to check this path.
 
-If the `operationInventory` before placement or the final scan
-before expansion reports only `ownerUnavailable` failures, TrayNook can
+If `repositionedNativeInventory`, `operationInventory` before placement
+or the final scan before expansion reports only `ownerUnavailable` failures, TrayNook can
 wait 80 ms and read the complete inventory once more within the original
 three-second deadline. The new scan must identify the same native windows
 and processes with unchanged geometry and visibility. The usual permission,
 input and final window checks still apply. The first deferred inventory and
 the second read belong to the same layout attempt. No placement or click is
-repeated. The initial scan shares its one replacement with workspace
-changes. Reads after a move do not get an owner retry. Run
+repeated. The initial operation scan shares its replacement with workspace
+changes. Reads after moving an external item do not get an owner retry. Run
 `Scripts/test.sh --filter finalConcealmentOwnerGap` and include
 `placementOwnerGap` in the serial AppKit checks to exercise both stages.
 

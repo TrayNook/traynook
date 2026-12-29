@@ -798,9 +798,12 @@ final class NativeMenuBarController: NSObject {
         compactRefusal = .init(check: .appKitWindowUnavailable, control: .separator)
         throw NativeMenuActionError.inventoryUnavailable
       }
+      // Share one replacement read across all separator position attempts.
+      var rechecked = false
       @MainActor func scan(_ stage: DiagnosticHistory.SavedLayoutRefusal) async throws -> InventorySnapshot {
         refusal = stage
-        let snapshot = try await freshInventory(token: token, layoutStage: stage)
+        let snapshot = try await freshInventory(token: token, layoutStage: rechecked ? nil : stage,
+          onRecheck: { rechecked = true })
         refusal = .controlPlacement
         // Accepting the scan can switch menu-bar rows and invalidate this operation.
         try checkOperation(token)
@@ -3466,16 +3469,22 @@ final class NativeMenuBarController: NSObject {
 
   private func freshInventory(token: Int,
     deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
-    layoutStage: DiagnosticHistory.SavedLayoutRefusal? = nil) async throws -> InventorySnapshot {
+    layoutStage: DiagnosticHistory.SavedLayoutRefusal? = nil, onRecheck: () -> Void = {}) async throws -> InventorySnapshot {
     var snapshot = try await readActionInventory(token: token, deadline: deadline)
     if let layoutStage, snapshot.layoutReadiness == .unavailable {
+      // The inventory excludes our controls. Check the new separator slot
+      // independently and never repeat the move that put it there.
+      let controls = layoutStage == .repositionedNativeInventory ? try checkedEnvironment() : nil
       snapshot = try await Self.recheckLayoutInventory(in: snapshot, at: layoutStage, until: deadline) {
         try self.checkOperation(token)
         try self.requirePermission()
         try self.requireIdleInput()
+        if let controls, self.environment() != controls { throw NativeMenuActionError.inventoryUnavailable }
+        onRecheck()
         let replacement = try await self.readActionInventory(token: token, deadline: deadline)
         try self.requirePermission()
         try self.requireIdleInput()
+        if let controls, self.environment() != controls { throw NativeMenuActionError.inventoryUnavailable }
         return replacement
       }
     }
@@ -3510,11 +3519,13 @@ final class NativeMenuBarController: NSObject {
     guard ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline else {
       throw NativeMenuActionError.inventoryUnavailable
     }
-    // Only the first preparation read precedes all layout moves. A single
-    // timed-out app may answer on a new scan of the very same native row.
+    // Only separator preparation can replace a single AX timeout.
+    // Missing owner lookups must account for the entire partial scan.
     let timeout: AccessibilityScanFailure?
     switch stage {
-    case .initialNativeInventory:
+    case .repositionedNativeInventory where hasOnlyMissingOwners(snapshot):
+      timeout = nil
+    case .initialNativeInventory, .repositionedNativeInventory:
       guard snapshot.isFresh(), let failures = snapshot.timedOutOwners, failures.count == 1,
         let failure = failures.first, failure.operation == .message, failure.bundleIdentifier?.isEmpty == false,
         let windows = snapshot.statusWindows,
