@@ -242,6 +242,18 @@ to check the row and release decisions without sending input. To verify that
 the expanded separator can still be found by window ID while offscreen, run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter offscreenDragAnchor`.
 
+During a rightward reorder, the last icon the source passed can still be
+sliding left after the destination settles. TrayNook checks those three
+windows for overlap for up to 250 ms within the 500 ms verification budget.
+The full inventory still has to confirm the new order.
+
+Before or after a placement or reorder, a single Accessibility message
+timeout from an unrelated owner with one window can trigger one fresh read
+after 80 ms. The original deadline still applies. The replacement must be
+complete, with the same windows, positions and visibility. A changed row,
+lost permission or active input stops the recheck. No drag or click is
+repeated. Run `Scripts/test.sh --filter 'rightwardReorderAnimation|movementTimeout'`.
+
 Undo and Redo can save an order during another app's protected timeout.
 The native reorder waits for a complete scan of the same visible windows.
 It skips the timed-out owner. A reveal or display change cancels the

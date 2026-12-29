@@ -26,6 +26,30 @@ func reorderAnimationHint() {
 }
 
 @MainActor
+@Test("A rightward reorder waits for the crossed icon after the anchor has settled")
+func rightwardReorderAnimation() {
+  typealias Binding = NativeMenuBarController.StatusWindowBinding
+  let source = Binding(id: 1, pid: 100, bundle: "example.source")
+  let anchor = Binding(id: 2, pid: 200, bundle: "example.anchor")
+  let crossed = Binding(id: 3, pid: 300, bundle: "example.crossed")
+  func window(_ binding: Binding, _ x: CGFloat, visible: Bool = true) -> WindowMetadata {
+    WindowMetadata(id: binding.id, pid: binding.pid,
+      frame: CGRect(x: x, y: 0, width: 20, height: 24), isVisible: visible)
+  }
+  func animating(_ neighbour: WindowMetadata?) -> Bool {
+    let windows = [window(anchor, 140), neighbour, window(source, 120)].compactMap { $0 }
+    return NativeMenuBarController.reorderIsAnimating(source: source, anchor: anchor,
+      crossed: crossed, windows: windows)
+  }
+  #expect(animating(window(crossed, 120)))
+  #expect(animating(window(crossed, 101)))
+  #expect(!animating(window(crossed, 100)))
+  #expect(!animating(window(crossed, 120, visible: false)))
+  #expect(!animating(window(Binding(id: 3, pid: 301, bundle: "other"), 120)))
+  #expect(!animating(nil))
+}
+
+@MainActor
 @Test("Two Accessibility siblings must not share one window in a native reorder")
 func rejectsSharedReorderWindow() throws {
   let items = IdentityAssessor().classify(["left", "right"].enumerated().map { index, key in

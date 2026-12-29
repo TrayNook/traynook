@@ -33,7 +33,8 @@ enum TimeoutInventory {
         isOnscreen: change != "mirrorHidden", menuBarRow: change == "mirrorUnknown" ? nil : external))
     }
     let failure = AccessibilityScanFailure(processIdentifier: 102,
-      bundleIdentifier: change == "bundle" ? "example.other" : "example.slow", operation: .message,
+      bundleIdentifier: change == "bundle" ? "example.other" : "example.slow",
+      operation: change == "actions" ? .actions : .message,
       errorCode: change == "error" ? AXError.invalidUIElement.rawValue : AXError.cannotComplete.rawValue,
       elapsedMilliseconds: 204, budgetExceeded: false)
     let capturedAt = change == "stale" ? Date.distantPast : change == "future" ? .distantFuture : Date()

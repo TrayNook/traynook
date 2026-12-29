@@ -2711,7 +2711,7 @@ final class AppModel: ObservableObject {
       else { return snapshot }
       recordInventoryDiagnostic(snapshot, readiness: .unavailable)
       scanComplete = false
-      return try await NativeMenuBarController.recheckLayoutInventory(in: snapshot, at: .operationInventory, until: deadline) {
+      return try await NativeMenuBarController.recheckLayoutInventory(in: snapshot, at: .layout(.operationInventory), until: deadline) {
         try checkPermission(nil)
         guard display == displayChangeRevision, current(snapshot) else { throw NativeMenuActionError.inventoryUnavailable }
         guard inputIsIdle() else { throw NativeMenuActionError.inputNotIdle }

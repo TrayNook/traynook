@@ -802,7 +802,7 @@ final class NativeMenuBarController: NSObject {
       var rechecked = false
       @MainActor func scan(_ stage: DiagnosticHistory.SavedLayoutRefusal) async throws -> InventorySnapshot {
         refusal = stage
-        let snapshot = try await freshInventory(token: token, layoutStage: rechecked ? nil : stage,
+        let snapshot = try await freshInventory(token: token, recheck: rechecked ? nil : .layout(stage),
           onRecheck: { rechecked = true })
         refusal = .controlPlacement
         // Accepting the scan can switch menu-bar rows and invalidate this operation.
@@ -1049,7 +1049,7 @@ final class NativeMenuBarController: NSObject {
     do {
       try await pause(0.25, token: token)
       try await waitForIdleInput(token: token, checkingKeys: false)
-      let snapshot = try await freshInventory(token: token, layoutStage: .finalConcealment)
+      let snapshot = try await freshInventory(token: token, recheck: .layout(.finalConcealment))
       // The window list precedes AX traversal. A moving row can make its
       // own icons look like additional protected windows. Verify both
       // positive and negative decisions against a single settled row.
@@ -2956,15 +2956,18 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
-  /// macOS slides the anchor out from under the dropped source. Overlap is
-  /// only a hint to defer the scan, never proof that the move succeeded.
+  /// On a rightward move the last crossed item can still be sliding left
+  /// after the anchor has settled. Overlap only defers the mandatory scan.
   static func reorderIsAnimating(source: StatusWindowBinding, anchor: StatusWindowBinding,
-    windows: [WindowMetadata]) -> Bool {
-    guard windows.count == 2,
+    crossed: StatusWindowBinding? = nil, windows: [WindowMetadata]) -> Bool {
+    guard windows.count == (crossed == nil ? 2 : 3),
       let moved = windows.first(where: { $0.id == source.id && $0.pid == source.pid }),
       let adjacent = windows.first(where: { $0.id == anchor.id && $0.pid == anchor.pid }),
       moved.isVisible, adjacent.isVisible else { return false }
-    return moved.frame.intersects(adjacent.frame)
+    if moved.frame.intersects(adjacent.frame) { return true }
+    guard let crossed, let neighbour = windows.first(where: { $0.id == crossed.id && $0.pid == crossed.pid }),
+      neighbour.isVisible else { return false }
+    return moved.frame.intersects(neighbour.frame)
   }
 
   /// Reorder visible sources without revealing or moving anything in the hidden section.
@@ -2999,13 +3002,16 @@ final class NativeMenuBarController: NSObject {
     let token = generation
     try await waitForIdleInput(token: token)
 
+    let movement = InventoryRecheck.movement(excluding: Set(ordered.map { $0.observation.processIdentifier }))
+    var recheck: InventoryRecheck? = movement
     func readOrder(deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3))) async throws -> (items: [ClassifiedSourceItem], visible: [ClassifiedSourceItem],
       environment: MenuBarEnvironment, rowBindings: [StatusWindowBinding], bindings: [String: StatusWindowBinding]) {
       for _ in 0..<4 {
         guard ContinuousClock.now < deadline else { throw NativeMenuActionError.inventoryUnavailable }
         let beforeEnvironment = try checkedEnvironment(allowingExpanded: true)
         let before = stableStatusWindows(in: beforeEnvironment).sorted { $0.binding.id < $1.binding.id }
-        let snapshot = try await freshInventory(token: token, deadline: deadline)
+        let snapshot = try await freshInventory(token: token, deadline: deadline,
+          recheck: recheck, onRecheck: { recheck = nil })
         let environment = try checkedEnvironment(allowingExpanded: true)
         let after = ReorderWindowSnapshot(row: environment.safeFrame, read: statusWindows)
         guard environment == beforeEnvironment, Self.sameStatusRow(before, after.row) else { try await pause(0.02, token: token); continue }
@@ -3056,21 +3062,25 @@ final class NativeMenuBarController: NSObject {
       try requireUnchangedRow(environment, rowBindings: fresh.rowBindings,
         bindings: fresh.bindings(for: current.items, visibleKeys: visibleKeys))
       var expected = currentKeys.filter { $0 != move.source }
-      guard let index = expected.firstIndex(of: move.anchor) else { throw failure }
+      guard let index = expected.firstIndex(of: move.anchor),
+        let origin = currentKeys.firstIndex(of: move.source) else { throw failure }
+      let crossed = origin < index ? bindings[expected[index - 1]] : nil
+      let watched = [source.id, anchor.id] + (crossed.map { [$0.id] } ?? [])
       expected.insert(move.source, at: index)
       try await moveTargeted(source: source, anchor: anchor, fallback: anchor, token: token, reordering: true)
       let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
-      // Avoid rescanning every owner's AX tree mid-animation. Reserve at
-      // least 300 ms of the same budget for mandatory full verification.
-      let animationLimit = deadline.advanced(by: .milliseconds(-300))
+      // The crossed item can still overlap at 200 ms. Leave at least
+      // half of the same deadline for the mandatory full verification.
+      let animationLimit = deadline.advanced(by: .milliseconds(crossed == nil ? -300 : -250))
       while ContinuousClock.now < animationLimit,
-        let pair = await metadataReader.read([source.id, anchor.id], until: animationLimit),
-        Self.reorderIsAnimating(source: source, anchor: anchor, windows: pair) {
+        let windows = await metadataReader.read(watched, until: animationLimit),
+        Self.reorderIsAnimating(source: source, anchor: anchor, crossed: crossed, windows: windows) {
         try await ContinuousClock().sleep(until: min(animationLimit, .now.advanced(by: .milliseconds(20))))
         try checkOperation(token)
       }
       try checkOperation(token)
       var verified = false
+      recheck = movement
       repeat {
         current = try await readOrder(deadline: deadline)
         try requireUnchangedRow(current.environment, rowBindings: current.rowBindings, bindings: current.bindings)
@@ -3163,7 +3173,7 @@ final class NativeMenuBarController: NSObject {
       didReveal = true
       token = generation
       try await pause(0.25, token: token)
-      let prepared = try await stableTarget(original, token: token)
+      let prepared = try await stableTarget(original, token: token, forPlacement: true)
       let target = prepared.item
       let environment = prepared.environment
       let frame = target.observation.frame!
@@ -3189,7 +3199,7 @@ final class NativeMenuBarController: NSObject {
       }
       try await pause(0.25, token: token)
       // In a crowded bar the hidden side can be clipped under the notch.
-      let result = try await stableTarget(original, token: token, allowingClipped: toHidden)
+      let result = try await stableTarget(original, token: token, allowingClipped: toHidden, forPlacement: true)
       guard Self.hiddenSide(result.item.observation.frame!, boundary: result.environment.boundary) == toHidden else {
         throw MenuBarFailure(L("macOS did not move this item to its saved section. Command-drag it to the right of the tray icon, then retry."))
       }
@@ -3210,17 +3220,20 @@ final class NativeMenuBarController: NSObject {
 
   private func stableTarget(_ original: ClassifiedSourceItem, token: Int, allowingClipped: Bool = false,
     allowingConcealed: Bool = false, returningMenuBarItem: Bool = false, requireSingleWindow: Bool = false,
+    forPlacement: Bool = false,
     deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
     validateInventory: (InventorySnapshot) throws -> Void = { _ in }) async throws
     -> StableTarget
   {
+    var recheck: InventoryRecheck? = forPlacement ? .movement(excluding: [original.observation.processIdentifier]) : nil
     for _ in 0..<4 {
       guard ContinuousClock.now < deadline else { throw NativeMenuActionError.inventoryUnavailable }
       let beforeEnvironment = try checkedEnvironment(allowingExpanded: allowingConcealed)
       let windowsBeforeScan = statusWindows()
       let before = stableStatusWindows(in: beforeEnvironment, from: windowsBeforeScan)
         .sorted { $0.binding.id < $1.binding.id }
-      let snapshot = try await freshInventory(token: token, deadline: deadline)
+      let snapshot = try await freshInventory(token: token, deadline: deadline,
+        recheck: recheck, onRecheck: { recheck = nil })
       try validateInventory(snapshot)
       let environment = try checkedEnvironment(allowingExpanded: allowingConcealed)
       guard let bundle = original.observation.bundleIdentifier, !bundle.hasPrefix("com.apple."),
@@ -3469,13 +3482,18 @@ final class NativeMenuBarController: NSObject {
 
   private func freshInventory(token: Int,
     deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
-    layoutStage: DiagnosticHistory.SavedLayoutRefusal? = nil, onRecheck: () -> Void = {}) async throws -> InventorySnapshot {
+    recheck: InventoryRecheck? = nil, onRecheck: () -> Void = {}) async throws -> InventorySnapshot {
     var snapshot = try await readActionInventory(token: token, deadline: deadline)
-    if let layoutStage, snapshot.layoutReadiness == .unavailable {
+    if let recheck, snapshot.layoutReadiness == .unavailable {
       // The inventory excludes our controls. Check the new separator slot
       // independently and never repeat the move that put it there.
-      let controls = layoutStage == .repositionedNativeInventory ? try checkedEnvironment() : nil
-      snapshot = try await Self.recheckLayoutInventory(in: snapshot, at: layoutStage, until: deadline) {
+      let controls: MenuBarEnvironment?
+      switch recheck {
+      case .layout(.repositionedNativeInventory): controls = try checkedEnvironment()
+      case .movement: controls = try checkedEnvironment(allowingExpanded: true)
+      default: controls = nil
+      }
+      snapshot = try await Self.recheckLayoutInventory(in: snapshot, at: recheck, until: deadline) {
         try self.checkOperation(token)
         try self.requirePermission()
         try self.requireIdleInput()
@@ -3510,30 +3528,41 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
-  // Replace a read before placement or expansion. Never retry a move or
+  enum InventoryRecheck {
+    case layout(DiagnosticHistory.SavedLayoutRefusal)
+    case movement(excluding: Set<pid_t>)
+  }
+
+  // Replace a read before or after movement, within the original deadline. Never retry a move or
   // combine partial observations, even when every window appears unchanged.
-  static func recheckLayoutInventory(in snapshot: InventorySnapshot, at stage: DiagnosticHistory.SavedLayoutRefusal,
+  static func recheckLayoutInventory(in snapshot: InventorySnapshot, at stage: InventoryRecheck,
     until deadline: ContinuousClock.Instant,
     pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(80)) },
     read: () async throws -> InventorySnapshot) async throws -> InventorySnapshot {
     guard ContinuousClock.now.advanced(by: .milliseconds(80)) < deadline else {
       throw NativeMenuActionError.inventoryUnavailable
     }
-    // Only separator preparation can replace a single AX timeout.
+    // A movement may outlast one slow, unrelated owner. Never retry a
+    // participant or infer which window belongs to a multi-window owner.
     // Missing owner lookups must account for the entire partial scan.
     let timeout: AccessibilityScanFailure?
     switch stage {
-    case .repositionedNativeInventory where hasOnlyMissingOwners(snapshot):
+    case .layout(.repositionedNativeInventory) where hasOnlyMissingOwners(snapshot):
       timeout = nil
-    case .initialNativeInventory, .repositionedNativeInventory:
+    case .movement, .layout(.initialNativeInventory), .layout(.repositionedNativeInventory):
       guard snapshot.isFresh(), let failures = snapshot.timedOutOwners, failures.count == 1,
         let failure = failures.first, failure.operation == .message, failure.bundleIdentifier?.isEmpty == false,
         let windows = snapshot.statusWindows,
         windows.contains(where: { $0.processIdentifier == failure.processIdentifier }) else {
         throw NativeMenuActionError.inventoryUnavailable
       }
+      if case .movement(let participants) = stage {
+        guard !participants.contains(failure.processIdentifier),
+          let window = windows.only(where: { $0.processIdentifier == failure.processIdentifier }),
+          window.windowIdentifier > 0 else { throw NativeMenuActionError.inventoryUnavailable }
+      }
       timeout = failure
-    case .operationInventory, .finalConcealment:
+    case .layout(.operationInventory), .layout(.finalConcealment):
       guard hasOnlyMissingOwners(snapshot) else { throw NativeMenuActionError.inventoryUnavailable }
       timeout = nil
     default: throw NativeMenuActionError.inventoryUnavailable

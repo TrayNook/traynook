@@ -42,7 +42,7 @@ struct NativeGeometryTests {
     let next = sample(second: true)
     var reads = 0, waits = 0
     let task = Task { @MainActor in
-      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: stage,
+      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: .layout(stage),
         until: scenario == "expired" ? .now : .now + .seconds(3), pause: {
           waits += 1
           if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
@@ -83,7 +83,7 @@ struct NativeGeometryTests {
     }
     var reads = 0
     let task = Task { @MainActor in
-      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: stage,
+      try await NativeMenuBarController.recheckLayoutInventory(in: first, at: .layout(stage),
         until: scenario == "late" ? .now : .now + .seconds(3),
         pause: { if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } } },
         read: {
@@ -108,6 +108,46 @@ struct NativeGeometryTests {
     }
     let replaced = ["settled", "again", "changed", "bundle", "placeholder", "input", "revoked"].contains(scenario)
     #expect(reads == (replaced ? 1 : 0))
+  }
+
+  @Test("A movement scan can replace one unrelated AX timeout only on an unchanged, unambiguous row",
+    arguments: ["settled", "target", "sibling", "stale", "error", "budget", "bundle", "changed",
+      "again", "placeholder", "input", "cancelled", "expired", "denied", "duplicate", "actions"])
+  func movementTimeout(_ scenario: String) async throws {
+    let first = TimeoutInventory.snapshot(["sibling", "stale", "error", "budget", "bundle", "duplicate",
+      "actions"].contains(scenario) ? scenario : "missing")
+    let replacement = TimeoutInventory.snapshot(scenario == "placeholder" ? "" : "actionable")
+    var reads = 0, waits = 0
+    let task = Task { @MainActor in
+      try await NativeMenuBarController.recheckLayoutInventory(in: first,
+        at: .movement(excluding: scenario == "target" ? [100, 102] : [100]),
+        until: scenario == "expired" ? .now : .now + .milliseconds(500),
+        pause: {
+          waits += 1
+          if scenario == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
+        }, read: {
+          reads += 1
+          if scenario == "input" { throw NativeMenuActionError.inputNotIdle }
+          if scenario == "again" { return TimeoutInventory.snapshot("missing") }
+          return InventorySnapshot(capturedAt: Date(), permission: scenario == "denied" ? .denied : .granted,
+            items: replacement.items, statusWindowRuntimeIDs: replacement.statusWindowRuntimeIDs,
+            statusWindows: scenario == "changed" ? TimeoutInventory.snapshot("geometry").statusWindows : first.statusWindows,
+            warnings: [], metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2, sourceItemCount: 2))
+        })
+    }
+    do {
+      let result = try await task.value
+      #expect(scenario == "settled" && result.items == replacement.items)
+    } catch is CancellationError {
+      #expect(scenario == "cancelled")
+    } catch NativeMenuActionError.inputNotIdle {
+      #expect(scenario == "input")
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(!["settled", "input", "cancelled"].contains(scenario))
+    }
+    let eligible = ["settled", "again", "bundle", "changed", "placeholder", "input", "denied", "cancelled"].contains(scenario)
+    #expect(waits == (eligible ? 1 : 0))
+    #expect(reads == (eligible && scenario != "cancelled" ? 1 : 0))
   }
 
   @Test("An intervening native window can veto a return edge without becoming a target",
