@@ -132,6 +132,10 @@ On a crowded menu bar, append `--layout /path/to/layout.json` to `--clipped`
 or `--reorder` to make room. The harness reads the layout without writing it.
 It may temporarily conceal existing icons only if you saved them in Dropdown
 or Always Hidden. It moves and activates only disposable test icons.
+After the clipping fixture changes position, the check measures the row again
+and positions its divider to protect visible neighbours. It requires one menu
+action, observed dismissal, and return of the original window to its exact
+frame and visibility. Both checks verify pointer return and button release.
 
 The selective placement and cancellation checks allow only their own
 source and sentinel behind the separator. They stop if the other visible

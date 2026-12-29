@@ -198,7 +198,8 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       if CommandLine.arguments.contains("--clipped") {
         try "clip".write(to: controlURL, atomically: true, encoding: .utf8)
         try await Task.sleep(for: .seconds(0.5))
-        let clipped = try await readFixture(processIdentifier: fixture.processIdentifier)
+        let snapshot = try await readFixtureInventory()
+        let clipped = try readFixture(processIdentifier: fixture.processIdentifier, in: snapshot)
         guard native.isClipped(clipped.observation) else {
           print("Fixture visibility=\(String(describing: clipped.observation.isOnscreen)), frame=\(String(describing: clipped.observation.frame))")
           throw CheckFailure("This display did not clip the fixture; the optional AX fallback check cannot run.")
@@ -208,16 +209,39 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           // A full row has no safe promotion slot until the saved section
           // is concealed. Move only the owned fixture, never a saved source.
           guard let key = clipped.identity.persistentKey else { throw CheckFailure("Missing fixture key.") }
-          try await native.conceal(allowedKeys: hidden.union([key]))
+          // Relocating the fixture can shift a visible neighbour behind the
+          // compact divider. Reposition our divider, never the neighbour.
+          let allowed = hidden.union([key])
+          let fixed = Set(snapshot.items.compactMap(\.identity.persistentKey)).subtracting(allowed)
+          try await native.prepareLayout(fixedVisible: fixed)
+          let ready = try await readFixture(processIdentifier: fixture.processIdentifier)
+          guard NativeMenuBarController.preservesSourceIdentity(original: clipped, current: ready),
+            ready.observation.statusWindowIdentifier == clipped.observation.statusWindowIdentifier,
+            native.isClipped(ready.observation) else {
+            throw CheckFailure("The clipped fixture changed while positioning the divider.")
+          }
+          try await native.conceal(allowedKeys: allowed)
           target = try await readFixture(processIdentifier: fixture.processIdentifier)
           guard NativeMenuBarController.preservesSourceIdentity(original: clipped, current: target),
+            target.observation.statusWindowIdentifier == clipped.observation.statusWindowIdentifier,
             target.observation.isOnscreen == false, native.isBehindBoundary(target) == true else {
             throw CheckFailure("The clipped fixture did not enter the hidden section.")
           }
         }
+        guard let id = target.observation.statusWindowIdentifier,
+          let original = WindowMetadata.read(ids: [id]).first,
+          original.pid == fixture.processIdentifier, original.isVisible == target.observation.isOnscreen,
+          let pointer = CGEvent(source: nil)?.location else {
+          throw CheckFailure("Could not verify the clipped fixture window and idle pointer before activation.")
+        }
         try await checkActivation(target, native: native, secondary: false)
         if native.hasPendingActivation { try await native.restoreActivation() }
-        print("PASS: clipped fixture AXPress and observed native menu dismissal")
+        guard !native.hasPendingActivation, native.isConcealed == !hidden.isEmpty,
+          WindowMetadata.read(ids: [id]) == [original] else {
+          throw CheckFailure("The clipped fixture did not return to its original slot.")
+        }
+        try checkPointerReturn(to: pointer)
+        print("PASS: clipped fixture AXPress, native menu dismissal, original slot and pointer restored")
       }
       print("NATIVE_MOVEMENT_CHECK_PASSED")
       return 0
@@ -271,16 +295,25 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     print("PASS: both owned sibling AX keys survived relaunch with reversed native window creation order")
   }
 
+  private func checkPointerReturn(to origin: CGPoint) throws {
+    guard !CGEventSource.buttonState(.combinedSessionState, button: .left) else {
+      throw CheckFailure("The left mouse button is still pressed.")
+    }
+    guard let current = CGEvent(source: nil)?.location else { throw CheckFailure("Missing final pointer position.") }
+    guard current == origin else {
+      let motion = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
+      throw CheckFailure("Pointer moved by (\(current.x - origin.x), \(current.y - origin.y)) points. "
+        + "Last physical motion \(motion) s ago.")
+    }
+  }
+
   private func checkReordering(processIdentifier: Int32, native: NativeMenuBarController,
     hidden: Set<String>) async throws {
     func reorder(_ targets: [ClassifiedSourceItem],
       allowing moves: MenuBarMoves = .savedOrder) async throws {
       guard let origin = CGEvent(source: nil)?.location else { throw CheckFailure("Missing initial pointer position.") }
       try await native.reorderMenuBarItems(targets, allowing: moves)
-      guard CGEvent(source: nil)?.location == origin,
-        !CGEventSource.buttonState(.combinedSessionState, button: .left) else {
-        throw CheckFailure("Reorder did not restore the idle pointer and release the button.")
-      }
+      try checkPointerReturn(to: origin)
     }
 
     func read() async throws -> (snapshot: InventorySnapshot, fixtures: [ClassifiedSourceItem]) {
@@ -577,6 +610,10 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
 
   private func readFixture(processIdentifier: Int32) async throws -> ClassifiedSourceItem {
     let snapshot = try await readFixtureInventory()
+    return try readFixture(processIdentifier: processIdentifier, in: snapshot)
+  }
+
+  private func readFixture(processIdentifier: Int32, in snapshot: InventorySnapshot) throws -> ClassifiedSourceItem {
     let matches = snapshot.items.filter { $0.observation.bundleIdentifier == fixtureBundle }
     guard snapshot.completeness == .complete, matches.count == 1,
       let source = matches.first, source.observation.processIdentifier == processIdentifier else {
