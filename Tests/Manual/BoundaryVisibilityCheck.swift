@@ -1,4 +1,5 @@
 import AppKit
+import InventoryIdentityCore
 
 func L(_ value: String) -> String { value }
 
@@ -24,12 +25,16 @@ private final class BoundaryVisibilityCheck: NSObject, NSApplicationDelegate {
       userInfo: [NSLocalizedDescriptionKey: message]) }
   }
 
-  private func ownWindowCount() -> Int {
-    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-    return windows.filter {
-      ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ProcessInfo.processInfo.processIdentifier
-        && ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.statusWindow))
-    }.count
+  private func ownWindowCounts() -> [Int] {
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [NSDictionary] ?? []
+    let controls = windows.filter {
+      $0.windowPID == getpid() && $0.windowLayer == Int(CGWindowLevelForKey(.statusWindow))
+    }.compactMap(\.windowBounds)
+    return NSScreen.screens.map { screen in
+      guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return 0 }
+      let display = CGDisplayBounds(id)
+      return controls.filter { $0.minY == display.minY && display.contains($0) }.count
+    }
   }
 
   private func check() async -> Int32 {
@@ -51,22 +56,23 @@ private final class BoundaryVisibilityCheck: NSObject, NSApplicationDelegate {
       item.isVisible = true
       launcher = item
       try await Task.sleep(for: .milliseconds(250))
-      let baseline = ownWindowCount()
-      try require(baseline > 0,
-        "The isolated test launcher is not visible; frame: \(String(describing: item.button?.window?.frame)).")
+      let baseline = ownWindowCounts()
+      try require(!baseline.isEmpty && baseline.allSatisfy { $0 == 1 },
+        "Expected one test launcher on each display, got \(baseline).")
       let controller = NativeMenuBarController(launcher: item)
       native = controller
       try await Task.sleep(for: .milliseconds(250))
-      try require(ownWindowCount() == baseline && controller.setupMessage == nil,
+      try require(ownWindowCounts() == baseline && controller.setupMessage == nil,
         "Initial revealed state allocated an extra native slot or reported a setup warning.")
       for cycle in 1...3 {
         controller.reveal(keepBoundaryVisible: true)
         try await Task.sleep(for: .milliseconds(250))
-        let shown = ownWindowCount()
-        try require(shown > baseline, "Preparation did not restore the boundary's native slot.")
+        let shown = ownWindowCounts()
+        try require(shown == baseline.map { $0 + 1 },
+          "Expected a launcher and separator on each display in cycle \(cycle), got \(shown).")
         controller.reveal()
         try await Task.sleep(for: .milliseconds(250))
-        let revealed = ownWindowCount()
+        let revealed = ownWindowCounts()
         try require(revealed == baseline && controller.setupMessage == nil,
           "Revealing items left a native boundary slot or setup warning.")
         try require((defaults.object(forKey: positionKey) as? NSNumber)?.doubleValue == 60,

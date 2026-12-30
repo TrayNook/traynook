@@ -8,7 +8,7 @@ set -euo pipefail
 # --layout copies existing placements read-only, then adds a selected fixture
 # and an independently monitored Always Hidden sentinel. Real hidden
 # placements can move. Check all surviving original windows after cleanup.
-# --require-still-pointer enforces zero sampled motion; currently a known failure.
+# --require-still-pointer rejects sampled pointer displacement during either dropdown activation.
 # Usage: Scripts/test-dropdown-ui.sh --compile-only
 #        Scripts/test-dropdown-ui.sh [--layout layout.json] [--invalid-positions] [--require-still-pointer] [app]
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)

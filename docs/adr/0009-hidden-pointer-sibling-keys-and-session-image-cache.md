@@ -9,15 +9,14 @@ macOS APIs can deliver; this records what replaces them and why.
 
 ## Pointer during native moves
 
-Status-item reordering happens only on the real pointer path, and every
-pointer-free route tried in build 18 failed to promote the item. TrayNook now
-hides the pointer with `CGDisplayHideCursor` for the duration of the synthesized
-Command-drag or click, warps it back, and shows it again from every release path.
-The pointer still moves; the user is not meant to see it. The strict
-`--require-still-pointer` check therefore stays a measurement of displacement,
-not a release criterion. Whether a non-frontmost process can hide the pointer
-with the public call is unverified on device; if it cannot, the next option is
-to keep TrayNook active for the move, never a private connection property.
+This applies to reordering and explicit mouse commands. Ordinary dropdown
+clicks use [in-place Accessibility actions](0007-use-proxies-and-native-interaction-handoff.md)
+and should pass `--require-still-pointer`.
+
+The pointer-free routes tried in build 18 failed to reposition a status item.
+For a synthesized Command-drag or mouse click, TrayNook hides the pointer
+with `CGDisplayHideCursor`, restores its position if the user has not moved
+it, and shows it again on release.
 
 ## Several items from one application
 

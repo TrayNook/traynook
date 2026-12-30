@@ -415,7 +415,13 @@ struct DropdownView: View {
           ? name + " — " + L("as last seen in the menu bar") : name)
         .accessibilityLabel(name)
         .contextMenu {
-          Button(L("Open Secondary Menu")) { model.activate(selection, secondary: true) }
+          if NativeMenuBarController.Activation.secondary.action(in: item.observation.actions) != nil {
+            Button(L("Open Secondary Menu")) { model.activate(selection, activation: .secondary) }
+              .disabled(!enabled)
+          }
+          Button(L("Open with Mouse")) { model.activate(selection, activation: .mouse) }
+            .disabled(!enabled)
+          Button(L("Open Secondary Menu with Mouse")) { model.activate(selection, activation: .secondaryMouse) }
             .disabled(!enabled)
         }
       }

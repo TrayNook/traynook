@@ -97,6 +97,13 @@ import ApplicationServices
         print("FAILED: Menu dismissal was not observed while the existing ordinary window stayed visible."); return
       }
       print("PASS: Menu dismissal was observed while the existing ordinary window stayed visible.")
+      let owner = child.processIdentifier
+      guard await !NativeMenuInteraction.allowsAutomaticReturn(of: owner, foreground: owner),
+        !NativeMenuInteraction.allowsReturnPress(of: owner, foreground: owner),
+        await NativeMenuInteraction.allowsAutomaticReturn(of: owner, foreground: getpid()) else {
+        print("FAILED: A dismissed menu must leave its foreground editor alone."); return
+      }
+      print("PASS: With the existing window in front, both automatic return checks defer the drag.")
 
       let held = try await observe()
       defer { held.cancel() }

@@ -10,15 +10,12 @@ private struct CheckFailure: LocalizedError {
 }
 
 private struct FixtureMenuGeometry: Codable {
-  let source: CGRect
   let menu: CGRect
   let display: CGRect
-  let safeStatusArea: CGRect
   let notch: CGRect?
 
   var isSafe: Bool {
-    safeStatusArea.insetBy(dx: 0, dy: -1).contains(source)
-      && display.contains(menu)
+    !menu.isEmpty && display.contains(menu)
       && !(notch?.intersects(menu) ?? false)
   }
 }
@@ -42,6 +39,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
   private var menuOpen = false
   private var pointerWitness = PointerWitness()
   private var watchedPointer: CGPoint?
+  private var watchedSource: [UInt32: CGRect]?
   private var excursionStarted: TimeInterval?
   private var controlSnapshots: [String] = []
   private var sourceLayout: (url: URL, data: Data)?
@@ -172,33 +170,52 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       return
     }
-    guard menuOpen, let button = fixtureItem?.button, let window = button.window,
-      let screen = window.screen ?? NSScreen.main,
-      let displayNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-      let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-      let menuWindow = windows.first(where: {
+    // Sample the selected fixture independently of TrayNook's AX call and
+    // the other hidden sentinel. Placement checks intentionally move it.
+    guard FileManager.default.fileExists(atPath: signal("watch-source").path) else {
+      watchedSource = nil
+      return
+    }
+    let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [NSDictionary]
+    let owned = windows?.filter { $0.windowPID == getpid() && $0.windowLayer == Int(CGWindowLevelForKey(.statusWindow)) } ?? []
+    var positions: [UInt32: CGRect] = [:]
+    for window in owned {
+      if let id = window.windowID, let frame = window.windowBounds, window.windowIsOnscreen == false {
+        positions[id] = frame
+      }
+    }
+    if positions.isEmpty || positions.count != owned.count || watchedSource.map({ $0 != positions }) == true {
+      try? Data().write(to: signal("source-changed"))
+    } else if watchedSource == nil || !FileManager.default.fileExists(atPath: signal("source-ready").path) {
+      watchedSource = positions
+      try? Data().write(to: signal("source-ready"))
+    }
+    // A hidden status window has no useful screen. Measure the actual
+    // menu against the display where AppKit placed it.
+    guard menuOpen, let menuWindow = windows?.first(where: {
         ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ProcessInfo.processInfo.processIdentifier
           && ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == Int(CGWindowLevelForKey(.popUpMenuWindow))
           && ($0[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true
-      }), let menuBounds = menuWindow[kCGWindowBounds as String] as? [String: Any],
-      let menuFrame = CGRect(dictionaryRepresentation: menuBounds as CFDictionary) else { return }
+      }), let menuFrame = menuWindow.windowBounds else { return }
+    guard let screen = NSScreen.screens.first(where: {
+      guard let id = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return false }
+      return CGDisplayBounds(id).contains(menuFrame)
+    }), let displayNumber = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+      try? Data().write(to: signal("unsafe-menu-geometry.json"))
+      return
+    }
     let display = CGDisplayBounds(displayNumber.uint32Value)
     func converted(_ rect: CGRect) -> CGRect {
       CGRect(x: display.minX + rect.minX - screen.frame.minX,
         y: display.minY + screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
     }
-    let safe = screen.auxiliaryTopRightArea ?? CGRect(x: screen.frame.minX,
-      y: screen.frame.maxY - NSStatusBar.system.thickness, width: screen.frame.width,
-      height: NSStatusBar.system.thickness)
     var notch: CGRect?
     if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
       left.maxX < right.minX {
       notch = converted(CGRect(x: left.maxX, y: max(left.minY, right.minY),
         width: right.minX - left.maxX, height: min(left.maxY, right.maxY) - max(left.minY, right.minY)))
     }
-    let geometry = FixtureMenuGeometry(
-      source: converted(window.convertToScreen(button.convert(button.bounds, to: nil))),
-      menu: menuFrame, display: display, safeStatusArea: converted(safe), notch: notch)
+    let geometry = FixtureMenuGeometry(menu: menuFrame, display: display, notch: notch)
     if let data = try? JSONEncoder().encode(geometry) {
       try? data.write(to: signal("menu-geometry.json"), options: .atomic)
       if !geometry.isSafe && !FileManager.default.fileExists(atPath: signal("unsafe-menu-geometry.json").path) {
@@ -352,7 +369,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         throw CheckFailure("Actual fixture proxy disappeared before AXPress.")
       }
       defer { try? FileManager.default.removeItem(at: signal("watch-hidden")) }
-      try await armHandoffMonitor()
+      try await armHandoffMonitor(watchSource: true)
       let activationStarted = ProcessInfo.processInfo.systemUptime
       try press(proxy, description: "actual DropdownView fixture button")
       try await wait("fixture native menu open and close after proxy action", seconds: 12) {
@@ -388,8 +405,9 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       try requireHiddenSentinel()
       try requirePointerBudget()
+      try FileManager.default.removeItem(at: signal("watch-source"))
       try FileManager.default.removeItem(at: signal("watch-hidden"))
-      print("PASS: no other-source reveal observed by independent 120Hz sentinel; selected source stayed right of notch and menu stayed fully onscreen")
+      print("PASS: both icons stayed hidden and the menu stayed fully onscreen")
       print("PASS: production restored concealment after dismissal and retained it through another poll")
 
       // A second, deliberately longer disposable menu lets Settings open during
@@ -402,7 +420,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         self.button(self.fixtureName, in: application) != nil
       }
       guard let secondProxy = button(fixtureName, in: application) else { throw CheckFailure("Fixture proxy unavailable.") }
-      try await armHandoffMonitor()
+      try await armHandoffMonitor(watchSource: true)
       let repeatedActivationStarted = ProcessInfo.processInfo.systemUptime
       try press(secondProxy, description: "fixture proxy before opening Settings")
       try await wait("held fixture menu opened", seconds: 10) {
@@ -414,9 +432,6 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       if let text = try? String(contentsOf: signal("menu-open-uptime"), encoding: .utf8),
         let opened = Double(text), opened >= repeatedActivationStarted {
         print("Repeated proxy AXPress to native menu-open: \(Int((opened - repeatedActivationStarted) * 1000)) ms")
-      }
-      guard let stop = button("Stop and Show All", in: application), isEnabled(stop) else {
-        throw CheckFailure("The production handoff was not busy while the fixture menu was open.")
       }
       try requireHiddenSentinel()
       try requireSafeMenuGeometry()
@@ -448,11 +463,12 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         throw CheckFailure("Settings reopening created duplicate app instances.")
       }
       try await wait("held native menu dismissed", seconds: 7) { self.events().contains("menu-close\n") }
-      try await wait("selected source returned after dismissal", seconds: 8) {
+      try await wait("source still hidden after dismissal", seconds: 8) {
         guard let show = self.button("Show All Temporarily", in: application) else { return false }
         return self.isEnabled(show) && self.fixtureOnscreen(pid: fixture.processIdentifier) == false
       }
       try requireHiddenSentinel()
+      try requirePointerBudget()
       guard events().components(separatedBy: "\n").filter({ $0 == "action" }).count == 1 else {
         throw CheckFailure("Opening Settings replayed the native action.")
       }
@@ -513,7 +529,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       if let data = try? Data(contentsOf: signal("menu-geometry.json")),
         let geometry = try? JSONDecoder().decode(FixtureMenuGeometry.self, from: data) {
-        print("Fixture menu geometry: source=\(NSStringFromRect(geometry.source)), menu=\(NSStringFromRect(geometry.menu)), safe-status=\(NSStringFromRect(geometry.safeStatusArea)), display=\(NSStringFromRect(geometry.display))")
+        print("Fixture menu geometry: menu=\(NSStringFromRect(geometry.menu)), display=\(NSStringFromRect(geometry.display))")
       }
       return 1
     }
@@ -632,18 +648,20 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
 
   private func events() -> String { (try? String(contentsOf: eventsURL, encoding: .utf8)) ?? "" }
 
-  private func armHandoffMonitor() async throws {
+  private func armHandoffMonitor(watchSource: Bool = false) async throws {
     for name in ["watch-hidden", "watch-ready", "sentinel-revealed", "sentinel-unobservable",
       "menu-geometry.json", "unsafe-menu-geometry.json", "menu-open-uptime", "menu-close-uptime",
-      "pointer-witness.json"] {
+      "pointer-witness.json", "watch-source", "source-changed", "source-ready"] {
       let url = signal(name)
       if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
     guard let pointer = CGEvent(source: nil)?.location else { throw CheckFailure("Pointer unavailable.") }
     try JSONEncoder().encode(pointer).write(to: signal("watch-pointer.json"), options: .atomic)
     try Data().write(to: signal("watch-hidden"))
+    if watchSource { try Data().write(to: signal("watch-source")) }
     try await wait("independent hidden sentinel monitor armed", seconds: 3) {
       FileManager.default.fileExists(atPath: self.signal("watch-ready").path)
+          && (!watchSource || FileManager.default.fileExists(atPath: self.signal("source-ready").path))
     }
     try requireHiddenSentinel()
   }
@@ -669,11 +687,14 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       from: Data(contentsOf: signal("menu-geometry.json")))
     guard geometry.isSafe,
       !FileManager.default.fileExists(atPath: signal("unsafe-menu-geometry.json").path) else {
-      throw CheckFailure("The selected source or native menu was outside its display's safe visible area.")
+      throw CheckFailure("The native menu was outside its display's safe visible area.")
     }
   }
 
   private func requireHiddenSentinel(during operation: String = "Proxy handoff") throws {
+    if FileManager.default.fileExists(atPath: signal("source-changed").path) {
+      throw CheckFailure("The selected icon moved, changed windows or became visible during direct activation.")
+    }
     guard !FileManager.default.fileExists(atPath: signal("sentinel-revealed").path) else {
       throw CheckFailure("\(operation) transiently revealed the other hidden source (independent sentinel witness).")
     }

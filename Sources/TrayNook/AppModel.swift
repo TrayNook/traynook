@@ -940,7 +940,21 @@ final class AppModel: ObservableObject {
     }
     // A first grant changes observationRevision during preparation. Only
     // changes after that point can supersede this native inspection.
-    guard let prepared = prepareInventory(snapshot, publishCompletion: false) else { return true }
+    let displayRevision = displayChangeRevision
+    guard let prepared = prepareInventory(snapshot, publishCompletion: false) else {
+      // The active row can change while a concealed app is hung. Refresh
+      // the displayed proxies and allow pending returns on the new row,
+      // without accepting a partial AX inventory for layout operations.
+      if displayRevision == displayChangeRevision, waitingForDisplayInventory, snapshot.layoutReadiness == .unavailable,
+        native.coversDropdownTimeouts(snapshot) {
+        let isCurrent = observationCheck()
+        guard let windows = snapshot.statusWindows, await inventoryService.readSources() == windows,
+          isCurrent(), case .success(let inspection) = await native.inspectLatest(snapshot.items),
+          isCurrent(), currentAccessibilityPermission() else { return false }
+        verifyDropdownRow(snapshot, inspection: inspection)
+      }
+      return true
+    }
     let isCurrent = observationCheck()
     let result = await InventoryService.inspect(isCurrent: {
       concealed && isCurrent() && snapshot.isFresh()
@@ -1029,7 +1043,15 @@ final class AppModel: ObservableObject {
     hasAcceptedSnapshot = true
     updateScreenRecordingPermission()
     if concealed != native.isConcealed { concealed = native.isConcealed }
-    guard acceptScanStatus(snapshot, firstSnapshot: firstSnapshot, publishCompletion: publishCompletion) else { return nil }
+    guard acceptScanStatus(snapshot, firstSnapshot: firstSnapshot, publishCompletion: publishCompletion) else {
+      // On a cold start we may have no cached proxies at all. Show the
+      // responsive apps while revealed, but keep the accepted layout
+      // inventory untouched. Every click still requires a new native scan.
+      if !concealed, !busy, !recoveryRequired, snapshot.isFresh(), snapshot.measuredTimeouts != nil {
+        items = snapshot.items.filter { $0.observation.bundleIdentifier != ownBundle }
+      }
+      return nil
+    }
     // The scanner already excludes our controls. Keep the array storage
     // when no other process with our bundle ID needs filtering.
     let observed = snapshot.items.contains { $0.observation.bundleIdentifier == ownBundle }
@@ -2933,16 +2955,59 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func prepareActivation(_ item: ClassifiedSourceItem,
-    prepare: (ClassifiedSourceItem, @MainActor (InventorySnapshot) throws -> Void) async throws -> ClassifiedSourceItem,
-    revalidate: @escaping @MainActor (InventorySnapshot) -> Void) async throws -> ClassifiedSourceItem {
+  /// A timeout can leave the layout unavailable even when every responsive
+  /// icon is on the correct side of the expanded separator. Keep the last
+  /// accepted inventory for identity diffs and never save this partial scan.
+  @discardableResult
+  func verifyDropdownRow(_ snapshot: InventorySnapshot, inspection: NativeMenuBarController.Inspection) -> Bool {
+    let hidden = hiddenKeys
+    guard concealed, permissionGranted, !sessionSuspended, !recoveryRequired, unsafeScans == 0,
+      snapshot.isFresh(), let failures = snapshot.timedOutOwners,
+      let boundary = inspection.expandedBoundary, let windows = snapshot.statusWindows,
+      failures.allSatisfy({ failure in
+        let owned = windows.filter { $0.processIdentifier == failure.processIdentifier }
+        return owned.allSatisfy(\.isOnscreen) || (failure.bundleIdentifier.map(hidden.contains) == true
+          && owned.only(where: { NativeMenuBarController.hiddenSide($0.frame, boundary: boundary) == true }) != nil)
+      }),
+      snapshot.items.allSatisfy({ item in
+        guard let behind = inspection.items[item.observation.runtimeID]?.behindBoundary else { return false }
+        return !behind || (item.manageability != .protected && item.identity.persistentKey.map(hidden.contains) == true)
+      }),
+      !Self.inventoryRequiresReview(Self.keyedChanges(from: acceptedInventory.items, to: snapshot.items,
+        survivingGroups: missingSiblingGroups.possibleSurvivors(in: snapshot)), hidden: hidden),
+      NativeMenuBarController.visibleHiddenMirrors(items: snapshot.items, hidden: hidden,
+        windows: windows, boundary: boundary, previous: visibleMirrors).isEmpty else { return false }
+    scanComplete = false
+    if waitingForDisplayInventory {
+      waitingForDisplayInventory = false
+      if !native.hasPendingActivation { lastCompleteStatusWindows = windows }
+      items = snapshot.items
+    }
+    message = nil
+    return true
+  }
+
+  func prepareActivation<T>(_ item: ClassifiedSourceItem,
+    prepare: (ClassifiedSourceItem, @MainActor (InventorySnapshot) throws -> Void) async throws -> T,
+    revalidate: @escaping @MainActor (InventorySnapshot) -> Void) async throws -> T {
     // Deactivating the dropdown can move the AX row to another connected display.
-    // Only the first pre-promotion scan may follow it. Screen notifications,
+    // Only the first preparation scan may follow it. Screen notifications,
     // explicit Reveal and session changes still cancel the operation.
     func verify(_ snapshot: InventorySnapshot) throws {
       try Task.checkCancellation()
-      guard currentAccessibilityPermission(), snapshot.layoutReadiness != .unavailable
-      else { throw NativeMenuActionError.inventoryUnavailable }
+      guard currentAccessibilityPermission() else { throw NativeMenuActionError.inventoryUnavailable }
+      if snapshot.layoutReadiness == .unavailable {
+        guard permissionGranted, !recoveryRequired, !sessionSuspended, concealed == native.isConcealed,
+          native.coversDropdownTimeouts(snapshot, selecting: item)
+        else { throw NativeMenuActionError.inventoryUnavailable }
+        if concealed {
+          guard verifyDropdownRow(snapshot, inspection: native.inspect(snapshot.items))
+          else { throw NativeMenuActionError.inventoryUnavailable }
+        } else {
+          scanComplete = false
+        }
+        return
+      }
       let wasConcealed = concealed
       revalidate(snapshot)
       try Task.checkCancellation()
@@ -2960,7 +3025,7 @@ final class AppModel: ObservableObject {
       defer { canFollowActiveRow = false }
       return try await prepare(item) { snapshot in
         try NativeMenuBarController.validateProxySelection(item, in: snapshot)
-        if !self.layoutAvailable { try verify(snapshot) }
+        if !self.layoutAvailable || snapshot.layoutReadiness == .unavailable { try verify(snapshot) }
       }
     } catch NativeMenuActionError.inventoryUnavailable {
       try Task.checkCancellation()
@@ -2976,16 +3041,17 @@ final class AppModel: ObservableObject {
       try NativeMenuBarController.validateProxySelection(item, in: snapshot,
         beforeRowChange: windowsBeforePreparation)
       try verify(snapshot)
-      modelLog.notice("verified new active menu-bar row before promotion")
+      modelLog.notice("verified new active menu-bar row before activation")
     }
   }
 
-  func activate(_ selection: DropdownSelection, secondary: Bool = false) {
+  func activate(_ selection: DropdownSelection, activation: NativeMenuBarController.Activation = .primary) {
     guard canActivate(selection) else { return }
     renewDropdownSelections()
     let item = selection.item
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
-    // A previous panel's lifetime must never restore this new interaction.
+    // Pause any old return while opening a new interface. A direct action
+    // leaves it for dropdownClosed or the next explicit mouse operation.
     cancelPanelWatch()
     activeProxyKey = item.identity.persistentKey
     let progress = ActivationProgress()
@@ -2993,19 +3059,21 @@ final class AppModel: ObservableObject {
       diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
       activation: progress, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
       self.message = nil
-      if self.native.hasPendingActivation { try await self.returnPromotedItem() }
+      if activation.usesMouse && self.native.hasPendingActivation { try await self.returnPromotedItem() }
       progress.stage = .readiness
-      try await self.native.waitForActivationReadiness(item, secondary: secondary)
+      try await self.native.waitForActivationReadiness(activation)
       progress.stage = .preparation
-      let prepared: ClassifiedSourceItem
+      let prepared: NativeMenuBarController.PreparedActivation
       do {
-        prepared = try await self.prepareActivation(item, prepare: self.native.prepareActivation,
-          revalidate: self.accept)
+        prepared = try await self.prepareActivation(item, prepare: { source, validate in
+          try await self.native.prepareActivation(source, activation: activation, validateInventory: validate)
+        }, revalidate: self.accept)
       } catch {
         // No activation was delivered, so a partially promoted source can return safely.
-        self.watchPanel(dismissed: true)
+        if activation.usesMouse { self.watchPanel(dismissed: true) }
         throw error
       }
+      let needsReturn = activation.usesMouse && self.native.hasPendingActivation
       let pid = item.observation.processIdentifier
       let interaction = await NativeMenuInteraction(processIdentifier: pid)
       var backgroundObservation = false
@@ -3015,27 +3083,30 @@ final class AppModel: ObservableObject {
       progress.stage = .delivery
       do {
         try await Self.deliverActivationOnce(progress: progress, activate: { deliveryStarted in
-          try await self.native.activatePrepared(prepared, secondary: secondary, deliveryStarted: deliveryStarted)
+          try await self.native.activatePrepared(prepared, deliveryStarted: deliveryStarted)
         }, cleanupUndelivered: {
-          cleanupScheduled = self.watchPanel(dismissed: true)
+          cleanupScheduled = needsReturn && self.watchPanel(dismissed: true)
         })
       }
       catch NativeMenuActionError.responseTimedOut { responseTimedOut = true }
       catch {
-        if !cleanupScheduled {
+        if needsReturn && !cleanupScheduled {
           backgroundObservation = self.watchPanel(interaction: interaction, owner: owner)
         }
         throw error
       }
       progress.stage = .response
+      // A confirmed action in place has no drag to undo or panel to poll.
+      guard needsReturn || responseTimedOut else { return }
       self.observingMenu = true
       let dismissed = await interaction?.waitForDismissal(retainingObservationOnTimeout: true) == true
       self.observingMenu = false
       try Task.checkCancellation()
       if responseTimedOut && !dismissed && interaction?.observedInterface != true {
-        backgroundObservation = self.watchPanel(interaction: interaction, owner: owner)
+        if needsReturn { backgroundObservation = self.watchPanel(interaction: interaction, owner: owner) }
         throw NativeMenuActionError.responseTimedOut
       }
+      guard needsReturn, self.native.hasPendingActivation else { return }
       if dismissed {
         progress.stage = .selectedReturn
         try await self.returnPromotedItem(automatically: true)
@@ -3048,8 +3119,8 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private func restoreActivation(beforeNextActivation: Bool = false) async throws {
-    let restored = try await native.restoreActivation(beforeNextActivation: beforeNextActivation)
+  private func restoreActivation(_ trigger: NativeMenuBarController.ReturnReason = .explicit) async throws {
+    let restored = try await native.restoreActivation(trigger)
     if !Task.isCancelled, dropdownFailure != nil { dropdownFeedback.restored(restored) }
   }
 
@@ -3058,11 +3129,13 @@ final class AppModel: ObservableObject {
   private func returnPromotedItem(automatically: Bool = false) async throws {
     // Let the user finish the gesture that dismissed the menu. The existing
     // panel watcher can wait without holding the dropdown busy.
-    if waitingForDisplayInventory || (automatically && (dropdownShown || !NativeMenuBarController.returnPointerIsQuiet())) {
+    let ready = automatically ? await native.automaticReturnIsReady() : true
+    try Task.checkCancellation()
+    if waitingForDisplayInventory || (automatically && (dropdownShown || !ready)) {
       watchPanel(dismissed: true)
       return
     }
-    do { try await restoreActivation(beforeNextActivation: !automatically) }
+    do { try await restoreActivation(automatically ? .automatic : .beforeNextActivation) }
     catch {
       if NativeMenuBarController.shouldRetrySelectedReturn(after: error) {
         watchPanel(dismissed: true)
@@ -3094,7 +3167,7 @@ final class AppModel: ObservableObject {
         if await interaction.dismissalObserved() { return .dismissed }
         return interaction.observedInterface ? .open : .unknown
       }, observing: { [weak self] in self?.setMenuObserved($0) }, ready: { [weak self] in
-        self?.canReturnPromotedItem == true
+        await self?.canReturnPromotedItem() == true
       })
       guard ready, !Task.isCancelled else { return }
       do {
@@ -3119,19 +3192,20 @@ final class AppModel: ObservableObject {
     }
   }
 
-  private var canReturnPromotedItem: Bool {
-    !busy && !dropdownShown && !waitingForDisplayInventory && !sessionSuspended
-      && NativeMenuBarController.returnPointerIsQuiet()
+  private func canReturnPromotedItem() async -> Bool {
+    var available: Bool { !busy && !dropdownShown && !waitingForDisplayInventory && !sessionSuspended }
+    guard available, await native.automaticReturnIsReady() else { return false }
+    return available
   }
 
   private func restoreAfterDismissal() async throws {
-    guard canReturnPromotedItem else { throw NativeMenuActionError.inputNotIdle }
+    guard await canReturnPromotedItem() else { throw NativeMenuActionError.inputNotIdle }
     modelLog.notice("interface closed; returning the promoted item")
     var outcome: Result<Void, Error>?
     runOperation(restoreSettingsFocus: false, revealOnFailure: false, deactivateApp: false,
       diagnosticContext: "selectedReturn") {
       do {
-        try await self.restoreActivation()
+        try await self.restoreActivation(.automatic)
         self.message = nil
         outcome = .success(())
       } catch {

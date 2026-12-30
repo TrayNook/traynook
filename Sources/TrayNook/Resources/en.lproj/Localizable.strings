@@ -70,13 +70,11 @@
 "Some apps did not respond. Items are revealed; retry when those apps respond." = "Some apps did not respond. Items are revealed; retry when those apps respond.";
 "Some apps did not respond. Items are revealed until a complete scan succeeds." = "Some apps did not respond. Items are revealed until a complete scan succeeds.";
 "System items and TrayNook's own items cannot be controlled." = "System items and TrayNook's own items cannot be controlled.";
-"The clipped item's native Accessibility action is unavailable. Free menu-bar space and try again." = "The clipped item's native Accessibility action is unavailable. Free menu-bar space and try again.";
 "The menu bar changed before the action. Try again." = "The menu bar changed before the action. Try again.";
 "The menu-bar geometry is unavailable." = "The menu-bar geometry is unavailable.";
 "The native action did not confirm a response. Check the app before trying again." = "The native action did not confirm a response. Check the app before trying again.";
 "The settings button occupies the first slot. Rows wrap earlier on narrow displays." = "The settings button occupies the first slot. Rows wrap earlier on narrow displays.";
 "There is not enough visible menu-bar space for TrayNook's controls. Temporarily quit a menu-bar app to free space, then choose Apply Saved Layout." = "There is not enough visible menu-bar space for TrayNook's controls. Temporarily quit a menu-bar app to free space, then choose Apply Saved Layout.";
-"This clipped item does not provide a native secondary action. Use Open, or free menu-bar space first." = "This clipped item does not provide a native secondary action. Use Open, or free menu-bar space first.";
 "This deletes saved placements and order. All items will be revealed. Privacy permissions, Launch at Login, update settings, and downloaded updates are unchanged." = "This deletes saved placements and order. All items will be revealed. Privacy permissions, Launch at Login, update settings, and downloaded updates are unchanged.";
 "This item cannot be reached safely at its reported position." = "This item cannot be reached safely at its reported position.";
 "This item is unavailable, ambiguous, or outside the visible menu bar. Reveal it manually and refresh." = "This item is unavailable, ambiguous, or outside the visible menu bar. Reveal it manually and refresh.";
@@ -209,3 +207,6 @@
 "Couldn’t open the menu. Try again." = "Couldn’t open the menu. Try again.";
 "Check the app before trying again." = "Check the app before trying again.";
 "Close the dropdown to return the icon." = "Close the dropdown to return the icon.";
+"Open Secondary Menu with Mouse" = "Open Secondary Menu with Mouse";
+"Open with Mouse" = "Open with Mouse";
+"This icon has no matching Accessibility action. Right-click it to open it with the mouse." = "This icon has no matching Accessibility action. Right-click it to open it with the mouse.";

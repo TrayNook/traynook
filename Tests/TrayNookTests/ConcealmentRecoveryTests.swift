@@ -453,7 +453,7 @@ struct ConcealmentRecoveryTests {
     var closed = 0
     model.closeDropdown = { [weak model] in closed += 1; model?.dropdownClosed() }
     model.showSettings = { Issue.record("The proxy opened Settings") }
-    model.activate(item, secondary: change == "budget")
+    model.activate(item, activation: change == "budget" ? .secondary : .primary)
     model.activate(item)
     #expect(model.busy && closed == 1)
     try await waitUntil { !model.busy }
@@ -581,6 +581,32 @@ struct ConcealmentRecoveryTests {
     }
     #expect(deliveries == (change == "mirror" ? 1 : 0))
     #expect(!model.canEdit)
+  }
+
+  @Test("The dropdown can recover its active row while another hidden app is unresponsive",
+    arguments: ["unchanged", "switched", "unassigned", "unknownSide", "noDivider", "revoked"])
+  func dropdownDuringHiddenTimeout(_ change: String) throws {
+    let fixture = Fixture(boundWindows: true)
+    defer { fixture.close() }
+    let model = fixture.model
+    if change != "unassigned" { model.layout.items.append(SavedItem(id: "example.slow", placement: .alwaysHidden)) }
+    let saved = model.layout
+    let item = try #require(model.dropdownItems.first)
+    if change != "unchanged" { model.native.onMenuBarRowChange?() }
+    let partial = TimeoutInventory.hiddenTimeout()
+    #expect(!model.acceptScanStatus(partial))
+    if change == "revoked" { model.permissionGranted = false }
+    let source = try #require(partial.items.first)
+    let inspection = NativeMenuBarController.Inspection(setupMessage: nil,
+      items: [source.observation.runtimeID: .init(behindBoundary: change == "unknownSide" ? nil : true,
+        isClipped: false, isVerifiedVisible: false)],
+      expandedBoundary: change == "noDivider" ? nil : TimeoutInventory.boundary)
+    try NativeMenuBarController.validateProxySelection(item, in: partial)
+    let verified = model.verifyDropdownRow(partial, inspection: inspection)
+    #expect(verified == ["unchanged", "switched"].contains(change))
+    if verified { #expect(model.canActivate(item)) }
+    #expect(model.concealed && !model.canApplyLayout && !model.canEdit)
+    #expect(model.layout == saved)
   }
 
   @Test("A retry cannot bypass permission, recovery, placement, or active-operation checks")
@@ -807,6 +833,43 @@ struct ConcealmentRecoveryTests {
     model.reveal()
     try await waitUntil { !model.busy }
     #expect(model.reapplyNotBefore == nil)
+  }
+
+  @Test("Cold startup can open a visible dropdown app while a timed-out peer is clipped on one display",
+    arguments: ["visible", "offscreen", "budget", "revoked"])
+  func dropdownDuringStartupTimeout(_ change: String) async throws {
+    let fixture = Fixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    model.items = []
+    model.scanComplete = false
+    model.concealed = false
+    let initial = TimeoutInventory.snapshot("mirrorHidden")
+    #expect(await model.acceptLatest(initial))
+    let item = try #require(model.dropdownItems.first)
+    #expect(model.canActivate(item) && !model.canApplyLayout && !model.canEdit)
+    var deliveries = 0
+    do {
+      _ = try await model.prepareActivation(item, prepare: { original, validate in
+        let fresh = switch change {
+        case "offscreen": TimeoutInventory.hiddenTimeout()
+        case "budget": TimeoutInventory.snapshot("budget")
+        case "revoked": TimeoutInventory.snapshot("denied")
+        default: TimeoutInventory.snapshot("mirrorHidden")
+        }
+        try validate(fresh)
+        return original
+      }, revalidate: { _ in Issue.record("A partial read must not be accepted for layout") })
+      try await AppModel.deliverActivationOnce(activate: { started in
+        started()
+        deliveries += 1
+      }, cleanupUndelivered: { Issue.record("A visible source needs no return") })
+    } catch NativeMenuActionError.inventoryUnavailable {
+      #expect(change != "visible")
+    }
+    #expect(deliveries == (change == "visible" ? 1 : 0))
+    #expect(!model.canApplyLayout && !model.canEdit && model.layout == saved)
   }
 
   @Test("Cold startup can restore healthy sources and retry just the recovered owner at the same window")

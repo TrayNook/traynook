@@ -144,6 +144,30 @@ final class NativeMenuInteraction {
     let visibleIDs: Set<UInt32>
     let panelIDs: Set<UInt32>
     let normalWindowIDs: Set<UInt32>
+
+    var hasUnknownWindow = false
+    var hasOnlyStatusItems: Bool { !hasUnknownWindow && panelIDs.isEmpty && normalWindowIDs.isEmpty }
+  }
+
+  // A transient popup may close over an editor, including a window already
+  // present before the click. Dismissal is still real, but a status-item
+  // drag can take keyboard focus from that window. Never inspect its contents.
+  static func allowsAutomaticReturn(of pid: Int32,
+    foreground: Int32? = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+    read: @MainActor (Int32) async -> WindowSnapshot? = { pid in await sharedWindows.read((pid, menuBarRows())) ?? nil }
+  ) async -> Bool {
+    guard let foreground else { return false }
+    guard foreground == pid else { return true }
+    return await read(pid)?.hasOnlyStatusItems == true
+  }
+
+  // The idle wait, AX rebind and event relay can all outlive the poll.
+  // Only a foreground owner needs a fresh window read at the press.
+  static func allowsReturnPress(of pid: Int32,
+    foreground: Int32? = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+    read: @MainActor (Int32) -> WindowSnapshot? = { snapshot(of: $0, rows: menuBarRows()) }) -> Bool {
+    guard let foreground else { return false }
+    return foreground != pid || read(pid)?.hasOnlyStatusItems == true
   }
 
   nonisolated static func windowSnapshot(in windows: [NSDictionary]?, owner pid: Int32,
@@ -152,21 +176,27 @@ final class NativeMenuInteraction {
     var visible: Set<UInt32> = []
     var panels: Set<UInt32> = []
     var normalWindows: Set<UInt32> = []
+    var unknown = false
     for window in windows {
       guard let owner = window.windowPID else { return nil }
       guard owner == pid else { continue }
       guard let id = window.windowID else { return nil }
       // Once observed, presence is independent of later window shape or level.
       visible.insert(id)
-      guard let layer = window.windowLayer, let frame = window.windowBounds,
-        isPanelWindow(frame: frame, layer: layer, menuBarRows: menuBarRows) else { continue }
+      guard let layer = window.windowLayer, let frame = window.windowBounds, ItemFrame(frame).isUsable,
+        layer != Int(CGWindowLevelForKey(.statusWindow)) || !menuBarRows.isEmpty else {
+        unknown = true
+        continue
+      }
+      guard isPanelWindow(frame: frame, layer: layer, menuBarRows: menuBarRows) else { continue }
       if layer == Int(CGWindowLevelForKey(.normalWindow)) {
         normalWindows.insert(id)
       } else {
         panels.insert(id)
       }
     }
-    return WindowSnapshot(visibleIDs: visible, panelIDs: panels, normalWindowIDs: normalWindows)
+    return WindowSnapshot(visibleIDs: visible, panelIDs: panels, normalWindowIDs: normalWindows,
+      hasUnknownWindow: unknown)
   }
 
   nonisolated static func isPanelWindow(frame: CGRect, layer: Int, menuBarRows: [CGRect]) -> Bool {

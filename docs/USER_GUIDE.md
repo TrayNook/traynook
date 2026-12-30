@@ -3,8 +3,18 @@
 [Install TrayNook](../README.md#install) · [Updates](#updates) · [Report a problem](#report-a-problem)
 
 Click the tray in your menu bar to open the dropdown. Click an app icon to
-open its usual menu. The icon may briefly reappear in the menu bar while
-its menu is open.
+open its menu or window. TrayNook asks the app to open it directly, keeping
+the pointer still and the hidden icon in place.
+
+Some hidden icons have a menu that opens outside the display. If the first
+command is **Show** or **Open** followed by the app’s exact name, TrayNook
+uses that command to bring the app forward.
+
+If an app doesn’t offer this action or its menu opens offscreen, right-click
+the icon and choose **Open with Mouse**. For a right-click menu, choose
+**Open Secondary Menu** when available or **Open Secondary Menu with Mouse**.
+The mouse commands can temporarily move the pointer and show the icon.
+TrayNook waits for you to finish using the app before hiding it again.
 
 <p align="center">
   <img src="../website/public/assets/native-ui/dropdown.png" width="400"

@@ -17,7 +17,6 @@ trap 'rm -rf "$check_dir"' EXIT
 source "$repo_dir/Scripts/native-check.sh"
 build_controller_check "$repo_dir/Sources/TrayNook/NativeMenuBarController.swift" \
   "$repo_dir/Sources/TrayNook/LayoutStore.swift" \
-  "$repo_dir/Sources/TrayNook/NativeMenuInteraction.swift" \
   "$repo_dir/Tests/Manual/FixtureInventory.swift" \
   "$repo_dir/Tests/Manual/NativeMovementCheck.swift" \
   -o "$check_dir/NativeMovementCheck"

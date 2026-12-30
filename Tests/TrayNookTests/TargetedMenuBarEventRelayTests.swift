@@ -197,8 +197,16 @@ struct TargetedMenuBarEventRelayTests {
     arguments: [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
       .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp])
   func quietBeforeReturn(_ event: CGEventType) {
-    #expect(!NativeMenuBarController.returnPointerIsQuiet { $0 == event ? 0.3 : 1 })
-    #expect(NativeMenuBarController.returnPointerIsQuiet { $0 == event ? 0.5 : 1 })
+    #expect(!NativeMenuBarController.returnInputIsQuiet { $0 == event ? 0.3 : 1 })
+    #expect(NativeMenuBarController.returnInputIsQuiet { $0 == event ? 0.5 : 1 })
+  }
+
+  @Test("An automatic return waits for both key press and release to settle",
+    arguments: [CGEventType.keyDown, .keyUp])
+  func quietAfterTyping(_ event: CGEventType) {
+    #expect(!NativeMenuBarController.returnInputIsQuiet { $0 == event ? 0.9 : 2 })
+    #expect(NativeMenuBarController.returnInputIsQuiet { $0 == event ? 1 : 2 })
+    #expect(NativeMenuBarController.returnInputIsQuiet(automatically: false) { $0 == event ? 0.9 : 2 })
   }
 
   @Test("Movement after a return event continues from the user's pointer during the relay wait",

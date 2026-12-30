@@ -71,6 +71,54 @@ struct NativeMenuInteractionTests {
     #expect(!ready)
   }
 
+  @Test("A focus check cannot return a superseded icon")
+  func replacedWhileCheckingFocus() async {
+    var pending = true
+    let ready = await MenuHandoff.waitForReturn(dismissed: true, isPending: { pending },
+      sample: { Issue.record("The menu already closed"); return .dismissed },
+      observing: { _ in }, ready: { pending = false; return true }, pause: {})
+    #expect(!ready)
+  }
+
+  @Test("Closing a popup over a foreground editor does not authorize an automatic drag",
+    arguments: [false, true])
+  func editorKeepsFocus(existing: Bool) async throws {
+    let editor = window(1, layer: .normalWindow)
+    let popup = window(2, layer: .popUpMenuWindow)
+    let start = ContinuousClock.now
+    var state = NativeMenuInteraction.DismissalState(windowsBefore: existing ? [1] : [])
+    #expect(try !dismissed(&state, windows: [editor, popup], at: start))
+    #expect(try !dismissed(&state, windows: [editor], at: start.advanced(by: .seconds(1))))
+    #expect(try dismissed(&state, windows: [editor], at: start.advanced(by: .seconds(2))))
+
+    let visible = try #require(NativeMenuInteraction.windowSnapshot(in: [editor as NSDictionary],
+      owner: 100, menuBarRows: []))
+    var tick = 0
+    let ready = await MenuHandoff.waitForReturn(dismissed: true, isPending: { tick < 5 },
+      sample: { Issue.record("The menu already closed"); return .unknown }, observing: { _ in },
+      ready: {
+        await NativeMenuInteraction.allowsAutomaticReturn(of: 100, foreground: tick < 4 ? 100 : 200,
+          read: { _ in visible })
+      }, now: { start.advanced(by: .seconds(tick * 30)) }, pause: { tick += 1 })
+    #expect(ready && tick == 4)
+    // The app regained focus while the selected icon was being rebound.
+    let pressAllowed = NativeMenuInteraction.allowsReturnPress(of: 100, foreground: 100, read: { _ in visible })
+    #expect(!pressAllowed)
+  }
+
+  @Test("An empty foreground app can return, while a panel or an uncertain read blocks the drag",
+    arguments: ["onlyIcon", "panel", "unknown", "noForeground", "background"])
+  func returnFocus(_ change: String) async {
+    let snapshot: NativeMenuInteraction.WindowSnapshot? = change == "unknown" ? nil :
+      .init(visibleIDs: [1], panelIDs: change == "onlyIcon" ? [] : [1], normalWindowIDs: [])
+    let foreground: Int32? = change == "noForeground" ? nil : (change == "background" ? 101 : 100)
+    let allowed = change == "onlyIcon" || change == "background"
+    #expect(await NativeMenuInteraction.allowsAutomaticReturn(of: 100, foreground: foreground,
+      read: { _ in snapshot }) == allowed)
+    #expect(NativeMenuInteraction.allowsReturnPress(of: 100, foreground: foreground,
+      read: { _ in snapshot }) == allowed)
+  }
+
   @Test("Custom status-level panels are observed without treating source icons as panels")
   func statusLevelPanels() {
     let layer = Int(CGWindowLevelForKey(.statusWindow))
@@ -191,6 +239,8 @@ struct NativeMenuInteractionTests {
     let malformed = try #require(NativeMenuInteraction.windowSnapshot(in: metadata([:]),
       owner: 100, menuBarRows: [row]))
     #expect(moved.panelIDs.isEmpty)
+    #expect(moved.hasOnlyStatusItems)
+    #expect(!malformed.hasOnlyStatusItems)
     #expect(moved.visibleIDs == [2])
     #expect(malformed.visibleIDs == [2])
 

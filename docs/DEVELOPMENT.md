@@ -125,6 +125,8 @@ Scripts/with-traynook-closed.swift Scripts/test-native-placement.sh
 ```
 
 The `--clipped` check fails if macOS does not actually clip the fixture.
+For an offscreen fixture, it also attaches a menu with a Show command
+and verifies that a primary press invokes it once without opening the menu.
 The `--reorder` check first moves one disposable source to the right and back
 with the other two fixed. It then reverses and restores the pair with the
 separator compact and expanded, including a cancellation while concealed.
@@ -163,7 +165,7 @@ your saved layout:
 ```sh
 Scripts/with-traynook-closed.swift Scripts/test-dropdown-ui.sh \
   --layout "$HOME/Library/Application Support/io.github.mahenzon.TrayNook.dev/layout.json" \
-  --invalid-positions "dist/TrayNook Dev.app"
+  --invalid-positions --require-still-pointer "dist/TrayNook Dev.app"
 ```
 
 The test copies placements into an isolated identity and adds disposable
@@ -181,11 +183,12 @@ toggles, Settings during handoff, and cleanup. Unit and smoke tests alone do not
 verify the native interaction. See the [release checklist](RELEASING.md#native-acceptance-checks)
 for what to record.
 
-The dropdown check requires the pointer to return within two points and each
-sampled excursion to last less than 150 ms. Add `--require-still-pointer`
-before the app path to fail on any sampled displacement beyond two points.
-Use this stricter option for diagnosis only. Brief movement can fall between
-samples. See [ADR 0009](adr/0009-hidden-pointer-sibling-keys-and-session-image-cache.md).
+With `--require-still-pointer`, either activation fails if the independent
+monitor samples a pointer displacement beyond two points. The selected
+fixture must keep the same hidden windows in the same positions, the other
+hidden icon must stay hidden, and the native menu must fit on a display.
+Brief motion can fall between samples. These checks cover dropdown clicks.
+The separate placement checks still use a Command-drag.
 
 ## Local settings
 

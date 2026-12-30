@@ -7,7 +7,7 @@ enum MenuHandoff {
   enum Sample { case unknown, open, dismissed }
 
   static func waitForReturn(dismissed: Bool, isPending: () -> Bool, sample: () async -> Sample,
-    observing: (Bool) -> Void, ready: () -> Bool,
+    observing: (Bool) -> Void, ready: @MainActor () async -> Bool,
     now: () -> ContinuousClock.Instant = { .now },
     pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(500)) }) async -> Bool {
     let observationLimit = now().advanced(by: .seconds(60))
@@ -30,7 +30,7 @@ enum MenuHandoff {
           observing(false)
         }
       }
-      if dismissed && ready() { return true }
+      if dismissed, await ready() { return !Task.isCancelled && isPending() }
     }
     return false
   }

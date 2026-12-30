@@ -14,6 +14,7 @@ build_controller_check() {
   build_check_core
   swiftc -swift-version 6 -parse-as-library -I "$check_dir" \
     "$check_dir/InventoryIdentityCore.o" "$controller" \
+    "$repo_dir/Sources/TrayNook/NativeMenuInteraction.swift" \
     "$repo_dir/Sources/TrayNook/WindowMetadataReader.swift" \
     "$repo_dir/Sources/TrayNook/DiagnosticHistory.swift" "$@"
 }

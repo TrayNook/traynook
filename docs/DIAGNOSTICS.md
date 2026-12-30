@@ -104,6 +104,12 @@ poll cannot change which process owns a hidden item. Run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter stagesHiddenProcessUntilAcceptance`
 to verify that a discarded scan preserves the binding.
 
+A failed layout scan can remove the compact separator. When TrayNook shows
+it again, it reattaches its saved position so macOS also restores the copy
+on the other display. A detached copy can grow in the wrong direction and
+leave every icon on that display visible. The boundary check in
+[Development](DEVELOPMENT.md) verifies each display across three cycles.
+
 When a hidden icon has a visible copy on another display, TrayNook requests
 one divider adjustment. If the same app replaces that window, relaunches or
 gains another visible copy, TrayNook waits for two consecutive observations
@@ -311,9 +317,39 @@ an owner responds again, TrayNook can retry just its saved hidden placement.
 Missing or ambiguous windows, expired scans, permission loss and exhausted
 scan budgets do not qualify. Check the saved-layout outcome separately.
 
+For a dropdown click, `protectedTimeouts: false` can still precede a successful
+`activation`. A hidden app that stops answering Accessibility has no visible
+placeholder. TrayNook checks that it already concealed that process, that each
+copy remains offscreen on a distinct row and that the active copy is behind
+the separator. The windows must match before and after the scan. These checks
+can also refresh the dropdown after a display switch.
+
+At startup, a timed-out app may have a clipped icon on one display and a
+visible copy on another. While layout recovery waits, the dropdown can open
+a responsive icon already visible on the active row without moving it.
+Neither path enables editing or applying the layout. The selected app must
+answer and pass the usual identity, visibility and delivery checks. Run
+`Scripts/test.sh --filter TimeoutInventoryTests` and include
+`dropdownDuringHiddenTimeout` and `dropdownDuringStartupTimeout` in the
+serial AppKit checks.
+
+For a hidden icon with an attached menu, TrayNook checks only the first
+entry. A primary press can invoke it if it is enabled, has no submenu and
+is titled exactly `Show <app name>` or `Open <app name>`. TrayNook rechecks
+the command before acting. This avoids opening a menu outside the display.
+
+Otherwise a dropdown click asks the selected icon for `AXPress`, or
+`AXShowMenu` if that is the only supported menu action. **Open Secondary
+Menu** requires `AXShowMenu`. TrayNook checks the same window, owner, frame,
+visibility and Accessibility element again just before dispatch. A hidden
+source stays hidden. There is no automatic mouse fallback, even if a menu
+holds the Accessibility call past its timeout. Run
+`Scripts/test.sh --filter 'openOwnerCommand|directActionSelection|hiddenActionBinding|recheckActionAfterWindowRead'`
+to check routing and identity changes.
+
 If a poll expires, a previously identified Dropdown item can still request
 activation. The native operation must verify fresh inventory, the selected
-identity and current geometry before promotion. If a read fails with
+identity and current geometry before acting. If a read fails with
 `inventoryUnavailable`, TrayNook can restart preparation twice, 80 ms apart,
 within the same three-second scan budget. A rejected selection, cancellation,
 or posted drag stops these retries. A change of active row is handled separately.
@@ -334,7 +370,7 @@ both display arrangements and the click after a slow poll, run
 `Scripts/test.sh --filter 'timeoutMirrors|TimeoutInventoryTests'` and
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'clickDuringSlowDiscovery|slowClickRevalidation|activationGates'`.
 
-When a Dropdown action needs a pointer click, moving the pointer can
+For **Open with Mouse** and **Open Secondary Menu with Mouse**, moving the pointer can
 change the item under it. Before pressing either button, TrayNook repeats
 the Accessibility hit test and checks the selected window alongside the
 launcher and separator. A missing, moved, hidden or replaced window stops
@@ -378,9 +414,17 @@ TrayNook never automatically repeats a click. Run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter deferredActivationStage`
 to check the recorded outcome without posting any input.
 
-After dismissal, automatic return waits for 500 ms without pointer movement,
-dragging, scrolling or a button release. The icon can stay visible while the
-user is moving the mouse. The native move still uses the system pointer.
+After a mouse command, closing a popup can leave an editor in front. While the selected app is
+frontmost and has a visible window or panel, TrayNook waits to return its
+icon. This includes windows that were open before activation. Closing the
+window or switching apps lets the return continue. TrayNook checks again
+before posting the mouse-down event, including on retries. It reads window
+metadata and input timing without reading text or recording keys.
+
+Automatic return also waits for one second after keyboard presses and
+releases, and for 500 ms after pointer movement, dragging, scrolling or a
+button release. Run `Scripts/test.sh --filter 'editorKeepsFocus|returnFocus|replacedWhileCheckingFocus|quietAfterTyping'`
+to check the handoff. The native move still uses the system pointer.
 TrayNook restores its position when each tagged event is delivered, before the
 next relay poll, and leaves a newer user position alone. For an offscreen
 drag below a wider display, macOS can clamp the pointer to the nearest

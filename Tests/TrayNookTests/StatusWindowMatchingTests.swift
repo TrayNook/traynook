@@ -11,6 +11,60 @@ import Testing
 struct StatusWindowMatchingTests {
   private let frame = ItemFrame(x: 1200, y: 6, width: 24, height: 24)
 
+  @Test("Only a complete Show or Open command for this app can replace a hidden menu press")
+  func openOwnerCommand() {
+    for name in ["Source", "Sample App", "Sample + Tools"] {
+      #expect(NativeMenuBarController.opensOwner("Show " + name, named: name))
+      #expect(NativeMenuBarController.opensOwner("Open " + name, named: name))
+      for title in ["", name, "Show", "Open…", "Show Another App", "Show " + name + " Settings",
+        "Open " + name + "…", "Hide " + name, "Quit " + name, "Open " + name + " at Login"] {
+        #expect(!NativeMenuBarController.opensOwner(title, named: name))
+      }
+    }
+    #expect(!NativeMenuBarController.opensOwner("Open ", named: ""))
+  }
+
+  @Test("Dropdown actions use only an advertised native action and never silently switch to mouse input")
+  func directActionSelection() {
+    typealias Activation = NativeMenuBarController.Activation
+    let both = ["AXShowMenu", "AXPress"]
+    #expect(Activation.primary.action(in: both) == "AXPress")
+    #expect(Activation.primary.action(in: ["AXShowMenu"]) == "AXShowMenu")
+    #expect(Activation.secondary.action(in: both) == "AXShowMenu")
+    #expect(Activation.secondary.action(in: ["AXPress"]) == nil)
+    for mode in [Activation.primary, .secondary] {
+      #expect(!mode.usesMouse)
+      #expect(mode.action(in: ["AXRaise"]) == nil)
+    }
+    for mode in [Activation.mouse, .secondaryMouse] {
+      #expect(mode.usesMouse && mode.action(in: both) == nil)
+    }
+  }
+
+  @Test("Only the selected hidden item behind our divider can use its in-place binding",
+    arguments: ["single", "siblings", "wrongSibling", "notConcealed", "newProcess", "newWindow",
+      "visible", "wrongSide", "anotherRow", "unbound"])
+  func hiddenActionBinding(_ change: String) throws {
+    let hidden = ItemFrame(x: -1050, y: 6, width: 24, height: 24)
+    let source = item(frame: hidden, identifier: "main", visible: false)
+    let sibling = RawSourceItemObservation(runtimeID: "100:1", processIdentifier: 100,
+      bundleIdentifier: "example.source", applicationName: nil, role: "AXMenuBarItem",
+      frame: ItemFrame(x: -1080, y: 6, width: 24, height: 24), actions: ["AXPress"],
+      metadata: LiveAccessibilityMetadata(identifierCandidate: "other"),
+      observedOrder: 1, isOnscreen: false, statusWindowIdentifier: 12)
+    let group = change == "siblings" || change == "wrongSibling"
+    let items = IdentityAssessor().classify(group ? [source, sibling] : [source])
+    let key = try #require(items[change == "wrongSibling" ? 1 : 0].identity.persistentKey)
+    let owners: [String: Int32] = change == "notConcealed" ? [:] : [key: change == "newProcess" ? 200 : 100]
+    let target = window(id: change == "newWindow" ? 11 : (change == "unbound" ? 0 : 10),
+      frame: hidden, isOnscreen: change == "visible")
+    let allowed = NativeMenuBarController.canActivateInPlace(items[0], window: target, concealedSources: owners,
+      boundary: ItemFrame(x: change == "wrongSide" ? -1200 : -1010, y: 6, width: 2050, height: 24),
+      safeFrame: ItemFrame(x: 0, y: change == "anotherRow" ? -900 : 0, width: 1728, height: 37),
+      display: ItemFrame(x: 0, y: 0, width: 1728, height: 1117))
+    #expect(allowed == (change == "single" || change == "siblings"))
+  }
+
   @Test("Missing optional capture geometry returns no window for app-icon fallback")
   func unavailableCaptureReturnsNil() {
     let source = item()
@@ -118,11 +172,12 @@ struct StatusWindowMatchingTests {
     }
   }
 
-  @Test("An AX action needs the same live element after the window read",
-    arguments: ["stable", "detached", "moved", "renamed", "unreadable", "hidden", "ambiguous", "replaced"])
-  func recheckActionAfterWindowRead(_ change: String) async throws {
-    let source = item(identifier: "main")
-    let expected = window()
+  @Test("An AX action needs the same live element, visibility and native window after the window read",
+    arguments: ["stable", "detached", "moved", "renamed", "unreadable", "visibility", "ambiguous", "replaced",
+      "shifted", "owner"], [true, false])
+  func recheckActionAfterWindowRead(_ change: String, visible: Bool) async throws {
+    let source = item(identifier: "main", visible: visible)
+    let expected = window(isOnscreen: visible)
     // Opaque references only. No AX request or action is sent to either element.
     let original = AXUIElementCreateApplication(getpid())
     let other = AXUIElementCreateSystemWide()
@@ -130,12 +185,15 @@ struct StatusWindowMatchingTests {
     do {
       try await AppModel.deliverActivationOnce(activate: { started in
         let current = try NativeMenuBarController.revalidateActionTarget(source,
-          target: original, window: expected.binding, readWindows: {
+          target: original, window: expected, readWindows: {
             windowRead = true
             switch change {
-            case "hidden": return [window(isOnscreen: false)]
-            case "ambiguous": return [expected, window(id: 11)]
-            case "replaced": return [window(id: 11)]
+            case "visibility": return [window(isOnscreen: !visible)]
+            case "ambiguous": return [expected, window(id: 11, isOnscreen: visible)]
+            case "replaced": return [window(id: 11, isOnscreen: visible)]
+            case "shifted": return [window(frame: ItemFrame(x: frame.x + 1, y: frame.y, width: 24, height: 24),
+              isOnscreen: visible)]
+            case "owner": return [window(pid: 200, isOnscreen: visible)]
             default: return [expected]
             }
           }, rebind: {
@@ -146,7 +204,7 @@ struct StatusWindowMatchingTests {
             return (change == "detached" ? other : original, change == "moved" ? moved : frame,
               change == "renamed" ? "sibling" : "main")
           })
-        #expect(current?.binding == expected.binding)
+        #expect(current.binding == expected.binding)
         started()
         sent += 1
       }, cleanupUndelivered: { cleanups += 1 })
@@ -154,7 +212,7 @@ struct StatusWindowMatchingTests {
       #expect(change != "stable")
     }
     #expect(windowRead)
-    #expect(rebound == !["hidden", "ambiguous", "replaced"].contains(change))
+    #expect(rebound == !["visibility", "ambiguous", "replaced", "shifted", "owner"].contains(change))
     #expect(sent == (change == "stable" ? 1 : 0))
     #expect(cleanups == (change == "stable" ? 0 : 1))
   }
@@ -207,7 +265,11 @@ struct StatusWindowMatchingTests {
     let bounds = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
     let current = WindowMetadata(id: 10, pid: 100, frame: bounds, isVisible: true)
     let control = WindowMetadata(id: 20, pid: 150, frame: bounds.offsetBy(dx: 30, dy: 0), isVisible: true)
-    #expect(NativeMenuBarController.pointerWindowMatches(target, in: [control, current]))
+    #expect(NativeMenuBarController.actionWindowMatches(target, in: [control, current]))
+    let hidden = window(isOnscreen: false)
+    let hiddenMetadata = WindowMetadata(id: 10, pid: 100, frame: bounds, isVisible: false)
+    #expect(NativeMenuBarController.actionWindowMatches(hidden, in: [control, hiddenMetadata]))
+    #expect(!NativeMenuBarController.actionWindowMatches(hidden, in: [control, current]))
     let invalid: [[WindowMetadata]] = [
       [], [control], [current, current],
       [.init(id: 11, pid: 100, frame: bounds, isVisible: true)],
@@ -216,16 +278,17 @@ struct StatusWindowMatchingTests {
       [.init(id: 10, pid: 100, frame: bounds, isVisible: false)],
     ]
     for metadata in invalid {
-      #expect(!NativeMenuBarController.pointerWindowMatches(target, in: metadata))
+      #expect(!NativeMenuBarController.actionWindowMatches(target, in: metadata))
     }
   }
 
-  private func item(frame: ItemFrame? = ItemFrame(x: 1200, y: 6, width: 24, height: 24), identifier: String? = nil)
+  private func item(frame: ItemFrame? = ItemFrame(x: 1200, y: 6, width: 24, height: 24), identifier: String? = nil,
+    visible: Bool = true)
     -> RawSourceItemObservation {
     RawSourceItemObservation(runtimeID: "100:0", processIdentifier: 100,
       bundleIdentifier: "example.source", applicationName: "Source", role: "AXMenuBarItem",
       frame: frame, actions: ["AXPress"], metadata: LiveAccessibilityMetadata(identifierCandidate: identifier),
-      observedOrder: 0, isOnscreen: true, statusWindowIdentifier: 10)
+      observedOrder: 0, isOnscreen: visible, statusWindowIdentifier: 10)
   }
 
   private func window(id: UInt32 = 10, pid: Int32 = 100, bundle: String = "example.source",

@@ -52,9 +52,17 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     }
     Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let self,
-          (try? String(contentsOf: self.controlURL, encoding: .utf8)) == "clip" else { return }
+        guard let self, let command = try? String(contentsOf: self.controlURL, encoding: .utf8) else { return }
         try? FileManager.default.removeItem(at: self.controlURL)
+        if command == "attach", let name = NSRunningApplication.current.localizedName {
+          let menu = NSMenu()
+          menu.delegate = self
+          menu.addItem(withTitle: "Show " + name, action: #selector(self.showFixture), keyEquivalent: "").target = self
+          self.fixtureItem?.menu = menu
+          self.append("attached")
+          return
+        }
+        guard command == "clip" else { return }
         let width = NSScreen.main?.auxiliaryTopRightArea?.width ?? NSScreen.main?.frame.width ?? 800
         self.fixtureItem?.isVisible = false
         UserDefaults.standard.set(width + 100, forKey: "NSStatusItem Preferred Position Fixture")
@@ -96,7 +104,12 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
   }
 
-  func menuWillOpen(_ menu: NSMenu) { append("menu") }
+  @objc private func showFixture() { append("show") }
+
+  func menuWillOpen(_ menu: NSMenu) {
+    append("menu")
+    if menu === fixtureItem?.menu { menu.cancelTracking() }
+  }
 
   private func append(_ message: String) {
     let previous = (try? String(contentsOf: eventsURL, encoding: .utf8)) ?? ""
@@ -235,13 +248,31 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("Could not verify the clipped fixture window and idle pointer before activation.")
         }
         try await checkActivation(target, native: native, secondary: false)
-        if native.hasPendingActivation { try await native.restoreActivation() }
-        guard !native.hasPendingActivation, native.isConcealed == !hidden.isEmpty,
+        guard native.isConcealed == !hidden.isEmpty,
           WindowMetadata.read(ids: [id]) == [original] else {
-          throw CheckFailure("The clipped fixture did not return to its original slot.")
+          throw CheckFailure("The clipped fixture changed slots during activation.")
         }
         try checkPointerReturn(to: pointer)
-        print("PASS: clipped fixture AXPress, native menu dismissal, original slot and pointer restored")
+        print("PASS: clipped fixture AXPress and native menu dismissal preserved slot and pointer")
+        if target.observation.isOnscreen == false {
+          // A permanently attached NSMenu can anchor outside every display.
+          // Verify one Show command without opening the menu or moving the icon.
+          try "".write(to: eventsURL, atomically: true, encoding: .utf8)
+          try "attach".write(to: controlURL, atomically: true, encoding: .utf8)
+          for _ in 0..<20 {
+            if try String(contentsOf: eventsURL, encoding: .utf8) == "attached\n" { break }
+            try await Task.sleep(for: .milliseconds(50))
+          }
+          guard try String(contentsOf: eventsURL, encoding: .utf8) == "attached\n"
+          else { throw CheckFailure("The fixture failed to attach its menu.") }
+          try await native.activate(target, activation: .primary)
+          try await Task.sleep(for: .milliseconds(200))
+          guard try String(contentsOf: eventsURL, encoding: .utf8) == "attached\nshow\n",
+            !native.hasPendingActivation, WindowMetadata.read(ids: [id]) == [original]
+          else { throw CheckFailure("Expected one Show command and no offscreen menu or promotion.") }
+          try checkPointerReturn(to: pointer)
+          print("PASS: the hidden fixture received one Show command without opening its attached menu")
+        }
       }
       print("NATIVE_MOVEMENT_CHECK_PASSED")
       return 0
@@ -629,10 +660,13 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     try "".write(to: eventsURL, atomically: true, encoding: .utf8)
     let observer = await NativeMenuInteraction(processIdentifier: source.observation.processIdentifier)
     defer { observer?.cancel() }
-    do { try await native.activate(source, secondary: secondary) }
+    do { try await native.activate(source, activation: secondary ? .secondaryMouse : .primary) }
     catch NativeMenuActionError.responseTimedOut {
       // AX menus can hold the synchronous response until dismissal. Observe
       // delivery and closure without issuing the action a second time.
+    }
+    guard !native.hasPendingActivation else {
+      throw CheckFailure("The fixture was unexpectedly promoted for a direct action.")
     }
     guard await observer?.waitForDismissal() == true else {
       throw CheckFailure("The fixture's native menu dismissal was not observed.")

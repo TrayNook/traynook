@@ -251,8 +251,9 @@ final class NativeMenuBarController: NSObject {
   ) { deadline in
     guard let budget = scanBudget(until: deadline) else { return .expired }
     let snapshot = AccessibilityInventoryScanner(scanBudgetSeconds: budget).scan(promptForPermission: false)
-    // Protected placeholders require a second, identical sample of the entire row.
-    let stable = snapshot.layoutReadiness != .protectedTimeouts
+    // Both visible placeholders and concealed owners without AX items need
+    // a second, identical sample of every source window, including mirrors.
+    let stable = snapshot.timedOutOwners == nil
       || AccessibilityInventoryScanner.sourceStatusSnapshot() == snapshot.statusWindows
     return .sample(snapshot, stable: stable)
   }
@@ -628,9 +629,17 @@ final class NativeMenuBarController: NSObject {
     let position = !force ? saved.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? fallback : fallback
     item.isVisible = false
     UserDefaults.standard.set(position, forKey: key)
-    item.autosaveName = name
+    attachPosition(of: item, name: name)
     item.isVisible = visible
     UserDefaults.standard.set(position, forKey: key)
+  }
+
+  // After hiding a compact divider, AppKit can leave the other display's
+  // copy detached. It then grows to the right without pushing icons away.
+  // Reattach the saved slot while hidden, before showing either copy.
+  private static func attachPosition(of item: NSStatusItem, name: String) {
+    if item.autosaveName == name { item.autosaveName = nil }
+    item.autosaveName = name
   }
 
   private static func setVisiblePreservingPosition(_ item: NSStatusItem, visible: Bool) {
@@ -638,6 +647,7 @@ final class NativeMenuBarController: NSObject {
     guard let name = item.autosaveName else { item.isVisible = visible; return }
     let key = preferredPositionKey(name)
     let position = UserDefaults.standard.object(forKey: key)
+    if visible { attachPosition(of: item, name: name) }
     item.isVisible = visible
     if let position { UserDefaults.standard.set(position, forKey: key) }
   }
@@ -1787,8 +1797,78 @@ final class NativeMenuBarController: NSObject {
     else { throw NativeMenuActionError.inventoryUnavailable }
   }
 
-  func prepareActivation(_ original: ClassifiedSourceItem) async throws -> ClassifiedSourceItem {
-    try await prepareActivation(original) { try Self.validateProxySelection(original, in: $0) }
+  /// A concealed singleton can stop answering AX indefinitely. Account for
+  /// its windows as obstacles only, never as sources or return anchors.
+  static func coversDropdownTimeouts(_ snapshot: InventorySnapshot, concealedSources: [String: Int32],
+    displays: [CGRect], selecting item: ClassifiedSourceItem? = nil) -> Bool {
+    guard snapshot.isFresh() else { return false }
+    if let item, snapshot.timedOutOwners?.contains(where: {
+      $0.processIdentifier == item.observation.processIdentifier || $0.bundleIdentifier == item.observation.bundleIdentifier
+    }) == true { return false }
+    return snapshot.coversTimeouts { bundle, pid, windows in
+      guard !bundle.hasPrefix("com.apple."), concealedSources[bundle] == pid,
+        Set(windows.map(\.frame.y)).count == windows.count else { return false }
+      return windows.allSatisfy { window in
+        let frame = window.frame
+        return frame.width == windows.first?.frame.width && outsideAllDisplays(frame, displays: displays)
+          && displays.only(where: { $0.minY == frame.y && frame.maxX <= $0.minX }) != nil
+      }
+    }
+  }
+
+  func coversDropdownTimeouts(_ snapshot: InventorySnapshot, selecting item: ClassifiedSourceItem? = nil) -> Bool {
+    if !isConcealed {
+      guard let item else { return false }
+      return Self.canOpenWithoutMoving(item, in: snapshot)
+    }
+    return Self.coversDropdownTimeouts(snapshot, concealedSources: concealedSourcePIDs,
+      displays: Self.displayBounds, selecting: item)
+  }
+
+  /// On launch an unrelated owner can be clipped on one display and
+  /// visible on another. Only an already visible, uniquely bound source
+  /// can open while layout recovery waits. This cannot authorize a drag.
+  static func canOpenWithoutMoving(_ original: ClassifiedSourceItem, in snapshot: InventorySnapshot) -> Bool {
+    guard snapshot.isFresh(), let failures = snapshot.measuredTimeouts,
+      let key = original.identity.persistentKey,
+      let item = snapshot.items.only(where: { $0.identity.persistentKey == key }),
+      preservesProxySelection(original: original, current: item), item.manageability != .protected,
+      item.observation.role == "AXMenuBarItem", item.observation.isOnscreen == true,
+      let id = item.observation.statusWindowIdentifier, let frame = item.observation.frame,
+      let window = snapshot.statusWindows?.only(where: { $0.windowIdentifier == id }),
+      window.processIdentifier == item.observation.processIdentifier, window.isOnscreen,
+      selectedReturnFrameMatches(frame, window: window.frame) else { return false }
+    return failures.allSatisfy { $0.processIdentifier != item.observation.processIdentifier
+      && $0.bundleIdentifier != item.observation.bundleIdentifier }
+  }
+
+  enum Activation {
+    case primary, secondary, mouse, secondaryMouse
+
+    var usesMouse: Bool { self == .mouse || self == .secondaryMouse }
+
+    func action(in actions: [String]) -> String? {
+      if self == .primary && actions.contains(kAXPressAction as String) { return kAXPressAction as String }
+      if !usesMouse && actions.contains(kAXShowMenuAction as String) { return kAXShowMenuAction as String }
+      return nil
+    }
+  }
+
+  /// Carry the verified row and window through menu observation setup.
+  /// A later read can veto the action, never switch it to a mouse click.
+  struct PreparedActivation {
+    fileprivate let item: ClassifiedSourceItem
+    fileprivate let token: Int
+    fileprivate let route: Route
+
+    fileprivate enum Route {
+      case accessibility(String, MenuBarEnvironment, StatusWindow)
+      case mouse(secondary: Bool)
+    }
+  }
+
+  func prepareActivation(_ original: ClassifiedSourceItem, activation: Activation) async throws -> PreparedActivation {
+    try await prepareActivation(original, activation: activation) { try Self.validateProxySelection(original, in: $0) }
   }
 
   // An unrelated app can miss an AX query or disappear from one owner lookup.
@@ -1811,11 +1891,9 @@ final class NativeMenuBarController: NSObject {
     throw NativeMenuActionError.inventoryUnavailable
   }
 
-  /// Promote just this source while the separator remains expanded. A return
-  /// record is retained until its original slot or a safe fallback is verified.
-  func prepareActivation(_ original: ClassifiedSourceItem,
-    validateInventory: @MainActor (InventorySnapshot) throws -> Void) async throws -> ClassifiedSourceItem {
-    guard !isBusy, pendingActivation == nil else {
+  func prepareActivation(_ original: ClassifiedSourceItem, activation: Activation,
+    validateInventory: @MainActor (InventorySnapshot) throws -> Void) async throws -> PreparedActivation {
+    guard !isBusy, !activation.usesMouse || pendingActivation == nil else {
       throw MenuBarFailure(L("Finish the current item interaction before opening another item."))
     }
     isBusy = true
@@ -1836,10 +1914,10 @@ final class NativeMenuBarController: NSObject {
     var rejectedSelection = false
     let result = try await Self.retryBeforePromotion(until: deadline, canRetry: {
       !rejectedSelection && self.generation == token && self.targetedDragRevision == revision
-        && self.pendingActivation == nil
+        && (!activation.usesMouse || self.pendingActivation == nil)
     }) {
       try self.checkOperation(token)
-      return try await self.prepareSelection(original, token: token, deadline: deadline) { snapshot in
+      return try await self.prepareSelection(original, activation: activation, token: token, deadline: deadline) { snapshot in
         do { try validateInventory(snapshot) }
         catch { rejectedSelection = true; throw error }
       }
@@ -1848,11 +1926,28 @@ final class NativeMenuBarController: NSObject {
     return result
   }
 
-  private func prepareSelection(_ original: ClassifiedSourceItem, token: Int,
+  private func prepareSelection(_ original: ClassifiedSourceItem, activation: Activation, token: Int,
     deadline: ContinuousClock.Instant, validateInventory: (InventorySnapshot) throws -> Void)
-    async throws -> ClassifiedSourceItem {
+    async throws -> PreparedActivation {
     var prepared = try await stableTarget(original, token: token,
-      allowingClipped: true, allowingConcealed: true, deadline: deadline)
+      allowingClipped: true, allowingConcealed: true, forActivation: true, deadline: deadline)
+    if !activation.usesMouse {
+      try validateInventory(prepared.snapshot)
+      try checkOperation(token)
+      let item = prepared.item
+      let source = item.observation
+      guard let action = activation.action(in: source.actions) else {
+        throw MenuBarFailure(L("This icon has no matching Accessibility action. Right-click it to open it with the mouse."))
+      }
+      let live = statusWindows()
+      guard let window = Self.matchingStatusWindow(for: source, in: live),
+        Self.promotionSourceStillMatches(window.binding, item: item, before: prepared.windowsBeforeScan, live: live),
+        Self.canActivateInPlace(item, window: window, concealedSources: isConcealed ? concealedSourcePIDs : [:],
+          boundary: prepared.environment.boundary, safeFrame: prepared.environment.safeFrame,
+          display: prepared.environment.displayFrame, occlusion: prepared.environment.occlusionFrame)
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      return PreparedActivation(item: item, token: token, route: .accessibility(action, prepared.environment, window))
+    }
     var alreadyVisible: Bool {
       prepared.environment.safeFrame.contains(prepared.item.observation.frame!)
         && prepared.item.observation.isOnscreen != false
@@ -1861,10 +1956,34 @@ final class NativeMenuBarController: NSObject {
       try await waitForIdleInput(token: token)
       // An actual input wait can outlive the snapshot used for capacity checks.
       prepared = try await stableTarget(original, token: token,
-        allowingClipped: true, allowingConcealed: true, deadline: deadline)
+        allowingClipped: true, allowingConcealed: true, forActivation: true, deadline: deadline)
     }
     try validateInventory(prepared.snapshot)
-    if alreadyVisible { return prepared.item }
+    let route = PreparedActivation.Route.mouse(secondary: activation == .secondaryMouse)
+    if alreadyVisible { return PreparedActivation(item: prepared.item, token: token, route: route) }
+    let moved = try await promote(prepared, token: token, deadline: deadline)
+    return PreparedActivation(item: moved, token: token, route: route)
+  }
+
+  static func canActivateInPlace(_ item: ClassifiedSourceItem, window: StatusWindow,
+    concealedSources: [String: Int32], boundary: ItemFrame, safeFrame: ItemFrame,
+    display: ItemFrame, occlusion: ItemFrame? = nil) -> Bool {
+    let source = item.observation
+    guard let key = item.identity.persistentKey, item.manageability != .protected,
+      source.role == kAXMenuBarItemRole as String, let frame = source.frame, frame.isUsable,
+      window.binding.id > 0, window.binding.id == source.statusWindowIdentifier,
+      window.binding.pid == source.processIdentifier, window.binding.bundle == source.bundleIdentifier,
+      window.isOnscreen == source.isOnscreen, selectedReturnFrameMatches(frame, window: window.frame),
+      isStatusWindowOnRow(window.frame, row: safeFrame) else { return false }
+    if window.isOnscreen && safeFrame.contains(frame) { return true }
+    if isClipped(source, boundary: boundary, displayFrame: display, occlusionFrame: occlusion) { return true }
+    return !window.isOnscreen && concealedSources[key] == source.processIdentifier
+      && hiddenSide(frame, boundary: boundary) == true && hiddenSide(window.frame, boundary: boundary) == true
+  }
+
+  /// Only an explicit mouse action needs a visible target and a return slot.
+  private func promote(_ prepared: StableTarget, token: Int, deadline: ContinuousClock.Instant)
+    async throws -> ClassifiedSourceItem {
     let source = prepared.item.observation
     let environment = prepared.environment
     let sourceFrame = source.frame!
@@ -1986,13 +2105,13 @@ final class NativeMenuBarController: NSObject {
     }
   }
 
-  /// Deliver one action to the prepared, visible source. Never reveal the
-  /// section and never retry an AX action with uncertain delivery.
-  func activatePrepared(_ prepared: ClassifiedSourceItem, secondary: Bool,
+  /// Deliver exactly one action. A native menu can hold AXPress past its timeout.
+  func activatePrepared(_ selection: PreparedActivation,
     deliveryStarted: @MainActor () -> Void = {}) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
+    let prepared = selection.item
     let original = prepared.observation
-    if let pendingActivation {
+    if case .mouse = selection.route, let pendingActivation {
       guard pendingActivation.source.observation.processIdentifier == original.processIdentifier,
         pendingActivation.source.identity.persistentKey == prepared.identity.persistentKey else {
         throw MenuBarFailure(L("Finish the current item interaction before opening another item."))
@@ -2005,30 +2124,19 @@ final class NativeMenuBarController: NSObject {
         Self.setVisiblePreservingPosition(separator, visible: false)
       }
     }
-    let token = generation
-    let useAX = Self.offersAccessibilityAction(original, secondary: secondary)
-    try await waitForIdleInput(token: token, checkingPointer: !useAX)
-    if useAX {
-      try checkOperation(token)
-      let environment = try checkedEnvironment(allowingExpanded: true)
-      guard let bundle = original.bundleIdentifier, !bundle.hasPrefix("com.apple."),
-        original.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-        let frame = original.frame, frame.isUsable, environment.safeFrame.contains(frame),
-        original.isOnscreen != false else {
-        throw MenuBarFailure(L("The selected item is not safely visible. Other hidden items remain hidden."))
-      }
-      let window = try statusWindow(for: original, requiringOnscreen: true)
-      if let pendingActivation, window.id != pendingActivation.sourceWindow.id {
-        throw MenuBarFailure(L("The item's native window changed. Other hidden items remain hidden."))
-      }
-      // Preparation already checked the full inventory. Rebind this exact AX
-      // source, frame and action immediately before delivery instead of scanning
-      // every other application twice again.
-      try await performAccessibilityAction(original, secondary: secondary, token: token,
+    let token = selection.token
+    let secondary: Bool
+    switch selection.route {
+    case .accessibility(let action, let environment, let window):
+      try await waitForIdleInput(token: token, checkingPointer: false)
+      try await performAccessibilityAction(original, action: action, token: token,
         environment: environment, window: window, deliveryStarted: deliveryStarted)
       return
+    case .mouse(let right):
+      secondary = right
+      try await waitForIdleInput(token: token)
     }
-    let stable = try await stableTarget(prepared, token: token, allowingConcealed: true)
+    let stable = try await stableTarget(prepared, token: token, allowingConcealed: true, forActivation: true)
     // A visible proxy has no pending return record to pin its pointer target.
     guard let selected = original.statusWindowIdentifier,
       stable.item.observation.statusWindowIdentifier == selected
@@ -2072,10 +2180,20 @@ final class NativeMenuBarController: NSObject {
     return target
   }
 
+  enum ReturnReason { case automatic, beforeNextActivation, explicit }
+
+  func automaticReturnIsReady() async -> Bool {
+    guard let pending = pendingActivation else { return true }
+    guard Self.returnInputIsQuiet(),
+      await NativeMenuInteraction.allowsAutomaticReturn(of: pending.sourceWindow.pid)
+    else { return false }
+    return !Task.isCancelled && pendingActivation?.operationID == pending.operationID
+  }
+
   /// Only a verified placement acknowledges an interrupted promotion. Losing
   /// its window or dropping an obsolete pending record is not a return.
   @discardableResult
-  func restoreActivation(beforeNextActivation: Bool = false) async throws -> UUID? {
+  func restoreActivation(_ trigger: ReturnReason = .explicit) async throws -> UUID? {
     guard let original = pendingActivation else { return nil }
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     lastSelectedReturnRefusal = nil
@@ -2119,7 +2237,7 @@ final class NativeMenuBarController: NSObject {
         let environment = target.environment
         // A previous return can miss its exact gap but still put the icon
         // away. Do not drag it again just to open the next dropdown item.
-        if beforeNextActivation && target.safelyHidden {
+        if trigger == .beforeNextActivation && target.safelyHidden {
           pendingActivation = nil
           outcome = .completed; reason = nil
           return nil
@@ -2193,7 +2311,8 @@ final class NativeMenuBarController: NSObject {
           try await Self.moveSelectedReturn(from: environment, waitForIdle: {
             stage = .operationState
             try await self.waitForIdleInput(token: token)
-            guard Self.returnPointerIsQuiet() else { throw NativeMenuActionError.inputNotIdle }
+            guard Self.returnInputIsQuiet(automatically: trigger == .automatic)
+            else { throw NativeMenuActionError.inputNotIdle }
           }, revalidate: {
             if pending.sourceWindow != original.sourceWindow {
               stage = .windowBindings
@@ -2226,13 +2345,17 @@ final class NativeMenuBarController: NSObject {
             try await self.moveTargeted(source: pending.sourceWindow, anchor: anchor,
               fallback: fallback, token: token,
               rightEdgeInHiddenSection: returningAfterNeighbor ? pending.alternateReturn?.hidden : nil,
+              allowPress: {
+                trigger != .automatic || (Self.returnInputIsQuiet()
+                  && NativeMenuInteraction.allowsReturnPress(of: pending.sourceWindow.pid))
+              },
               alreadyRestored: restored(in:))
           })
         }, pause: {
           stage = .operationState
           try await self.pause(0.02, token: token)
         }, confirmHidden: {
-          guard beforeNextActivation && self.isConcealed else { return false }
+          guard trigger == .beforeNextActivation && self.isConcealed else { return false }
           let settled = try await self.stableRestorationTarget(pending.source, binding: pending.sourceWindow,
             token: token, markStage: { stage = $0 })
           stage = .returnPosition
@@ -2790,6 +2913,7 @@ final class NativeMenuBarController: NSObject {
     reordering: Bool = false, hiding: StableTarget? = nil, requireSingleWindow: Bool = false,
     offscreenReturn: (StableTarget, ItemFrame)? = nil,
     validatePromotion: (([StatusWindow]) -> Bool)? = nil,
+    allowPress: @escaping () -> Bool = { true },
     alreadyRestored: (([StatusWindow]) throws -> Bool)? = nil) async throws {
     try checkOperation(token)
     try requireIdleInput()
@@ -2800,6 +2924,7 @@ final class NativeMenuBarController: NSObject {
     // the same row the relay will validate before pressing. The caller still
     // requires two matching reads before clearing the pending return.
     if try alreadyRestored?(windows) == true { return }
+    guard allowPress() else { throw NativeMenuActionError.inputNotIdle }
     let original = try statusWindowFrame(source, in: windows)
     let displays = Self.displayBounds
     if let (target, origin) = offscreenReturn {
@@ -2873,7 +2998,9 @@ final class NativeMenuBarController: NSObject {
       parked = true
     }
     try await sendTargeted(down, pid: source.pid, token: token, from: pointer,
-      to: expectedPointer(at: downPoint), validate: { stillMatches(self, anchor, frame: destination, pressing: true) },
+      to: expectedPointer(at: downPoint), validate: {
+        stillMatches(self, anchor, frame: destination, pressing: true) && allowPress()
+      },
       onPosting: {
         self.targetedDragRevision &+= 1
         self.pendingRelease = recoveryUp
@@ -3147,23 +3274,18 @@ final class NativeMenuBarController: NSObject {
     return nil
   }
 
-  func activate(_ item: ClassifiedSourceItem, secondary: Bool) async throws {
-    let prepared = try await prepareActivation(item)
-    try await activatePrepared(prepared, secondary: secondary)
+  func activate(_ item: ClassifiedSourceItem, activation: Activation) async throws {
+    let prepared = try await prepareActivation(item, activation: activation)
+    try await activatePrepared(prepared)
   }
 
   /// Readiness is checked before preparation changes the visible menu bar.
-  func waitForActivationReadiness(_ item: ClassifiedSourceItem, secondary: Bool) async throws {
+  func waitForActivationReadiness(_ activation: Activation) async throws {
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     let token = generation
     try checkOperation(token)
-    try await waitForIdleInput(token: token,
-      checkingPointer: !Self.offersAccessibilityAction(item.observation, secondary: secondary))
+    try await waitForIdleInput(token: token, checkingPointer: activation.usesMouse)
     try checkOperation(token)
-  }
-
-  private static func offersAccessibilityAction(_ item: RawSourceItemObservation, secondary: Bool) -> Bool {
-    item.actions.contains(secondary ? kAXShowMenuAction as String : kAXPressAction as String)
   }
 
   func move(_ original: ClassifiedSourceItem, toHidden: Bool) async throws {
@@ -3225,7 +3347,7 @@ final class NativeMenuBarController: NSObject {
 
   private func stableTarget(_ original: ClassifiedSourceItem, token: Int, allowingClipped: Bool = false,
     allowingConcealed: Bool = false, returningMenuBarItem: Bool = false, requireSingleWindow: Bool = false,
-    forPlacement: Bool = false,
+    forPlacement: Bool = false, forActivation: Bool = false,
     deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
     validateInventory: (InventorySnapshot) throws -> Void = { _ in }) async throws
     -> StableTarget
@@ -3238,7 +3360,7 @@ final class NativeMenuBarController: NSObject {
       let before = stableStatusWindows(in: beforeEnvironment, from: windowsBeforeScan)
         .sorted { $0.binding.id < $1.binding.id }
       let snapshot = try await freshInventory(token: token, deadline: deadline,
-        recheck: recheck, onRecheck: { recheck = nil })
+        recheck: recheck, onRecheck: { recheck = nil }, activating: forActivation ? original : nil)
       try validateInventory(snapshot)
       let environment = try checkedEnvironment(allowingExpanded: allowingConcealed)
       guard let bundle = original.observation.bundleIdentifier, !bundle.hasPrefix("com.apple."),
@@ -3268,7 +3390,7 @@ final class NativeMenuBarController: NSObject {
           throw MenuBarFailure(L("This item is unavailable, ambiguous, or outside the visible menu bar. Reveal it manually and refresh."))
         }
       }
-      // One complete AX inventory, bracketed by fresh WindowServer observations.
+      // One fresh AX inventory, bracketed by WindowServer observations.
       // Any source-row window/process/geometry/visibility or display change invalidates it.
       // No inventory is cached across actions; AX identity is rebound at delivery.
       let windowsAfterScan = statusWindows()
@@ -3278,12 +3400,43 @@ final class NativeMenuBarController: NSObject {
       }
       let after = stableStatusWindows(in: environment, from: windowsAfterScan).sorted { $0.binding.id < $1.binding.id }
       if environment == beforeEnvironment, Self.sameStatusRow(before, after) {
+        if snapshot.layoutReadiness == .unavailable {
+          guard forActivation else { throw NativeMenuActionError.inventoryUnavailable }
+          if isConcealed {
+            guard Self.hiddenTimeoutsMatch(snapshot, boundary: environment.boundary,
+              before: windowsBeforeScan, after: windowsAfterScan) else { throw NativeMenuActionError.inventoryUnavailable }
+          } else {
+            guard environment.safeFrame.contains(frame), item.observation.isOnscreen == true,
+              let match = Self.matchingStatusWindow(for: item.observation, in: after, requiringOnscreen: true),
+              match.binding.id == item.observation.statusWindowIdentifier else { throw NativeMenuActionError.inventoryUnavailable }
+          }
+        }
         return StableTarget(item: item, environment: environment, snapshot: snapshot,
           row: after, windowsBeforeScan: windowsBeforeScan)
       }
       try await pause(0.02, token: token)
     }
     throw NativeMenuActionError.inventoryUnavailable
+  }
+
+  static func hiddenTimeoutsMatch(_ snapshot: InventorySnapshot, boundary: ItemFrame,
+    before: [StatusWindow], after: [StatusWindow]) -> Bool {
+    guard let failures = snapshot.timedOutOwners, let windows = snapshot.statusWindows else { return false }
+    for failure in failures {
+      let pid = failure.processIdentifier
+      let owned = windows.filter { $0.processIdentifier == pid }
+      if owned.allSatisfy(\.isOnscreen) { continue } // Covered by a visible protected placeholder.
+      guard owned.only(where: { hiddenSide($0.frame, boundary: boundary) == true }) != nil else { return false }
+      let expected: [StatusWindow] = owned.sorted { $0.windowIdentifier < $1.windowIdentifier }.map {
+        (StatusWindowBinding(id: $0.windowIdentifier, pid: pid, bundle: failure.bundleIdentifier), $0.frame, false)
+      }
+      for sample in [before, after] {
+        let live = sample.filter { $0.binding.pid == pid || $0.binding.bundle == failure.bundleIdentifier }
+          .sorted { $0.binding.id < $1.binding.id }
+        guard sameStatusRow(expected, live) else { return false }
+      }
+    }
+    return true
   }
 
   private func stableStatusWindows(in environment: MenuBarEnvironment, from windows: [StatusWindow]? = nil)
@@ -3325,33 +3478,37 @@ final class NativeMenuBarController: NSObject {
     return try accessibilityIdentifier(result: result, value: value)
   }
 
-  /// A crowded source can remain clipped even after revealing the section.
-  /// Rebind its native AX item and use only the action it explicitly offers.
+  private nonisolated static func prepareActionRead(_ element: AXUIElement,
+    until deadline: ContinuousClock.Instant) throws {
+    try Task.checkCancellation()
+    guard let budget = scanBudget(until: deadline),
+      AXUIElementSetMessagingTimeout(element, Float(min(0.2, budget))) == .success
+    else { throw NativeMenuActionError.inventoryUnavailable }
+  }
+
+  private nonisolated static func actionAttribute(_ element: AXUIElement, _ attribute: String,
+    until deadline: ContinuousClock.Instant, optional: Bool = false) throws -> CFTypeRef? {
+    try prepareActionRead(element, until: deadline)
+    var result: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &result)
+    if optional && (status == .attributeUnsupported || status == .noValue) { return nil }
+    guard status == .success else { throw NativeMenuActionError.inventoryUnavailable }
+    return result
+  }
+
+  /// Resolve the native AX item, including hidden and clipped sources.
   /// When the app owns several items, the one overlapping `expectedFrame`
   /// (the item's last known frame by default) is the target.
   private nonisolated static func accessibilityTarget(_ item: RawSourceItemObservation,
     expectedFrame: ItemFrame? = nil, deadline: ContinuousClock.Instant) throws
     -> (element: AXUIElement, frame: ItemFrame) {
     // Built only when thrown: constructing a failure logs it.
-    var failure: MenuBarFailure { MenuBarFailure(L("The clipped item's native Accessibility action is unavailable. Free menu-bar space and try again.")) }
+    var failure: MenuBarFailure { MenuBarFailure(L("Couldn’t verify this icon. Click it to try again.")) }
     guard NSRunningApplication(processIdentifier: item.processIdentifier)?.bundleIdentifier == item.bundleIdentifier else {
       throw failure
     }
-    func prepareRead(_ element: AXUIElement) throws {
-      try Task.checkCancellation()
-      guard let budget = scanBudget(until: deadline),
-        AXUIElementSetMessagingTimeout(element, Float(min(0.2, budget))) == .success else { throw failure }
-    }
-    func value(_ attribute: CFString, of element: AXUIElement, optional: Bool = false) throws -> CFTypeRef? {
-      try prepareRead(element)
-      var result: CFTypeRef?
-      let error = AXUIElementCopyAttributeValue(element, attribute, &result)
-      if optional && (error == .attributeUnsupported || error == .noValue) { return nil }
-      guard error == .success else { throw failure }
-      return result
-    }
     let application = AXUIElementCreateApplication(item.processIdentifier)
-    guard let extrasValue = try value(kAXExtrasMenuBarAttribute as CFString, of: application),
+    guard let extrasValue = try actionAttribute(application, kAXExtrasMenuBarAttribute, until: deadline),
       CFGetTypeID(extrasValue) == AXUIElementGetTypeID() else { throw failure }
     let extras = unsafeDowncast(extrasValue, to: AXUIElement.self)
     var queue: [(AXUIElement, Int)] = [(extras, 0)]
@@ -3361,12 +3518,13 @@ final class NativeMenuBarController: NSObject {
     while index < queue.count {
       let (element, depth) = queue[index]
       index += 1
-      let role = try value(kAXRoleAttribute as CFString, of: element) as? String
+      let role = try actionAttribute(element, kAXRoleAttribute, until: deadline) as? String
       guard accessibilityTraversalVisitsChildren(role: role) else {
         candidates.append(element)
         continue
       }
-      guard let children = try value(kAXChildrenAttribute as CFString, of: element, optional: true) else { continue }
+      guard let children = try actionAttribute(element, kAXChildrenAttribute, until: deadline, optional: true)
+      else { continue }
       guard let children = children as? [AXUIElement] else { throw failure }
       for child in children {
         guard visited.insert(child).inserted else { continue }
@@ -3376,13 +3534,13 @@ final class NativeMenuBarController: NSObject {
     }
     func geometry(of target: AXUIElement) throws -> ItemFrame {
       var pid: pid_t = 0
-      guard let frame = try ItemFrame(axPosition: value(kAXPositionAttribute as CFString, of: target),
-        axSize: value(kAXSizeAttribute as CFString, of: target)), frame.isUsable,
+      guard let frame = try ItemFrame(axPosition: actionAttribute(target, kAXPositionAttribute, until: deadline),
+        axSize: actionAttribute(target, kAXSizeAttribute, until: deadline)), frame.isUsable,
         AXUIElementGetPid(target, &pid) == .success, pid == item.processIdentifier else { throw failure }
       return frame
     }
     let matching = try candidates.filter { candidate in
-      try prepareRead(candidate)
+      try prepareActionRead(candidate, until: deadline)
       return try accessibilityIdentifier(of: candidate) == item.metadata.identifierCandidate
     }
     if matching.count == 1, let target = matching.first {
@@ -3409,65 +3567,120 @@ final class NativeMenuBarController: NSObject {
     return frame
   }
 
-  private func performAccessibilityAction(_ item: RawSourceItemObservation, secondary: Bool, token: Int,
-    environment: MenuBarEnvironment, window: StatusWindowBinding? = nil,
+  private func performAccessibilityAction(_ item: RawSourceItemObservation, action: String, token: Int,
+    environment: MenuBarEnvironment, window: StatusWindow,
     deliveryStarted: @MainActor () -> Void = {}) async throws {
     try checkOperation(token)
+    guard let owner = NSRunningApplication(processIdentifier: item.processIdentifier),
+      owner.bundleIdentifier == item.bundleIdentifier else { throw NativeMenuActionError.inventoryUnavailable }
     let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-    try await Self.deliverAccessibilityAction(item, secondary: secondary, window: window, deadline: deadline) { current in
+    var foreground: pid_t?
+    let openedOwner = try await Self.deliverAccessibilityAction(item, action: action,
+      window: window, deadline: deadline) { current in
       try self.checkOperation(token)
       guard try self.checkedEnvironment(allowingExpanded: true, verifying: current) == environment,
-        NSRunningApplication(processIdentifier: item.processIdentifier)?.bundleIdentifier == item.bundleIdentifier,
-        ContinuousClock.now < deadline
+        !owner.isTerminated, ContinuousClock.now < deadline
       else { throw NativeMenuActionError.inventoryUnavailable }
       try self.requireIdleInput(checkingPointer: false)
+      foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
       deliveryStarted()
     }
     try checkOperation(token)
+    // Show may leave an existing window in the background. Complete that
+    // command immediately, without stealing focus back after an app switch.
+    if openedOwner, !owner.isTerminated, !owner.isActive, let foreground,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground {
+      owner.activate(options: [])
+    }
+  }
+
+  // A pre-attached menu can track at the hidden status window's negative
+  // coordinates. Only an explicit command to show this exact app can stand
+  // in for the primary press. Never infer a command from its position alone.
+  nonisolated static func opensOwner(_ title: String, named name: String) -> Bool {
+    !name.isEmpty && (title == "Show " + name || title == "Open " + name)
+  }
+
+  private struct OpenCommand: Equatable {
+    let menu: AXUIElement
+    let entry: AXUIElement
+    let title: String
+  }
+
+  private nonisolated static func openCommand(on target: AXUIElement, for item: RawSourceItemObservation,
+    action: String, deadline: ContinuousClock.Instant) throws -> OpenCommand? {
+    guard item.isOnscreen == false, action == kAXPressAction as String,
+      let name = item.applicationName, !name.isEmpty else { return nil }
+    let children = kAXChildrenAttribute as CFString
+    func count(_ element: AXUIElement) throws -> Int? {
+      try prepareActionRead(element, until: deadline)
+      var count = 0
+      let result = AXUIElementGetAttributeValueCount(element, children, &count)
+      if result == .attributeUnsupported || result == .noValue { return nil }
+      guard result == .success else { throw NativeMenuActionError.inventoryUnavailable }
+      return count
+    }
+    func value(_ element: AXUIElement, _ attribute: String) throws -> CFTypeRef? {
+      try actionAttribute(element, attribute, until: deadline, optional: true)
+    }
+    func first(_ parent: AXUIElement, role: String) throws -> AXUIElement? {
+      try prepareActionRead(parent, until: deadline)
+      var array: CFArray?, pid: pid_t = 0
+      guard AXUIElementCopyAttributeValues(parent, children, 0, 1, &array) == .success,
+        let child = (array as? [AXUIElement])?.first,
+        AXUIElementGetPid(child, &pid) == .success, pid == item.processIdentifier
+      else { throw NativeMenuActionError.inventoryUnavailable }
+      return try value(child, kAXRoleAttribute) as? String == role ? child : nil
+    }
+    guard try count(target) == 1, let menu = try first(target, role: kAXMenuRole),
+      try value(target, kAXSelectedAttribute) as? Bool == false,
+      (try count(menu) ?? 0) > 0, let entry = try first(menu, role: kAXMenuItemRole),
+      let title = try value(entry, kAXTitleAttribute) as? String, opensOwner(title, named: name),
+      try value(entry, kAXEnabledAttribute) as? Bool == true, try count(entry) == 0 else { return nil }
+    return OpenCommand(menu: menu, entry: entry, title: title)
   }
 
   private nonisolated static func deliverAccessibilityAction(_ item: RawSourceItemObservation,
-    secondary: Bool, window: StatusWindowBinding?, deadline: ContinuousClock.Instant,
-    authorize: @MainActor (StatusWindow?) throws -> Void) async throws {
-    // Built only when thrown: constructing a failure logs it.
-    var failure: MenuBarFailure { MenuBarFailure(L("The clipped item's native Accessibility action is unavailable. Free menu-bar space and try again.")) }
+    action: String, window: StatusWindow, deadline: ContinuousClock.Instant,
+    authorize: @MainActor (StatusWindow) throws -> Void) async throws -> Bool {
     let (target, frame) = try accessibilityTarget(item, deadline: deadline)
-    guard frame == item.frame else { throw failure }
+    guard frame == item.frame else { throw NativeMenuActionError.inventoryUnavailable }
+    let command = try openCommand(on: target, for: item, action: action, deadline: deadline)
+    let destination = command?.entry ?? target
+    try prepareActionRead(destination, until: deadline)
     var actionNames: CFArray?
-    let action = secondary ? kAXShowMenuAction as String : kAXPressAction as String
-    guard AXUIElementCopyActionNames(target, &actionNames) == .success,
-      (actionNames as? [String])?.contains(action) == true else {
-      throw MenuBarFailure(secondary
-        ? L("This clipped item does not provide a native secondary action. Use Open, or free menu-bar space first.")
-        : failure.localizedDescription)
-    }
-    let current = try revalidateActionTarget(item, target: target, window: window, readWindows: { readStatusWindows(owners: [item.processIdentifier]) }) {
+    guard AXUIElementCopyActionNames(destination, &actionNames) == .success,
+      (actionNames as? [String])?.contains(action) == true else { throw NativeMenuActionError.inventoryUnavailable }
+    let current = try revalidateActionTarget(item, target: target, window: window,
+      readWindows: { readStatusWindows(owners: [item.processIdentifier]) }) {
       let selected = try accessibilityTarget(item, deadline: deadline)
+      guard try openCommand(on: selected.element, for: item, action: action, deadline: deadline) == command
+      else { throw NativeMenuActionError.inventoryUnavailable }
       // Geometry and sibling lookup can outlast the first identifier read.
       guard ContinuousClock.now < deadline else { throw NativeMenuActionError.inventoryUnavailable }
       return (selected.element, selected.frame, try accessibilityIdentifier(of: selected.element))
     }
     try await authorize(current)
     try Task.checkCancellation()
-    let result = AXUIElementPerformAction(target, action as CFString)
+    let result = AXUIElementPerformAction(destination, action as CFString)
     if result == .cannotComplete { throw NativeMenuActionError.responseTimedOut }
-    guard result == .success else { throw failure }
+    guard result == .success else {
+      throw MenuBarFailure(L("The native action did not confirm a response. Check the app before trying again."))
+    }
+    return command != nil
   }
 
   // Action names and the full window list can both block. A retained AX
   // reference can still answer after it leaves the menu bar, so resolve the
   // selected item again before marking delivery started.
   nonisolated static func revalidateActionTarget(_ item: RawSourceItemObservation, target: AXUIElement,
-    window: StatusWindowBinding?, readWindows: () -> [StatusWindow],
-    rebind: () throws -> (element: AXUIElement, frame: ItemFrame, identifier: String?)) throws -> StatusWindow? {
+    window: StatusWindow, readWindows: () -> [StatusWindow],
+    rebind: () throws -> (element: AXUIElement, frame: ItemFrame, identifier: String?)) throws -> StatusWindow {
     try Task.checkCancellation()
-    let current: StatusWindow?
-    if let window {
-      current = matchingStatusWindow(for: item, in: readWindows(), requiringOnscreen: true)
-      guard current?.binding == window else { throw NativeMenuActionError.inventoryUnavailable }
-    } else {
-      current = nil
-    }
+    guard let current = matchingStatusWindow(for: item, in: readWindows()),
+      current.binding == window.binding, current.binding.id == item.statusWindowIdentifier,
+      current.frame == window.frame, current.isOnscreen == window.isOnscreen,
+      current.isOnscreen == item.isOnscreen else { throw NativeMenuActionError.inventoryUnavailable }
     let selected = try? rebind()
     try Task.checkCancellation()
     guard let selected, CFEqual(target, selected.element), selected.frame == item.frame,
@@ -3487,7 +3700,8 @@ final class NativeMenuBarController: NSObject {
 
   private func freshInventory(token: Int,
     deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(3)),
-    recheck: InventoryRecheck? = nil, onRecheck: () -> Void = {}) async throws -> InventorySnapshot {
+    recheck: InventoryRecheck? = nil, onRecheck: () -> Void = {},
+    activating selected: ClassifiedSourceItem? = nil) async throws -> InventorySnapshot {
     var snapshot = try await readActionInventory(token: token, deadline: deadline)
     if let recheck, snapshot.layoutReadiness == .unavailable {
       // The inventory excludes our controls. Check the new separator slot
@@ -3511,7 +3725,10 @@ final class NativeMenuBarController: NSObject {
         return replacement
       }
     }
-    guard snapshot.layoutReadiness != .unavailable else { throw NativeMenuActionError.inventoryUnavailable }
+    if snapshot.layoutReadiness == .unavailable {
+      guard let selected, coversDropdownTimeouts(snapshot, selecting: selected)
+      else { throw NativeMenuActionError.inventoryUnavailable }
+    }
     // The WindowServer read preceded AX discovery. A row switch invalidates
     // the operation token and this snapshot before any target can use it.
     if noteInventory(snapshot) { try checkOperation(token) }
@@ -3799,12 +4016,13 @@ final class NativeMenuBarController: NSObject {
     try requireIdleInput(checkingKeys: checkingKeys, checkingPointer: checkingPointer)
   }
 
-  /// A menu can close on mouse-up just as the user begins moving elsewhere.
-  /// Allow a half-second pause before starting a return, including retries.
-  static func returnPointerIsQuiet(secondsSince: (CGEventType) -> TimeInterval = {
+  /// A key can be released between digits or just before Return. Also give
+  /// typing in another app time to settle before any automatic drag.
+  static func returnInputIsQuiet(automatically: Bool = true, secondsSince: (CGEventType) -> TimeInterval = {
     CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0)
   }) -> Bool {
-    [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+    if automatically && (secondsSince(.keyDown) < 1 || secondsSince(.keyUp) < 1) { return false }
+    return [CGEventType.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
       .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp].allSatisfy { secondsSince($0) >= 0.5 }
   }
 
@@ -3988,9 +4206,9 @@ final class NativeMenuBarController: NSObject {
       y: mirror.frame.midY - height / 2, width: button.width, height: height))
   }
 
-  static func pointerWindowMatches(_ target: StatusWindow, in metadata: [WindowMetadata]) -> Bool {
+  static func actionWindowMatches(_ target: StatusWindow, in metadata: [WindowMetadata]) -> Bool {
     guard let window = metadata.only(where: { $0.id == target.binding.id }), window.pid == target.binding.pid,
-      target.isOnscreen, window.isVisible else { return false }
+      target.isOnscreen == window.isVisible else { return false }
     let frame = target.frame
     return window.frame == CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
   }
@@ -4010,7 +4228,7 @@ final class NativeMenuBarController: NSObject {
     var ids = seed.windowIDs
     if let target { ids.append(target.binding.id) }
     let metadata = WindowMetadata.read(ids: ids)
-    if let target, !Self.pointerWindowMatches(target, in: metadata) { return nil }
+    if let target, !Self.actionWindowMatches(target, in: metadata) { return nil }
     let controls = controlWindows(seed: seed, metadata: metadata)
     return environment(seed: seed, controls: controls, reportRefusal: reportRefusal)
   }

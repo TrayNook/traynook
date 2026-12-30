@@ -136,7 +136,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
             CGWarpMouseCursorPosition(priorPointer)
           }
         }
-        if returning { _ = try await native.prepareActivation(source) }
+        if returning { _ = try await native.prepareActivation(source, activation: .mouse) }
         SelectiveCancellationHooks.reset()
         var reached = false
         var operation: Task<Void, Error>?
@@ -171,7 +171,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
               try await Task.sleep(for: .seconds(3))
               try await native.restoreActivation()
             }
-          } else { _ = try await native.prepareActivation(source) }
+          } else { _ = try await native.prepareActivation(source, activation: .mouse) }
         }
         operation = task
         do {
@@ -256,7 +256,7 @@ private final class CancellationCheck: NSObject, NSApplicationDelegate {
       let wide = try await read(fixture.processIdentifier, in: readFixtureInventory())
       guard (wide.observation.frame?.width ?? 0) > 1000 else { throw Failure("Wide fixture was not established.") }
       do {
-        _ = try await native.prepareActivation(wide)
+        _ = try await native.prepareActivation(wide, activation: .mouse)
         throw Failure("A source wider than the safe status area was promoted.")
       } catch {
         guard error.localizedDescription.hasPrefix("There is not enough space") else { throw error }
