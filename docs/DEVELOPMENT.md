@@ -192,9 +192,13 @@ the harness compares all surviving original visible windows on each display,
 including windows listed in the copy. It fails if their relative order changed
 or fewer than two windows survived on a previously comparable row.
 The test checks menu opening, restoration, hidden-item visibility, launcher
-toggles, Settings during handoff, and cleanup. A disposable editor must regain
-keyboard focus after the menu closes. Opening Settings during a second menu
-must keep focus there as the icon returns. Unit and smoke tests alone do not
+toggles, Settings during handoff, and cleanup. It sends Escape only to the
+disposable app. The dropdown must keep focus until key release. A disposable
+editor must regain focus after Escape, launcher dismissal, and native menu
+dismissal. Opening Settings during a second menu must keep focus there as
+the icon returns. The copied app runs with `--report-refusals` so the check
+can report the stage and reason for a failed or deferred operation without
+writing diagnostic history. Unit and smoke tests alone do not
 verify the native interaction. See the [release checklist](RELEASING.md#native-acceptance-checks)
 for what to record.
 

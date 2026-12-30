@@ -123,6 +123,8 @@ final class DiagnosticHistory: @unchecked Sendable {
     let activationRefusal: ActivationRefusal?
   }
 
+  private static let reportRefusals = CommandLine.arguments.contains("--report-refusals")
+
   static let shared: DiagnosticHistory = {
     // Unit tests and unbundled tools must not write the user's application history.
     guard !CommandLine.arguments.contains("--smoke-test"), !CommandLine.arguments.contains("--diagnose"),
@@ -178,6 +180,15 @@ final class DiagnosticHistory: @unchecked Sendable {
     selectedReturnRefusal: SelectedReturnRefusal? = nil, savedLayoutRefusal: SavedLayoutRefusal? = nil,
     controlGeometryRefusal: ControlGeometryRefusal? = nil, activationRefusal: ActivationRefusal? = nil,
     build: Int? = nil) {
+    // Disposable bundles have no history file. Report only fixed categories
+    // to the invoking check, without identifiers, window data or labels.
+    if Self.reportRefusals, outcome == .failed || outcome == .deferred {
+      let fields = [category.rawValue, outcome.rawValue, reason?.rawValue, activationRefusal?.rawValue,
+        selectedReturnRefusal?.rawValue, savedLayoutRefusal?.rawValue, inventoryFailure?.rawValue,
+        nativeInspectionFailure?.refusal.rawValue, concealmentRefusal?.rawValue]
+      let summary = fields.compactMap { $0 }.joined(separator: " ")
+      FileHandle.standardError.write(Data("TrayNook check: \(summary)\n".utf8))
+    }
     guard url != nil else { return }
     let event = Event(timestamp: now(), category: category, outcome: outcome, build: build,
       reason: reason, operation: operation,

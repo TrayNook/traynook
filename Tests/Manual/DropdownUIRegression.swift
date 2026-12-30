@@ -275,7 +275,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       guard dropdownLayoutCoversSources(snapshot, allowedKeys: allowedKeys) else {
         throw CheckFailure("Cannot verify that the test layout covers every third-party source. The copied app was not launched.")
       }
-      production = try launch("App.app/Contents/MacOS/TrayNook", arguments: [])
+      production = try launch("App.app/Contents/MacOS/TrayNook", arguments: ["--report-refusals"])
       guard let production else { throw CheckFailure("Production process was not created.") }
       let application = AXUIElementCreateApplication(production.processIdentifier)
       AXUIElementSetMessagingTimeout(application, 1)
@@ -343,10 +343,27 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       print("PASS: AXPress on the production launcher opened the actual DropdownView")
       let controlsBeforeToggles = ownControlFrames(application)
       guard controlsBeforeToggles.count == 2 else { throw CheckFailure("Could not verify both owned status controls.") }
-      for _ in 0..<2 {
+      for dismissal in ["Escape", "launcher", "launcher"] {
         guard let toggle = find("Open TrayNook", in: application) else { throw CheckFailure("Launcher disappeared.") }
-        try press(toggle, description: "close dropdown from launcher")
-        try await wait("dropdown closed from launcher", seconds: 3) {
+        if dismissal == "Escape" {
+          // Keep the entire gesture in the disposable process, even if a
+          // regression transfers focus to the editor on key down.
+          guard production.isRunning, dropdownReady(fixtureName),
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false)
+          else { throw CheckFailure("Cannot send Escape to the foreground test dropdown.") }
+          down.flags = []
+          up.flags = []
+          down.postToPid(production.processIdentifier)
+          try await Task.sleep(for: .milliseconds(100))
+          let held = dropdownReady(fixtureName)
+          guard production.isRunning else { throw CheckFailure("Production app exited during Escape.") }
+          up.postToPid(production.processIdentifier)
+          guard held else { throw CheckFailure("The dropdown lost focus before Escape was released.") }
+        } else {
+          try press(toggle, description: "close dropdown from launcher")
+        }
+        try await wait("dropdown closed by \(dismissal) and editor refocused", seconds: 3) {
           self.button(self.fixtureName, in: application) == nil && editorFocused()
         }
         guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
@@ -362,7 +379,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("Reopening the dropdown revealed the fixture or changed separator spacing.")
         }
       }
-      print("PASS: two launcher close/reopen cycles retained concealment and identical own control geometry")
+      print("PASS: Escape release and two launcher toggles restored editor focus and preserved concealment and control geometry")
       // The real model polls every 3 seconds. Keep its actual popover open across
       // two polls; a popup accidentally counted as a new status item fails here.
       let deadline = Date().addingTimeInterval(7)
@@ -495,17 +512,6 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       return 0
     } catch {
       print("FAILED: \(error.localizedDescription)")
-      // The isolated app's history disappears during cleanup. Keep only
-      // the operation stages and reasons, never identities or window data.
-      if let history = try? String(contentsOf: supportURL.appendingPathComponent("diagnostic-history.jsonl"),
-        encoding: .utf8) {
-        for line in history.split(separator: "\n").suffix(20) {
-          guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-            let outcome = event["outcome"] as? String, outcome == "failed" || outcome == "deferred" else { continue }
-          let fields = ["category", "outcome", "reason", "activationRefusal", "selectedReturnRefusal", "savedLayoutRefusal"]
-          print("Production check: " + fields.compactMap { event[$0] as? String }.joined(separator: " "))
-        }
-      }
       if let production, production.isRunning {
         let app = AXUIElementCreateApplication(production.processIdentifier)
         print("Production UI: show-items=\(button("Show All Temporarily", in: app) != nil), hide-items=\(button("Resume Layout", in: app) != nil), permission-granted=\(find("Granted", in: app) != nil), permission-denied=\(find("Not granted", in: app) != nil)")
