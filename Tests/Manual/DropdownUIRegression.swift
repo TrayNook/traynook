@@ -279,6 +279,10 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       guard let production else { throw CheckFailure("Production process was not created.") }
       let application = AXUIElementCreateApplication(production.processIdentifier)
       AXUIElementSetMessagingTimeout(application, 1)
+      func dropdownReady(_ label: String) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == production.processIdentifier
+          && button(label, in: application) != nil
+      }
       try await wait("production launch and automatic concealment", seconds: 120) {
         self.recordControlWindows(pid: production.processIdentifier)
         let controls = self.ownControlFrames(application)
@@ -291,9 +295,10 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         throw CheckFailure("Production launcher is not accessible after concealment.")
       }
       try press(initialLauncher, description: "open dropdown after startup")
-      try await wait("dropdown Settings button after startup", seconds: 8) {
-        self.button("Open Settings", in: application) != nil
+      try await wait("first launcher press to focus the dropdown after startup", seconds: 3) {
+        dropdownReady("Open Settings")
       }
+      print("PASS: one launcher AXPress gave the dropdown focus before Settings opened")
       guard let initialSettings = button("Open Settings", in: application) else {
         throw CheckFailure("Dropdown Settings button disappeared after startup.")
       }
@@ -306,6 +311,11 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         print("PASS: automatic layout recovered deliberately invalid own saved control positions")
       }
       try await checkSelectivePlacement(in: application, fixture: fixture)
+      guard let launcher = find("Open TrayNook", in: application) else {
+        throw CheckFailure("Production launcher is not accessible.")
+      }
+      try press(launcher, description: "launcher before app switch")
+      try await wait("dropdown before switching apps", seconds: 3) { dropdownReady(self.fixtureName) }
       // Start from another app with a real first responder. Otherwise the
       // Settings window above can mask a dropdown that keeps keyboard focus.
       let editor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 80),
@@ -322,13 +332,13 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       func editorFocused() -> Bool {
         NSApp.isActive && editor.isKeyWindow && editor.firstResponder === text
       }
-      try await wait("test editor to receive focus", seconds: 3) { editorFocused() }
-      guard let launcher = find("Open TrayNook", in: application) else {
-        throw CheckFailure("Production launcher is not accessible.")
+      try await wait("switch to editor to dismiss the dropdown", seconds: 3) {
+        editorFocused() && self.button(self.fixtureName, in: application) == nil
       }
+      print("PASS: switching to another app dismissed the dropdown and kept the editor focused")
       try press(launcher, description: "production launcher")
       try await wait("actual DropdownView proxy button", seconds: 5) {
-        self.button(self.fixtureName, in: application) != nil
+        dropdownReady(self.fixtureName)
       }
       print("PASS: AXPress on the production launcher opened the actual DropdownView")
       let controlsBeforeToggles = ownControlFrames(application)
@@ -345,7 +355,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         }
         try press(toggle, description: "reopen dropdown from launcher")
         try await wait("dropdown reopened from launcher", seconds: 5) {
-          self.button(self.fixtureName, in: application) != nil
+          dropdownReady(self.fixtureName)
         }
         guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
           ownControlFrames(application) == controlsBeforeToggles else {
@@ -421,7 +431,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       guard let toggle = find("Open TrayNook", in: application) else { throw CheckFailure("Launcher disappeared.") }
       try press(toggle, description: "launcher before Settings check")
       try await wait("proxy before Settings check", seconds: 5) {
-        self.button(self.fixtureName, in: application) != nil
+        dropdownReady(self.fixtureName)
       }
       guard let secondProxy = button(fixtureName, in: application) else { throw CheckFailure("Fixture proxy unavailable.") }
       try await armHandoffMonitor()
@@ -485,6 +495,17 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       return 0
     } catch {
       print("FAILED: \(error.localizedDescription)")
+      // The isolated app's history disappears during cleanup. Keep only
+      // the operation stages and reasons, never identities or window data.
+      if let history = try? String(contentsOf: supportURL.appendingPathComponent("diagnostic-history.jsonl"),
+        encoding: .utf8) {
+        for line in history.split(separator: "\n").suffix(20) {
+          guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+            let outcome = event["outcome"] as? String, outcome == "failed" || outcome == "deferred" else { continue }
+          let fields = ["category", "outcome", "reason", "activationRefusal", "selectedReturnRefusal", "savedLayoutRefusal"]
+          print("Production check: " + fields.compactMap { event[$0] as? String }.joined(separator: " "))
+        }
+      }
       if let production, production.isRunning {
         let app = AXUIElementCreateApplication(production.processIdentifier)
         print("Production UI: show-items=\(button("Show All Temporarily", in: app) != nil), hide-items=\(button("Resume Layout", in: app) != nil), permission-granted=\(find("Granted", in: app) != nil), permission-denied=\(find("Not granted", in: app) != nil)")

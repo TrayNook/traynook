@@ -90,11 +90,17 @@ Before pausing a test session, verify that the launcher is back and the saved
 icons are hidden. If the wrapper itself was force-killed, reopen the original
 app with `open -g "dist/TrayNook Dev.app"` if it was running before the check.
 
-Immediately after a background launch, an automated `AXPress` on the launcher
-can return success while the previous app remains frontmost. Confirm that
-TrayNook actually owns focus and the expected dropdown button is present
-before invoking it. A normal launcher click worked during this interval on
-the two-display test system. Never repeat an app action to test the launcher.
+To check a background launch, press the launcher once through Accessibility
+as soon as the status item appears, before opening Settings or clicking the
+menu bar. TrayNook should become frontmost and expose the dropdown buttons.
+Verify both before invoking a button. Press Escape and check that focus
+returns to the same control in the previous app. The packaged smoke test
+also exercises the launcher before opening Settings.
+
+AppKit can defer activation until the status item's popover is visible.
+Show the popover first, then wait for its own window to become key.
+If the dropdown closes or another app takes focus during that wait,
+discard the request without repeating the press.
 
 The following checks use disposable fixtures and work
 without Accessibility. The menu check watches a short menu and a held menu

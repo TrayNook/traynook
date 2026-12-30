@@ -89,14 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(environmentChanged), name: name, object: nil)
     }
     if smokeTest {
-      model.selectedTab = 1
-      openSettings()
       Task { @MainActor in
-        try? await Task.sleep(for: .seconds(1))
-        guard self.launcher.button?.window != nil, let window = self.settingsWindow,
-          window.isVisible, window.contentView != nil, !self.model.native.isConcealed,
-          self.model.selectedTab == 0
-        else { fputs("TRAYNOOK_SMOKE_FAILED\n", stderr); exit(1) }
+        // Opening Settings first would activate the app and mask failures
+        // on the first launcher action after a background launch.
         self.launcherClicked()
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(1500))
         while !self.model.dropdownShown && ContinuousClock.now < deadline {
@@ -107,9 +102,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
           fputs("TRAYNOOK_PERMISSION_BLOCKED_DROPDOWN shown=\(self.popover.isShown) editable=\(self.model.canEdit) active=\(NSApp.isActive) key=\(self.popover.contentViewController?.view.window?.isKeyWindow == true)\n", stderr); exit(1)
         }
         self.popover.performClose(nil)
+        self.model.selectedTab = 1
+        self.openSettings()
+        try? await Task.sleep(for: .seconds(1))
+        guard let button = self.launcher.button, button.window != nil, let window = self.settingsWindow,
+          window.isVisible, window.contentView != nil, !self.model.native.isConcealed,
+          self.model.selectedTab == 0
+        else { fputs("TRAYNOOK_SMOKE_FAILED\n", stderr); exit(1) }
         NSApp.deactivate()
         try? await Task.sleep(for: .milliseconds(100))
-        let button = self.launcher.button!
         let ownsKeyboard = await self.popover.showDropdown(content: DropdownView(model: self.model, maximumWidth: 700),
           relativeTo: button, activating: true)
         guard ownsKeyboard, self.popover.isShown,
@@ -147,6 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     guard !smokeTest, settingsWindow?.isVisible == true, let model else { return }
     model.invalidateApplicationIcons()
     if model.selectedTab == 2 { model.refreshLoginStatus() }
+  }
+  func popoverDidShow(_ notification: Notification) {
+    // Key events can arrive before the focus check resumes.
+    startDropdownEscapeMonitoring()
   }
   func popoverDidClose(_ notification: Notification) {
     stopDropdownEscapeMonitoring()
@@ -207,7 +212,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         self.dismissDropdown(restoringFocus: shouldPresent())
         return
       }
-      self.startDropdownEscapeMonitoring()
       self.model.dropdownOpened()
     }
   }
@@ -353,12 +357,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 }
 
 extension NSPopover {
-  @MainActor static func waitForDropdownActivation(isActive: () -> Bool, shouldPresent: () -> Bool,
+  @MainActor static func waitForDropdownFocus(ownsKeyboard: () -> Bool, shouldPresent: () -> Bool,
     now: () -> ContinuousClock.Instant = { .now },
     pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(10)) }) async -> Bool {
     let deadline = now().advanced(by: .seconds(1))
     while now() < deadline && !Task.isCancelled && shouldPresent() {
-      if isActive() { return true }
+      if ownsKeyboard() { return true }
       do { try await pause() } catch { return false }
     }
     return false
@@ -367,15 +371,15 @@ extension NSPopover {
   @discardableResult
   func showDropdown<Content: View>(content: Content, relativeTo view: NSView, activating: Bool = false,
     shouldPresent: () -> Bool = { true }, onAbandon: () -> Void = {}) async -> Bool {
-    if activating {
-      NSApp.activate(ignoringOtherApps: true)
-      guard await Self.waitForDropdownActivation(isActive: { NSApp.isActive }, shouldPresent: shouldPresent)
-      else { return false }
-    }
+    guard shouldPresent(), !Task.isCancelled else { return false }
+    // After a background launch AppKit may not grant activation until
+    // the status item's popover is visible. Request it once, then show
+    // the popover and wait for that exact window to become key.
+    if activating { NSApp.activate(ignoringOtherApps: true) }
     guard shouldPresent(), !Task.isCancelled else { return false }
     let host = NSHostingController(rootView: content)
     contentViewController = host
-    let presented = Self.presentDropdown(shouldPresent: {
+    let presented = await Self.presentDropdown(shouldPresent: {
       shouldPresent() && !Task.isCancelled && contentViewController === host
     }, size: {
       // AppKit must position the final size before SwiftUI can grow it offscreen.
@@ -385,7 +389,12 @@ extension NSPopover {
     }, focus: {
       guard isShown, let window = host.view.window else { return false }
       window.makeKey()
-      return isShown && window.isKeyWindow
+      guard activating else { return isShown && window.isKeyWindow }
+      return await Self.waitForDropdownFocus(ownsKeyboard: {
+        NSApp.isActive && window.isKeyWindow
+      }, shouldPresent: {
+        isShown && contentViewController === host && host.view.window === window && shouldPresent()
+      })
     })
     if !presented, contentViewController === host {
       // A host discarded before show has no popoverDidClose notification.
@@ -398,11 +407,12 @@ extension NSPopover {
 
   // Sizing, showing and making the window key can each run delegate callbacks.
   @MainActor static func presentDropdown(shouldPresent: () -> Bool, size: () -> Void,
-    show: () -> Void, focus: () -> Bool) -> Bool {
+    show: () -> Void, focus: () async -> Bool) async -> Bool {
     guard shouldPresent() else { return false }
     size()
     guard shouldPresent() else { return false }
     show()
-    return shouldPresent() && focus() && shouldPresent()
+    guard shouldPresent(), await focus() else { return false }
+    return shouldPresent()
   }
 }

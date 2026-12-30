@@ -19,13 +19,20 @@ struct DropdownPopoverTests {
 
   // Real keyboard ownership needs NSApplication.run and is checked by the packaged smoke test.
 
-  @Test("Delayed activation can finish while the same dropdown request is current")
+  @Test("A background launch can gain focus only after the dropdown is visible")
   func delayedActivation() async {
     let start = ContinuousClock.now
     var elapsed = Duration.zero
-    let active = await NSPopover.waitForDropdownActivation(isActive: { elapsed >= .milliseconds(350) },
-      shouldPresent: { true }, now: { start.advanced(by: elapsed) }, pause: { elapsed += .milliseconds(10) })
+    var steps: [String] = []
+    let active = await NSPopover.presentDropdown(shouldPresent: { true }, size: { steps.append("size") },
+      show: { steps.append("show") }, focus: {
+        steps.append("focus")
+        return await NSPopover.waitForDropdownFocus(ownsKeyboard: {
+          steps.contains("show") && elapsed >= .milliseconds(350)
+        }, shouldPresent: { true }, now: { start.advanced(by: elapsed) }, pause: { elapsed += .milliseconds(10) })
+      })
     #expect(active)
+    #expect(steps == ["size", "show", "focus"])
     #expect(elapsed == .milliseconds(350))
   }
 
@@ -34,7 +41,11 @@ struct DropdownPopoverTests {
   func staleActivation(_ reason: String) async {
     let start = ContinuousClock.now
     var elapsed = Duration.zero
-    let active = await NSPopover.waitForDropdownActivation(isActive: { elapsed >= .seconds(2) },
+    // The old window can become key on the same turn another app takes
+    // over. Its focus must not make an obsolete presentation successful.
+    let active = await NSPopover.waitForDropdownFocus(ownsKeyboard: {
+      reason == "superseded" && elapsed > .zero
+    },
       shouldPresent: { reason != "superseded" || elapsed == .zero }, now: { start.advanced(by: elapsed) },
       pause: {
         elapsed += .milliseconds(10)
@@ -44,16 +55,30 @@ struct DropdownPopoverTests {
     #expect(elapsed == (reason == "expired" ? .seconds(1) : .milliseconds(10)))
   }
 
+  @Test("A closed dropdown cannot claim a replacement window's delayed focus")
+  func replacedWhileWaitingForKeyWindow() async {
+    var presentation = 1
+    var shows = 0
+    let presented = await NSPopover.presentDropdown(shouldPresent: { presentation == 1 },
+      size: {}, show: { shows += 1 }, focus: {
+        await Task.yield()
+        presentation = 2
+        return true
+      })
+    #expect(!presented)
+    #expect(shows == 1)
+  }
+
   @Test("A replaced Dropdown request stops at the next presentation step",
     arguments: ["before", "size", "show", "focus", "failedFocus", "current"])
-  func interruptedPresentation(_ event: String) {
+  func interruptedPresentation(_ event: String) async {
     var current = event != "before"
     var steps: [String] = []
     func step(_ name: String) {
       steps.append(name)
       if event == name { current = false }
     }
-    let presented = NSPopover.presentDropdown(shouldPresent: { current }, size: { step("size") },
+    let presented = await NSPopover.presentDropdown(shouldPresent: { current }, size: { step("size") },
       show: { step("show") }, focus: { step("focus"); return event != "failedFocus" })
     let expected = ["before": 0, "size": 1, "show": 2][event] ?? 3
     #expect(steps == Array(["size", "show", "focus"].prefix(expected)))

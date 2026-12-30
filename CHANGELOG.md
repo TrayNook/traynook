@@ -2,6 +2,7 @@
 
 - Clicking an app in the dropdown shows its icon beside TrayNook and opens its normal menu or panel. Other hidden icons stay hidden.
 - Fixed keyboard focus staying with TrayNook after you dismissed an app’s menu.
+- Fixed the dropdown ignoring the first Accessibility press after TrayNook started in the background.
 - Fixed a brief reveal of all hidden icons when you opened and closed two app menus in quick succession.
 - Right-click an app and choose **Open Without Showing Icon** to use its action in place. If its menu starts with a verified Show or Open command for that app, this option opens the app window directly.
 - Fixed a recurring “Couldn’t verify this icon” error when macOS reports a hidden icon as visible, including apps with multiple icons and setups with multiple displays.
