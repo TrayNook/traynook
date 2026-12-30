@@ -90,6 +90,12 @@ Before pausing a test session, verify that the launcher is back and the saved
 icons are hidden. If the wrapper itself was force-killed, reopen the original
 app with `open -g "dist/TrayNook Dev.app"` if it was running before the check.
 
+Immediately after a background launch, an automated `AXPress` on the launcher
+can return success while the previous app remains frontmost. Confirm that
+TrayNook actually owns focus and the expected dropdown button is present
+before invoking it. A normal launcher click worked during this interval on
+the two-display test system. Never repeat an app action to test the launcher.
+
 The following checks use disposable fixtures and work
 without Accessibility. The menu check watches a short menu and a held menu
 through WindowServer, including the transfer after 1.5 seconds. Each window
@@ -180,7 +186,9 @@ the harness compares all surviving original visible windows on each display,
 including windows listed in the copy. It fails if their relative order changed
 or fewer than two windows survived on a previously comparable row.
 The test checks menu opening, restoration, hidden-item visibility, launcher
-toggles, Settings during handoff, and cleanup. Unit and smoke tests alone do not
+toggles, Settings during handoff, and cleanup. A disposable editor must regain
+keyboard focus after the menu closes. Opening Settings during a second menu
+must keep focus there as the icon returns. Unit and smoke tests alone do not
 verify the native interaction. See the [release checklist](RELEASING.md#native-acceptance-checks)
 for what to record.
 

@@ -306,6 +306,23 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         print("PASS: automatic layout recovered deliberately invalid own saved control positions")
       }
       try await checkSelectivePlacement(in: application, fixture: fixture)
+      // Start from another app with a real first responder. Otherwise the
+      // Settings window above can mask a dropdown that keeps keyboard focus.
+      let editor = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 80),
+        styleMask: [.titled], backing: .buffered, defer: false)
+      editor.isReleasedWhenClosed = false
+      defer { editor.close() }
+      editor.title = "TrayNook focus test"
+      let text = NSTextView(frame: editor.contentView!.bounds)
+      editor.contentView = text
+      editor.center()
+      editor.makeKeyAndOrderFront(nil)
+      editor.makeFirstResponder(text)
+      NSApp.activate(ignoringOtherApps: true)
+      func editorFocused() -> Bool {
+        NSApp.isActive && editor.isKeyWindow && editor.firstResponder === text
+      }
+      try await wait("test editor to receive focus", seconds: 3) { editorFocused() }
       guard let launcher = find("Open TrayNook", in: application) else {
         throw CheckFailure("Production launcher is not accessible.")
       }
@@ -320,7 +337,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
         guard let toggle = find("Open TrayNook", in: application) else { throw CheckFailure("Launcher disappeared.") }
         try press(toggle, description: "close dropdown from launcher")
         try await wait("dropdown closed from launcher", seconds: 3) {
-          self.button(self.fixtureName, in: application) == nil
+          self.button(self.fixtureName, in: application) == nil && editorFocused()
         }
         guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
           ownControlFrames(application) == controlsBeforeToggles else {
@@ -353,6 +370,9 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       }
       defer { try? FileManager.default.removeItem(at: signal("watch-hidden")) }
       try await armHandoffMonitor()
+      guard !editorFocused(), NSWorkspace.shared.frontmostApplication?.processIdentifier == production.processIdentifier else {
+        throw CheckFailure("The production dropdown never took focus from the test editor.")
+      }
       let activationStarted = ProcessInfo.processInfo.systemUptime
       try press(proxy, description: "actual DropdownView fixture button")
       try await wait("fixture native menu open and close after proxy action", seconds: 12) {
@@ -371,7 +391,7 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       print("PASS: actual proxy AXPress delivered exactly one fixture action and a native NSMenu open/close cycle")
       try await wait("restored concealment after native menu dismissal", seconds: 12) {
         self.fixtureOnscreen(pid: fixture.processIdentifier) == false
-          && self.button("Show All Temporarily", in: application) != nil
+          && self.button("Show All Temporarily", in: application) != nil && editorFocused()
       }
       if let text = try? String(contentsOf: signal("menu-close-uptime"), encoding: .utf8),
         let closed = Double(text) {
@@ -380,12 +400,14 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       let restoredDeadline = Date().addingTimeInterval(4)
       while Date() < restoredDeadline {
         try requireHiddenSentinel()
+        guard editorFocused() else { throw CheckFailure("The test editor lost focus after menu dismissal.") }
         guard fixtureOnscreen(pid: fixture.processIdentifier) == false,
           button("Show All Temporarily", in: application) != nil else {
           throw CheckFailure("Restored concealment did not survive the next production inventory poll.")
         }
         try await Task.sleep(for: .milliseconds(200))
       }
+      print("PASS: focus returned to the original editor and stayed there through the next poll")
       try requireHiddenSentinel()
       try requirePointerBudget()
       try FileManager.default.removeItem(at: signal("watch-hidden"))
@@ -451,6 +473,9 @@ private final class DropdownCheck: NSObject, NSApplicationDelegate, NSMenuDelega
       try await wait("selected source returned after dismissal", seconds: 8) {
         guard let show = self.button("Show All Temporarily", in: application) else { return false }
         return self.isEnabled(show) && self.fixtureOnscreen(pid: fixture.processIdentifier) == false
+      }
+      guard NSWorkspace.shared.frontmostApplication?.processIdentifier == production.processIdentifier else {
+        throw CheckFailure("Returning the icon took focus away from Settings.")
       }
       try requireHiddenSentinel()
       guard events().components(separatedBy: "\n").filter({ $0 == "action" }).count == 1 else {

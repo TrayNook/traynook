@@ -19,6 +19,12 @@ requires `AXShowMenu`. The two explicit mouse commands use the same
 handoff and verify the pointer target before clicking. If there is no
 safe position, the handoff stops. Showing all items remains a separate action.
 
+The dropdown borrows keyboard focus from the foreground app. On selection,
+return focus as the dropdown closes, before sending the native action.
+Only yield to the saved app if it is still running and visible and TrayNook
+still owns focus. A later icon return must leave focus alone, since the user
+may have opened a window or switched apps while the menu was open.
+
 An app can open its menu while the Accessibility call times out. Once
 delivery starts, never retry or switch to mouse input automatically.
 Return the item after dismissal when the user has finished interacting

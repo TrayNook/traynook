@@ -420,7 +420,7 @@ struct ConcealmentRecoveryTests {
     defer { fixture.close() }
     let model = fixture.model
     var attempts = 0
-    model.runOperation(revealOnFailure: false, deactivateApp: false,
+    model.runOperation(revealOnFailure: false, focus: .unchanged,
       diagnosticContext: "activation", activation: .init(.delivery)) {
       attempts += 1
       throw interruption
@@ -432,6 +432,29 @@ struct ConcealmentRecoveryTests {
     #expect(events.map(\.outcome) == [.started, .deferred])
     #expect(events.map(\.reason) == [nil, NativeMenuBarController.diagnosticReason(interruption)])
     #expect(events.map(\.activationRefusal) == [nil, .delivery])
+  }
+
+  @Test("Every dropdown action hands focus back once, even if native preparation fails",
+    arguments: [NativeMenuBarController.Activation.primary, .secondary, .inPlace, .mouse, .secondaryMouse])
+  func dropdownActionFocus(_ action: NativeMenuBarController.Activation) async throws {
+    let fixture = Fixture(boundWindows: true, diagnosticHistory: DiagnosticHistory(url: nil))
+    defer { fixture.close() }
+    let model = fixture.model
+    let selection = try #require(model.dropdownSelections.first)
+    model.dropdownOpened()
+    model.native.remove() // Refuse the action without sending mouse or AX input.
+    var requests: [Bool] = []
+    model.closeDropdown = { [weak model] restore in
+      requests.append(restore)
+      model?.dropdownClosed()
+    }
+    model.activate(selection, activation: action)
+    #expect(requests == [true])
+    try await waitUntil { !model.busy }
+    #expect(requests == [true])
+    model.runOperation(focus: .unchanged, diagnosticContext: "selectedReturn") {}
+    try await waitUntil { !model.busy }
+    #expect(requests == [true, false])
   }
 
   @Test("A healthy dropdown click requests fresh verification after a timeout or an exhausted poll",
@@ -451,7 +474,11 @@ struct ConcealmentRecoveryTests {
     // Stop at native readiness. A refused attempt must surface a failure without posting input.
     model.native.remove()
     var closed = 0
-    model.closeDropdown = { [weak model] in closed += 1; model?.dropdownClosed() }
+    model.closeDropdown = { [weak model] restoringFocus in
+      #expect(restoringFocus)
+      closed += 1
+      model?.dropdownClosed()
+    }
     model.showSettings = { Issue.record("The proxy opened Settings") }
     model.activate(item, activation: change == "budget" ? .secondary : .primary)
     model.activate(item)
@@ -540,11 +567,12 @@ struct ConcealmentRecoveryTests {
     let model = fixture.model
     let saved = model.layout
     var started = false, cleaned = 0
-    model.closeDropdown = { [weak model] in
+    model.closeDropdown = { [weak model] restoringFocus in
+      #expect(!restoringFocus)
       model?.dropdownClosed()
       model?.performVisibilityAction(.stop)
     }
-    model.runOperation(revealOnFailure: false, deactivateApp: false, cleanup: { cleaned += 1 }) {
+    model.runOperation(revealOnFailure: false, focus: .unchanged, cleanup: { cleaned += 1 }) {
       started = true
     }
     try await waitUntil { !model.busy }
@@ -650,7 +678,7 @@ struct ConcealmentRecoveryTests {
     var preparations = 0
     var validations = 0
     var deliveries = 0
-    model.runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "activation") {
+    model.runOperation(revealOnFailure: false, focus: .unchanged, diagnosticContext: "activation") {
       let prepared = try await model.prepareActivation(item, prepare: { original, validate in
         preparations += 1
         #expect(original == item)

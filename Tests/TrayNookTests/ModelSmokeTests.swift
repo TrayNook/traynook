@@ -174,7 +174,7 @@ struct ModelSmokeTests {
     var revealed = false
     let onReveal = native.onReveal
     native.onReveal = { revealed = true; onReveal?() }
-    model.runOperation(deactivateApp: false) {
+    model.runOperation(focus: .unchanged) {
       model.environmentChanged(displayChange)
       if verified { model.validateConcealment { _ in true } }
       if cancelled { throw CancellationError() }
@@ -189,7 +189,7 @@ struct ModelSmokeTests {
   func handoff(_ action: String) async throws {
     let model = launchModel()
     defer { controls.close(stopping: model) }
-    model.runOperation(deactivateApp: false) {
+    model.runOperation(focus: .unchanged) {
       let preserved = native.verifyDisplayChangeBehavior {
         model.environmentChanged(displayChange)
         return model.operationTask?.isCancelled == false && model.watchPanel(dismissed: true)
@@ -242,7 +242,7 @@ struct ModelSmokeTests {
     try await finish(model)
     #expect(model.reapplyNotBefore == nil && original?.reason == .operationFailure)
     #expect(model.lastReveal == original && original?.failure == "layout.responseTimedOut")
-    model.runOperation(deactivateApp: false) {
+    model.runOperation(focus: .unchanged) {
       model.recordOperationFailure(AppError.message("Private item label"), context: "placement",
         affectedBundles: ["example.refusing"])
       original = model.lastReveal
@@ -269,7 +269,7 @@ struct ModelSmokeTests {
       let model = AppModel(native: native, store: nil)
       model.permissionGranted = true
       model.showSettings = { Issue.record("Activation opened Settings") }
-      model.runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: context,
+      model.runOperation(revealOnFailure: false, focus: .unchanged, diagnosticContext: context,
         activation: .init(.preparation)) {
         if let error { throw error }
       }
@@ -436,7 +436,7 @@ struct ModelSmokeTests {
     ])
     editing.layout = original
     var dropdownClosed = false
-    editing.closeDropdown = { dropdownClosed = true }
+    editing.closeDropdown = { _ in dropdownClosed = true }
     editing.setPlacement(keys[0], .dropdown)
     #expect(editing.layout == original && !editing.busy && !editing.undoManager.canUndo && !dropdownClosed)
     #expect(!editing.commitPreviewMove(keys[3], to: .dropdown))

@@ -5,7 +5,9 @@
 Click the tray in your menu bar to open the dropdown. Click an app to
 show its real icon beside TrayNook and open the icon’s usual menu or panel.
 Other hidden icons stay hidden. TrayNook returns the icon after you dismiss
-the menu or finish using the panel.
+the menu or finish using the panel. When you dismiss a menu, you can
+continue typing in the app you were using. If you open a window or switch
+apps, returning the icon leaves keyboard focus where you put it.
 
 Right-click an app in the dropdown for additional options.
 

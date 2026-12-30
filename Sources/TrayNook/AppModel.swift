@@ -137,7 +137,7 @@ final class AppModel: ObservableObject {
   @Published var proxyImages: [String: ProxyImage] = [:]
   let native: NativeMenuBarController
   let undoManager = UndoManager()
-  var closeDropdown: (() -> Void)?
+  var closeDropdown: ((_ restoringFocus: Bool) -> Void)?
   var showSettings: (() -> Void)?
   var settingsIsKey: () -> Bool = { false }
   private let store: LayoutStore?
@@ -218,7 +218,7 @@ final class AppModel: ObservableObject {
     guard native.hasPendingActivation, !busy, !observingMenu, !waitingForDisplayInventory else { return }
     cancelPanelWatch()
     modelLog.notice("dropdown closed; returning the promoted item")
-    runOperation(restoreSettingsFocus: false, revealOnFailure: false, deactivateApp: false,
+    runOperation(revealOnFailure: false, focus: .unchanged,
       diagnosticContext: "selectedReturn") {
       try await self.returnPromotedItem(automatically: true)
       self.message = nil
@@ -2513,7 +2513,7 @@ final class AppModel: ObservableObject {
     placementOperationRunning = true
     if !attemptedLaunchRestore { transition(to: .idle) }
     message = nil
-    runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "placement", cleanup: {
+    runOperation(revealOnFailure: false, focus: .unchanged, diagnosticContext: "placement", cleanup: {
       self.placementOperationRunning = false
       if !self.pendingPlacements.isEmpty { self.pendingPlacements = [:] }
       self.placementStatuses.removeAll()
@@ -2709,7 +2709,7 @@ final class AppModel: ObservableObject {
     let progress = L("Applying placements…")
     message = progress
     var failure: DiagnosticHistory.SavedLayoutFailure?
-    runOperation(revealOnFailure: false, deactivateApp: !fromDropdown, keepDropdown: fromDropdown,
+    runOperation(revealOnFailure: false, focus: fromDropdown ? .unchanged : .restoreSettings, keepDropdown: fromDropdown,
       diagnosticContext: "layout", savedLayoutFailure: { failure }, cleanup: {
         if self.message == progress { self.message = nil }
       }) {
@@ -3117,7 +3117,7 @@ final class AppModel: ObservableObject {
     cancelPanelWatch()
     activeProxyKey = item.identity.persistentKey
     let progress = ActivationProgress()
-    runOperation(restoreSettingsFocus: false, revealOnFailure: false,
+    runOperation(revealOnFailure: false, focus: .previousApplication,
       diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
       activation: progress, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
       self.message = nil
@@ -3264,7 +3264,7 @@ final class AppModel: ObservableObject {
     guard await canReturnPromotedItem() else { throw NativeMenuActionError.inputNotIdle }
     modelLog.notice("interface closed; returning the promoted item")
     var outcome: Result<Void, Error>?
-    runOperation(restoreSettingsFocus: false, revealOnFailure: false, deactivateApp: false,
+    runOperation(revealOnFailure: false, focus: .unchanged,
       diagnosticContext: "selectedReturn") {
       do {
         try await self.restoreActivation(.automatic)
@@ -3291,7 +3291,13 @@ final class AppModel: ObservableObject {
     }
   }
 
-  func runOperation(restoreSettingsFocus: Bool = true, revealOnFailure: Bool = true, deactivateApp: Bool = true,
+  enum OperationFocus {
+    case unchanged
+    case restoreSettings
+    case previousApplication
+  }
+
+  func runOperation(revealOnFailure: Bool = true, focus: OperationFocus = .restoreSettings,
     keepDropdown: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
     savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
@@ -3377,11 +3383,13 @@ final class AppModel: ObservableObject {
       operationInitialReveal = nil
       operationTask = nil
       applyPendingMenuBarOrder()
-      if deactivateApp && restoreSettingsFocus && wasActive && !Task.isCancelled { NSApp.activate(ignoringOtherApps: true) }
+      if focus == .restoreSettings && wasActive && !Task.isCancelled { NSApp.activate(ignoringOtherApps: true) }
       if diagnosticContext != "placement" || !deferredPlacements.isWaiting { refresh() }
     }
-    if !keepDropdown { closeDropdown?() }
-    if deactivateApp { NSApp.deactivate() }
+    // Give up the dropdown's focus before dispatching the native action.
+    // Its menu, an editor or a later app switch owns focus from then on.
+    if !keepDropdown { closeDropdown?(focus == .previousApplication) }
+    if focus == .restoreSettings { NSApp.deactivate() }
   }
 
   func restoreAll() {
@@ -3425,7 +3433,7 @@ final class AppModel: ObservableObject {
     guard canEdit else { return }
     if !attemptedLaunchRestore { transition(to: .idle) }
     message = nil
-    runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "menuBarOrder") {
+    runOperation(revealOnFailure: false, focus: .unchanged, diagnosticContext: "menuBarOrder") {
       if self.native.hasPendingActivation { try await self.restoreActivation() }
       try await self.synchronizeMenuBarOrder(ordered)
     }

@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let store = LayoutStore(url: support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "io.github.mahenzon.TrayNook.dev")
       .appendingPathComponent("layout.json"))
     model = AppModel(native: native, store: smokeTest ? nil : store)
-    model.closeDropdown = { [weak self] in self?.popover.performClose(nil) }
+    model.closeDropdown = { [weak self] restore in self?.dismissDropdown(restoringFocus: restore) }
     model.showSettings = { [weak self] in self?.openSettings() }
     model.settingsIsKey = { [weak self] in self?.settingsWindow?.isKeyWindow == true }
     updates.onReminderChange = { [weak self] in self?.setUpdateReminder($0) }
@@ -221,10 +221,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   }
 
   private func dismissDropdown(restoringFocus: Bool) {
+    // performClose can synchronously clear the saved app or open another UI.
+    let request = dropdownRequest
     let previous = restoringFocus && NSApp.isActive ? dropdownPreviousApplication : nil
     dropdownPreviousApplication = nil
     popover.performClose(nil)
-    if let previous, previous.processIdentifier != getpid() { previous.activate(options: []) }
+    guard let previous, request == dropdownRequest, NSApp.isActive,
+      NSWorkspace.shared.frontmostApplication == .current,
+      previous != .current, !previous.isTerminated, !previous.isHidden else { return }
+    if #available(macOS 14, *) {
+      NSApp.yieldActivation(to: previous)
+      previous.activate(from: .current, options: [])
+    } else {
+      previous.activate(options: [])
+    }
   }
 
   private func startDropdownEscapeMonitoring() {
