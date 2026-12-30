@@ -321,9 +321,15 @@ or posted drag stops these retries. A change of active row is handled separately
 After a drag, a missing bundle identifier on an unchanged window and process
 can delay verification within the 500 ms landing check. A new read must match
 all original bindings before the click. No drag or click is replayed.
-A failed activation shows its explanation in the next dropdown and leaves
-Settings closed. Run `Scripts/test.sh --filter HandoffRecoveryTests` to check
-the retry limits, landing checks and delivery boundary. To replay
+A failed activation leaves Settings closed. An interruption before delivery
+shows “Couldn’t open the menu. Try again.” in the next dropdown. Once a press
+may have reached the app, check the app before trying again. A verified
+automatic return clears the interruption notice for that promotion only.
+Losing the original window does not verify its return. The activation stage
+and reason remain in diagnostic history.
+
+Run `Scripts/test.sh --filter HandoffRecoveryTests` to check the interruption
+messages, retry limits, landing checks and delivery boundary. To replay
 both display arrangements and the click after a slow poll, run
 `Scripts/test.sh --filter 'timeoutMirrors|TimeoutInventoryTests'` and
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter 'clickDuringSlowDiscovery|slowClickRevalidation|activationGates'`.

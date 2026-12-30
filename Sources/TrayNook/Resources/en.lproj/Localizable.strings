@@ -206,3 +206,6 @@
 "Changes saved. Checking menu-bar items…" = "Changes saved. Checking menu-bar items…";
 "Changes saved. Moves resume when input stops." = "Changes saved. Moves resume when input stops.";
 "Close the dropdown to resume pending moves." = "Close the dropdown to resume pending moves.";
+"Couldn’t open the menu. Try again." = "Couldn’t open the menu. Try again.";
+"Check the app before trying again." = "Check the app before trying again.";
+"Close the dropdown to return the icon." = "Close the dropdown to return the icon.";

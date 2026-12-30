@@ -196,7 +196,8 @@ final class AppModel: ObservableObject {
   private(set) var dropdownShown = false
   @Published private(set) var activeProxyKey: String?
   @Published private(set) var observingMenu = false
-  @Published private(set) var dropdownFailure: String?
+  @Published private var dropdownFeedback = DropdownFeedback()
+  var dropdownFailure: String? { dropdownFeedback.message }
 
   // Sizing can create commands even when the popover never appears.
   // Expiring that grid alone must not start a return or retire a newer grid.
@@ -207,7 +208,7 @@ final class AppModel: ObservableObject {
   }
 
   func dropdownClosed() {
-    if dropdownFailure != nil { dropdownFailure = nil }
+    if dropdownFailure != nil { dropdownFeedback = DropdownFeedback() }
     invalidateDropdownPresentation(dropdownPresentation)
     dropdownShown = false
     if !busy, !observingMenu, !native.hasPendingActivation,
@@ -2906,15 +2907,25 @@ final class AppModel: ObservableObject {
     return warnings
   }
 
-  static func deliverActivationOnce(
+  /// The delivery stage includes checks before mouse-down. Keep the actual
+  /// delivery boundary for feedback without changing the recorded stage.
+  final class ActivationProgress {
+    var stage: DiagnosticHistory.ActivationRefusal
+    var deliveryStarted = false
+
+    init(_ stage: DiagnosticHistory.ActivationRefusal = .previousReturn) {
+      self.stage = stage
+    }
+  }
+
+  static func deliverActivationOnce(progress: ActivationProgress = ActivationProgress(),
     activate: @MainActor (_ deliveryStarted: @MainActor () -> Void) async throws -> Void,
     cleanupUndelivered: () -> Void) async throws {
     try Task.checkCancellation()
-    var deliveryStarted = false
-    do { try await activate { deliveryStarted = true } }
+    do { try await activate { progress.deliveryStarted = true } }
     catch {
       // Inventory can become stale after a pointer button event was posted.
-      if !deliveryStarted, !Task.isCancelled, let failure = error as? NativeMenuActionError,
+      if !progress.deliveryStarted, !Task.isCancelled, let failure = error as? NativeMenuActionError,
         [.inputNotIdle, .inventoryUnavailable].contains(failure) {
         cleanupUndelivered()
       }
@@ -2977,15 +2988,15 @@ final class AppModel: ObservableObject {
     // A previous panel's lifetime must never restore this new interaction.
     cancelPanelWatch()
     activeProxyKey = item.identity.persistentKey
-    var refusal = DiagnosticHistory.ActivationRefusal.previousReturn
+    let progress = ActivationProgress()
     runOperation(restoreSettingsFocus: false, revealOnFailure: false,
       diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
-      activationRefusal: { refusal }, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
+      activation: progress, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
       self.message = nil
       if self.native.hasPendingActivation { try await self.returnPromotedItem() }
-      refusal = .readiness
+      progress.stage = .readiness
       try await self.native.waitForActivationReadiness(item, secondary: secondary)
-      refusal = .preparation
+      progress.stage = .preparation
       let prepared: ClassifiedSourceItem
       do {
         prepared = try await self.prepareActivation(item, prepare: self.native.prepareActivation,
@@ -3001,9 +3012,9 @@ final class AppModel: ObservableObject {
       defer { if !backgroundObservation { interaction?.cancel() } }
       var responseTimedOut = false
       var cleanupScheduled = false
-      refusal = .delivery
+      progress.stage = .delivery
       do {
-        try await Self.deliverActivationOnce(activate: { deliveryStarted in
+        try await Self.deliverActivationOnce(progress: progress, activate: { deliveryStarted in
           try await self.native.activatePrepared(prepared, secondary: secondary, deliveryStarted: deliveryStarted)
         }, cleanupUndelivered: {
           cleanupScheduled = self.watchPanel(dismissed: true)
@@ -3016,7 +3027,7 @@ final class AppModel: ObservableObject {
         }
         throw error
       }
-      refusal = .response
+      progress.stage = .response
       self.observingMenu = true
       let dismissed = await interaction?.waitForDismissal(retainingObservationOnTimeout: true) == true
       self.observingMenu = false
@@ -3026,7 +3037,7 @@ final class AppModel: ObservableObject {
         throw NativeMenuActionError.responseTimedOut
       }
       if dismissed {
-        refusal = .selectedReturn
+        progress.stage = .selectedReturn
         try await self.returnPromotedItem(automatically: true)
       } else {
         backgroundObservation = self.watchPanel(interaction: interaction, owner: owner)
@@ -3035,6 +3046,11 @@ final class AppModel: ObservableObject {
         }
       }
     }
+  }
+
+  private func restoreActivation(beforeNextActivation: Bool = false) async throws {
+    let restored = try await native.restoreActivation(beforeNextActivation: beforeNextActivation)
+    if !Task.isCancelled, dropdownFailure != nil { dropdownFeedback.restored(restored) }
   }
 
   /// Once the panel the activation opened is gone, return the item on its own
@@ -3046,7 +3062,7 @@ final class AppModel: ObservableObject {
       watchPanel(dismissed: true)
       return
     }
-    do { try await native.restoreActivation(beforeNextActivation: !automatically) }
+    do { try await restoreActivation(beforeNextActivation: !automatically) }
     catch {
       if NativeMenuBarController.shouldRetrySelectedReturn(after: error) {
         watchPanel(dismissed: true)
@@ -3115,7 +3131,7 @@ final class AppModel: ObservableObject {
     runOperation(restoreSettingsFocus: false, revealOnFailure: false, deactivateApp: false,
       diagnosticContext: "selectedReturn") {
       do {
-        try await self.native.restoreActivation()
+        try await self.restoreActivation()
         self.message = nil
         outcome = .success(())
       } catch {
@@ -3143,7 +3159,7 @@ final class AppModel: ObservableObject {
     keepDropdown: Bool = false,
     diagnosticContext: String = "operation", affectedBundles: [String] = [],
     savedLayoutFailure: (@MainActor () -> DiagnosticHistory.SavedLayoutFailure?)? = nil,
-    activationRefusal: (@MainActor () -> DiagnosticHistory.ActivationRefusal)? = nil,
+    activation: ActivationProgress? = nil,
     cleanup: (@MainActor () -> Void)? = nil,
     _ operation: @escaping @MainActor () async throws -> Void) {
     guard !busy, !sessionSuspended else { cleanup?(); return }
@@ -3155,7 +3171,7 @@ final class AppModel: ObservableObject {
     let diagnosticCategory: DiagnosticHistory.Category? = diagnosticOperation.map {
       $0 == .activation ? .activation : .layout
     }
-    if diagnosticOperation == .activation { dropdownFailure = nil }
+    if diagnosticOperation == .activation { dropdownFeedback = DropdownFeedback() }
     let diagnosticID = UUID()
     if let diagnosticCategory {
       diagnosticHistory.record(diagnosticCategory, outcome: .started,
@@ -3189,8 +3205,7 @@ final class AppModel: ObservableObject {
           // A failed handoff must not bring Settings in front of the selected app.
           // Keep the explanation for the next dropdown, even if a poll clears message.
           if diagnosticOperation == .activation {
-            dropdownFailure = diagnosticReason == .inventoryUnavailable && activationRefusal?() == .preparation
-              ? L("Couldn’t verify this icon. Click it to try again.") : error.localizedDescription
+            dropdownFeedback.record(error, activation: activation, pendingReturn: native.pendingActivationID)
           }
           if lastReveal == previousReveal {
             recordOperationFailure(error, context: diagnosticContext, affectedBundles: affected)
@@ -3213,7 +3228,7 @@ final class AppModel: ObservableObject {
       if let diagnosticCategory {
         let failure = diagnosticReason == .inventoryUnavailable ? savedLayoutFailure?() : nil
         let refusal = diagnosticOutcome == .failed || diagnosticOutcome == .deferred
-          ? activationRefusal?() : nil
+          ? activation?.stage : nil
         diagnosticHistory.record(diagnosticCategory, outcome: diagnosticOutcome, reason: diagnosticReason,
           operation: diagnosticOperation, bundleIdentifier: affectedBundles.first, operationID: diagnosticID,
           savedLayoutRefusal: failure?.stage, controlGeometryRefusal: failure?.controlGeometry,
@@ -3275,7 +3290,7 @@ final class AppModel: ObservableObject {
     if !attemptedLaunchRestore { transition(to: .idle) }
     message = nil
     runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: "menuBarOrder") {
-      if self.native.hasPendingActivation { try await self.native.restoreActivation() }
+      if self.native.hasPendingActivation { try await self.restoreActivation() }
       try await self.synchronizeMenuBarOrder(ordered)
     }
   }

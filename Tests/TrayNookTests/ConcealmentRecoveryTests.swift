@@ -421,7 +421,7 @@ struct ConcealmentRecoveryTests {
     let model = fixture.model
     var attempts = 0
     model.runOperation(revealOnFailure: false, deactivateApp: false,
-      diagnosticContext: "activation", activationRefusal: { .delivery }) {
+      diagnosticContext: "activation", activation: .init(.delivery)) {
       attempts += 1
       throw interruption
     }

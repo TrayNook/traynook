@@ -259,6 +259,7 @@ struct ModelSmokeTests {
     defer { controls.close() }
     let cases: [(Error?, String, String?)] = [
       (NativeMenuActionError.inventoryUnavailable, "activation", L("Couldn’t verify this icon. Click it to try again.")),
+      (NativeMenuActionError.inputInterrupted, "activation", L("Couldn’t open the menu. Try again.")),
       (NativeMenuActionError.inputNotIdle, "activation", NativeMenuActionError.inputNotIdle.localizedDescription),
       (AppError.message("Activation"), "activation", "Activation"),
       (CancellationError(), "activation", nil), (nil, "activation", nil),
@@ -269,7 +270,7 @@ struct ModelSmokeTests {
       model.permissionGranted = true
       model.showSettings = { Issue.record("Activation opened Settings") }
       model.runOperation(revealOnFailure: false, deactivateApp: false, diagnosticContext: context,
-        activationRefusal: { .preparation }) {
+        activation: .init(.preparation)) {
         if let error { throw error }
       }
       try await finish(model)

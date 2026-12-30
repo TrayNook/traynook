@@ -1346,6 +1346,7 @@ final class NativeMenuBarController: NSObject {
   private var pendingDrag: PendingDrag?
   private var activeEventRelay: TargetedMenuBarEventRelay?
   var hasPendingActivation: Bool { pendingActivation != nil }
+  var pendingActivationID: UUID? { pendingActivation?.operationID }
   var pendingActivationBundleIdentifier: String? { pendingActivation?.source.observation.bundleIdentifier }
 
   enum VisiblePlacement {
@@ -2071,8 +2072,11 @@ final class NativeMenuBarController: NSObject {
     return target
   }
 
-  func restoreActivation(beforeNextActivation: Bool = false) async throws {
-    guard let original = pendingActivation else { return }
+  /// Only a verified placement acknowledges an interrupted promotion. Losing
+  /// its window or dropping an obsolete pending record is not a return.
+  @discardableResult
+  func restoreActivation(beforeNextActivation: Bool = false) async throws -> UUID? {
+    guard let original = pendingActivation else { return nil }
     guard !isBusy else { throw MenuBarFailure(L("Another menu-bar action is in progress.")) }
     lastSelectedReturnRefusal = nil
     let bundle = original.source.observation.bundleIdentifier
@@ -2105,7 +2109,7 @@ final class NativeMenuBarController: NSObject {
           guard pending.sourceWindow == original.sourceWindow else { throw NativeMenuActionError.inventoryUnavailable }
           pendingActivation = nil
           outcome = .completed; reason = .identityChanged
-          return
+          return nil
         }
         guard initialBindings.contains(pending.sourceWindow) else {
           throw NativeMenuActionError.inventoryUnavailable
@@ -2118,7 +2122,7 @@ final class NativeMenuBarController: NSObject {
         if beforeNextActivation && target.safelyHidden {
           pendingActivation = nil
           outcome = .completed; reason = nil
-          return
+          return nil
         }
         let boundary = isConcealed ? environment.boundaryWindow : nil
         stage = .windowBindings
@@ -2148,7 +2152,7 @@ final class NativeMenuBarController: NSObject {
           guard pending.sourceWindow == original.sourceWindow else { throw NativeMenuActionError.inventoryUnavailable }
           pendingActivation = nil
           outcome = .completed; reason = .identityChanged
-          return
+          return nil
         }
         let returningAfterNeighbor = anchor == pending.alternateReturn?.binding
         let originalGap = returningAfterNeighbor ? pending.alternateReturn?.gap
@@ -2236,7 +2240,7 @@ final class NativeMenuBarController: NSObject {
         })
         pendingActivation = nil
         outcome = .completed; reason = nil
-        return
+        return original.operationID
       } catch let error as NativeMenuActionError where [.inputNotIdle, .inputInterrupted].contains(error) {
         reason = Self.diagnosticReason(error)
         guard attempt < 2 else { throw error }
@@ -2253,6 +2257,7 @@ final class NativeMenuBarController: NSObject {
         throw error
       }
     }
+    return nil
   }
 
   static func verifySelectedReturn(restored: () throws -> Bool, move: () async throws -> Void,

@@ -1,3 +1,4 @@
+import Foundation
 import InventoryIdentityCore
 import Testing
 
@@ -6,6 +7,61 @@ import Testing
 @Suite("Selected item return recovery")
 @MainActor
 struct HandoffRecoveryTests {
+  @Test("Only a verified return of the interrupted promotion clears its dropdown notice")
+  func interruptedPromotionFeedback() async throws {
+    let first = UUID(), second = UUID()
+    var feedback = DropdownFeedback()
+    let retry = L("Couldn’t open the menu. Try again.")
+    let interruption = NativeMenuActionError.inputInterrupted
+    feedback.record(interruption, activation: .init(.preparation), pendingReturn: first)
+    #expect(feedback.message == retry)
+    feedback.restored(nil)
+    #expect(feedback.message == retry)
+    feedback.record(interruption, activation: .init(.preparation), pendingReturn: second)
+    feedback.restored(first)
+    #expect(feedback.message == retry)
+    var attempts = 0
+    try await NativeMenuBarController.retrySelectedReturn(isPending: { attempts < 2 }, restore: {
+      attempts += 1
+      #expect(feedback.message == retry)
+      if attempts == 1 { throw interruption }
+      feedback.restored(second)
+    }, sleep: { _ in })
+    #expect(attempts == 2)
+    #expect(feedback.message == nil)
+
+    feedback.record(interruption, activation: .init(.previousReturn), pendingReturn: first)
+    feedback.restored(first)
+    #expect(feedback.message == retry)
+    feedback.record(NativeMenuActionError.inventoryUnavailable, activation: .init(.preparation), pendingReturn: first)
+    feedback.restored(first)
+    #expect(feedback.message == L("Couldn’t verify this icon. Click it to try again."))
+  }
+
+  @Test("Only an interruption before delivery suggests opening the menu again", arguments: [false, true])
+  func interruptedDeliveryFeedback(_ pressed: Bool) async throws {
+    let progress = AppModel.ActivationProgress(.delivery)
+    var feedback = DropdownFeedback()
+    var attempts = 0
+    do {
+      try await AppModel.deliverActivationOnce(progress: progress, activate: { started in
+        attempts += 1
+        if pressed { started() }
+        throw NativeMenuActionError.inputInterrupted
+      }, cleanupUndelivered: { Issue.record("Unexpected cleanup") })
+    } catch {
+      feedback.record(error, activation: progress, pendingReturn: nil)
+    }
+    #expect(attempts == 1)
+    #expect(feedback.message == (pressed
+      ? L("Check the app before trying again.") : L("Couldn’t open the menu. Try again.")))
+    let id = UUID()
+    feedback.record(NativeMenuActionError.inputInterrupted, activation: .init(.selectedReturn), pendingReturn: id)
+    #expect(feedback.message == L("Close the dropdown to return the icon."))
+    feedback.restored(id)
+    #expect(feedback.message == nil)
+  }
+
   private let source = NativeMenuBarController.StatusWindowBinding(id: 10, pid: 100, bundle: "example.source")
   private let original = NativeMenuBarController.StatusWindowBinding(id: 20, pid: 200, bundle: "example.neighbor")
   private let boundary = NativeMenuBarController.StatusWindowBinding(id: 30, pid: 300, bundle: "example.traynook")

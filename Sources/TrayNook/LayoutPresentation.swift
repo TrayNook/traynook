@@ -22,6 +22,42 @@ enum VisibilityAction: Equatable {
   }
 }
 
+/// Only a verified return of this promotion can retire its interruption notice.
+struct DropdownFeedback {
+  private(set) var message: String?
+  private var interruptedReturn: UUID?
+
+  @MainActor mutating func record(_ error: Error, activation: AppModel.ActivationProgress?,
+    pendingReturn: UUID?) {
+    interruptedReturn = nil
+    switch error {
+    case NativeMenuActionError.inputInterrupted:
+      let stage = activation?.stage
+      if stage == .preparation || stage == .delivery || stage == .selectedReturn {
+        interruptedReturn = pendingReturn
+      }
+      switch stage {
+      case .previousReturn, .readiness, .preparation, .delivery:
+        message = activation?.deliveryStarted == true
+          ? L("Check the app before trying again.") : L("Couldn’t open the menu. Try again.")
+      case .selectedReturn:
+        message = L("Close the dropdown to return the icon.")
+      default:
+        message = L("Check the app before trying again.")
+      }
+    case NativeMenuActionError.inventoryUnavailable where activation?.stage == .preparation:
+      message = L("Couldn’t verify this icon. Click it to try again.")
+    default:
+      message = error.localizedDescription
+    }
+  }
+
+  mutating func restored(_ id: UUID?) {
+    guard let id, id == interruptedReturn else { return }
+    self = Self()
+  }
+}
+
 extension AppModel {
   var visibilityAction: VisibilityAction? {
     VisibilityAction(busy: busy || observingMenu, concealed: concealed, recovering: awaitingLayoutRecovery,
