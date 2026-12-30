@@ -846,6 +846,43 @@ final class AppModel: ObservableObject {
       now: Date = Date()) -> Bool {
       retry?.accepts(snapshot, on: observedDisplay, hidden: hidden, now: now) ?? true
     }
+
+    /// WindowServer, AX and the separator are read at different times.
+    /// Retry a missing window, lost row or a visible neighbour still sliding
+    /// over the separator. Never defer a known misplaced or re-keyed item.
+    @MainActor func needsRowRescan(after result: InventoryService.Inspection) -> Bool {
+      guard !observed.isEmpty, !changes.contains(where: {
+        $0.requiresReveal(known: known, hidden: hidden, verifiedVisible: [])
+      }) else { return false }
+      let inspection: NativeMenuBarController.Inspection
+      switch result {
+      case .failure(let failure): return failure.refusal == .windowMissing
+      case .success(let value): inspection = value
+      }
+      guard let boundary = inspection.expandedBoundary else {
+        return observed.allSatisfy {
+          guard let state = inspection.items[$0.observation.runtimeID] else { return false }
+          return state.behindBoundary == nil
+        }
+      }
+      var overlap = false
+      for item in observed {
+        let source = item.observation
+        guard let state = inspection.items[source.runtimeID] else { return false }
+        if state.behindBoundary == false { continue }
+        if state.behindBoundary == true {
+          guard item.manageability != .protected, let key = item.identity.persistentKey,
+            hidden.contains(key) else { return false }
+          continue
+        }
+        guard source.role == "AXMenuBarItem", source.isOnscreen == true,
+          let id = source.statusWindowIdentifier, id > 0, let frame = source.frame,
+          NativeMenuBarController.selectedReturnFrameMatches(frame, window: boundary)
+        else { return false }
+        overlap = true
+      }
+      return overlap
+    }
   }
 
   /// Explicit native operations retain their synchronous fresh inspection.
@@ -958,6 +995,30 @@ final class AppModel: ObservableObject {
     guard currentAccessibilityPermission() else {
       acceptPermissionLoss(snapshot)
       return true
+    }
+    // Two quick menu handoffs can each produce one mixed, mid-animation
+    // sample. Never count them as confirmation of an unsafe placement.
+    // Pass no rescan to the replacement poll, so a persistent overlap
+    // still reaches the normal concealment checks.
+    if let rescan, concealed, !waitingForDisplayInventory, pendingRefreshShowsProgress == nil,
+      snapshot.isFresh(), snapshot.layoutReadiness == .complete, prepared.needsRowRescan(after: result) {
+      scanComplete = false
+      do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+      guard isCurrent(), concealed, pendingRefreshShowsProgress == nil else { return false }
+      guard currentAccessibilityPermission() else { acceptPermissionLoss(snapshot); return true }
+      let fresh = await rescan()
+      guard isCurrent(), concealed, pendingRefreshShowsProgress == nil else { return false }
+      guard currentAccessibilityPermission(), fresh?.permission != .denied else {
+        acceptPermissionLoss(fresh)
+        return true
+      }
+      if let fresh, fresh.capturedAt > snapshot.capturedAt {
+        modelLog.notice("rechecking an unsettled menu-bar row with a new inventory")
+        return await acceptLatest(fresh)
+      }
+      // The short retry budget expired. Reinspect the original sample
+      // with the usual freshness and permission checks before counting it.
+      return await acceptLatest(snapshot)
     }
     let inventoryUnavailable = NativeMenuActionError.inventoryUnavailable.localizedDescription
     let isFresh = snapshot.isFresh()
@@ -2959,7 +3020,9 @@ final class AppModel: ObservableObject {
       let boundary = inspection.expandedBoundary, let windows = snapshot.statusWindows,
       failures.allSatisfy({ failure in
         let owned = windows.filter { $0.processIdentifier == failure.processIdentifier }
-        return owned.allSatisfy(\.isOnscreen) || (failure.bundleIdentifier.map(hidden.contains) == true
+        let placeholder = snapshot.items.contains { $0.observation.processIdentifier == failure.processIdentifier
+          && $0.observation.role == "UnverifiedStatusWindow" }
+        return (placeholder && owned.allSatisfy(\.isOnscreen)) || (failure.bundleIdentifier.map(hidden.contains) == true
           && owned.only(where: { NativeMenuBarController.hiddenSide($0.frame, boundary: boundary) == true }) != nil)
       }),
       snapshot.items.allSatisfy({ item in
@@ -2980,7 +3043,7 @@ final class AppModel: ObservableObject {
     return true
   }
 
-  func prepareActivation<T>(_ item: ClassifiedSourceItem,
+  func prepareActivation<T>(_ item: ClassifiedSourceItem, activation: NativeMenuBarController.Activation = .primary,
     prepare: (ClassifiedSourceItem, @MainActor (InventorySnapshot) throws -> Void) async throws -> T,
     revalidate: @escaping @MainActor (InventorySnapshot) -> Void) async throws -> T {
     // Deactivating the dropdown can move the AX row to another connected display.
@@ -3013,11 +3076,17 @@ final class AppModel: ObservableObject {
 
     let revision = displayChangeRevision
     let windowsBeforePreparation = lastCompleteStatusWindows
+    // A cached callback alone cannot follow a window exchange. Only a
+    // complete baseline for an app we already concealed can establish it.
+    let canFollowSwap = !activation.usesMouse && concealed && native.isConcealed
+      && !native.hasPendingActivation && layoutAvailable && scanComplete && unsafeScans == 0
+      && item.identity.persistentKey.flatMap { native.concealedSourcePIDs[$0] } == item.observation.processIdentifier
     do {
       canFollowActiveRow = true
       defer { canFollowActiveRow = false }
       return try await prepare(item) { snapshot in
-        try NativeMenuBarController.validateProxySelection(item, in: snapshot)
+        try NativeMenuBarController.validateProxySelection(item, in: snapshot,
+          beforeWindowSwap: canFollowSwap ? windowsBeforePreparation : nil, activation: activation)
         if !self.layoutAvailable || snapshot.layoutReadiness == .unavailable { try verify(snapshot) }
       }
     } catch NativeMenuActionError.inventoryUnavailable {
@@ -3032,7 +3101,7 @@ final class AppModel: ObservableObject {
     return try await prepare(item) { snapshot in
       guard self.concealed else { throw NativeMenuActionError.inventoryUnavailable }
       try NativeMenuBarController.validateProxySelection(item, in: snapshot,
-        beforeRowChange: windowsBeforePreparation)
+        beforeRowChange: windowsBeforePreparation, activation: activation)
       try verify(snapshot)
       modelLog.notice("verified new active menu-bar row before activation")
     }
@@ -3044,7 +3113,7 @@ final class AppModel: ObservableObject {
     let item = selection.item
     let owner = NSRunningApplication(processIdentifier: item.observation.processIdentifier)
     // Pause any old return while opening a new interface. A direct action
-    // leaves it for dropdownClosed or the next explicit mouse operation.
+    // leaves it for dropdownClosed or the next operation that shows an icon.
     cancelPanelWatch()
     activeProxyKey = item.identity.persistentKey
     let progress = ActivationProgress()
@@ -3052,21 +3121,21 @@ final class AppModel: ObservableObject {
       diagnosticContext: "activation", affectedBundles: item.observation.bundleIdentifier.map { [$0] } ?? [],
       activation: progress, cleanup: { if !self.observingMenu { self.activeProxyKey = nil } }) {
       self.message = nil
-      if activation.usesMouse && self.native.hasPendingActivation { try await self.returnPromotedItem() }
+      if activation.showsIcon && self.native.hasPendingActivation { try await self.returnPromotedItem() }
       progress.stage = .readiness
       try await self.native.waitForActivationReadiness(activation)
       progress.stage = .preparation
       let prepared: NativeMenuBarController.PreparedActivation
       do {
-        prepared = try await self.prepareActivation(item, prepare: { source, validate in
+        prepared = try await self.prepareActivation(item, activation: activation, prepare: { source, validate in
           try await self.native.prepareActivation(source, activation: activation, validateInventory: validate)
         }, revalidate: self.accept)
       } catch {
         // No activation was delivered, so a partially promoted source can return safely.
-        if activation.usesMouse { self.watchPanel(dismissed: true) }
+        if activation.showsIcon { self.watchPanel(dismissed: true) }
         throw error
       }
-      let needsReturn = activation.usesMouse && self.native.hasPendingActivation
+      let needsReturn = activation.showsIcon && self.native.hasPendingActivation
       let pid = item.observation.processIdentifier
       let interaction = await NativeMenuInteraction(processIdentifier: pid)
       var backgroundObservation = false

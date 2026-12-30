@@ -248,15 +248,18 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           throw CheckFailure("Could not verify the clipped fixture window and idle pointer before activation.")
         }
         try await checkActivation(target, native: native, secondary: false)
-        guard native.isConcealed == !hidden.isEmpty,
+        guard native.hasPendingActivation, WindowMetadata.read(ids: [id]).first?.isVisible == true else {
+          throw CheckFailure("The clipped fixture did not appear in the menu bar.")
+        }
+        try await native.restoreActivation()
+        guard !native.hasPendingActivation, native.isConcealed == !hidden.isEmpty,
           WindowMetadata.read(ids: [id]) == [original] else {
-          throw CheckFailure("The clipped fixture changed slots during activation.")
+          throw CheckFailure("The clipped fixture did not return to its original slot.")
         }
         try checkPointerReturn(to: pointer)
-        print("PASS: clipped fixture AXPress and native menu dismissal preserved slot and pointer")
+        print("PASS: clipped fixture AXPress and native menu dismissal restored slot and pointer")
         if target.observation.isOnscreen == false {
-          // A permanently attached NSMenu can anchor outside every display.
-          // Verify one Show command without opening the menu or moving the icon.
+          // A menu that starts with Show must still open on a normal click.
           try "".write(to: eventsURL, atomically: true, encoding: .utf8)
           try "attach".write(to: controlURL, atomically: true, encoding: .utf8)
           for _ in 0..<20 {
@@ -265,13 +268,24 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
           }
           guard try String(contentsOf: eventsURL, encoding: .utf8) == "attached\n"
           else { throw CheckFailure("The fixture failed to attach its menu.") }
-          try await native.activate(target, activation: .primary)
+          do { try await native.activate(target, activation: .primary) }
+          catch NativeMenuActionError.responseTimedOut { /* Check the event log without replaying. */ }
+          try await Task.sleep(for: .milliseconds(200))
+          guard try String(contentsOf: eventsURL, encoding: .utf8) == "attached\nmenu\n",
+            native.hasPendingActivation, WindowMetadata.read(ids: [id]).first?.isVisible == true
+          else { throw CheckFailure("A normal click must show the icon and open its menu without choosing Show.") }
+          try await native.restoreActivation()
+          guard !native.hasPendingActivation, WindowMetadata.read(ids: [id]) == [original] else {
+            throw CheckFailure("The attached menu fixture did not return after dismissal.")
+          }
+          try "attached\n".write(to: eventsURL, atomically: true, encoding: .utf8)
+          try await native.activate(target, activation: .inPlace)
           try await Task.sleep(for: .milliseconds(200))
           guard try String(contentsOf: eventsURL, encoding: .utf8) == "attached\nshow\n",
             !native.hasPendingActivation, WindowMetadata.read(ids: [id]) == [original]
           else { throw CheckFailure("Expected one Show command and no offscreen menu or promotion.") }
           try checkPointerReturn(to: pointer)
-          print("PASS: the hidden fixture received one Show command without opening its attached menu")
+          print("PASS: normal click opened the attached menu, only explicit in-place activation chose Show")
         }
       }
       print("NATIVE_MOVEMENT_CHECK_PASSED")
@@ -664,9 +678,6 @@ private final class MovementCheck: NSObject, NSApplicationDelegate, NSMenuDelega
     catch NativeMenuActionError.responseTimedOut {
       // AX menus can hold the synchronous response until dismissal. Observe
       // delivery and closure without issuing the action a second time.
-    }
-    guard !native.hasPendingActivation else {
-      throw CheckFailure("The fixture was unexpectedly promoted for a direct action.")
     }
     guard await observer?.waitForDismissal() == true else {
       throw CheckFailure("The fixture's native menu dismissal was not observed.")

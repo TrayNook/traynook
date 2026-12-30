@@ -43,8 +43,8 @@ extension InventorySnapshot {
     return failures
   }
 
-  /// Offscreen windows have no AX placeholder. Only a caller that already
-  /// owns their concealment can account for them without an AX item.
+  /// Offscreen windows can have a stale visibility bit and no AX placeholder.
+  /// The caller must prove concealment from ownership and display geometry.
   public func coversTimeouts(allowingHidden: (String, Int32, [StatusWindowState]) -> Bool) -> Bool {
     guard let failures = measuredTimeouts, let windows = statusWindows else { return false }
     for failure in failures {
@@ -53,7 +53,7 @@ extension InventorySnapshot {
       let matches = items.filter {
         $0.observation.processIdentifier == failure.processIdentifier || $0.observation.bundleIdentifier == bundle
       }
-      if matches.isEmpty, owned.allSatisfy({ !$0.isOnscreen && $0.menuBarRow == nil }),
+      if matches.isEmpty, owned.allSatisfy({ $0.menuBarRow == nil }),
         allowingHidden(bundle, failure.processIdentifier, owned) { continue }
       // Never infer sibling identities from a partial tree. The scanner clips
       // vertical padding to the AX row but preserves the full horizontal span.

@@ -9,9 +9,9 @@ macOS APIs can deliver; this records what replaces them and why.
 
 ## Pointer during native moves
 
-This applies to reordering and explicit mouse commands. Ordinary dropdown
-clicks use [in-place Accessibility actions](0007-use-proxies-and-native-interaction-handoff.md)
-and should pass `--require-still-pointer`.
+This applies to reordering, explicit mouse commands and the temporary
+[handoff of a dropdown icon](0007-use-proxies-and-native-interaction-handoff.md).
+**Open Without Showing Icon** avoids the move.
 
 The pointer-free routes tried in build 18 failed to reposition a status item.
 For a synthesized Command-drag or mouse click, TrayNook hides the pointer

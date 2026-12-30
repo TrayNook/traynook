@@ -20,10 +20,12 @@ enum TimeoutInventory {
     var windows = [
       StatusWindowState(processIdentifier: 100, windowIdentifier: 100, frame: target, isOnscreen: false),
       StatusWindowState(processIdentifier: 102, windowIdentifier: 102,
-        frame: ItemFrame(x: -2097, y: 0, width: 32, height: 37), isOnscreen: false),
+        frame: ItemFrame(x: -2097, y: 0, width: 32, height: 37), isOnscreen: change == "bothStale"),
       StatusWindowState(processIdentifier: 102, windowIdentifier: 103,
-        frame: ItemFrame(x: change == "desktop" ? -600 : -1519, y: change == "sibling" ? 0 : -1692,
-          width: change == "width" ? 33 : 32, height: 24), isOnscreen: change == "visible")
+        frame: ItemFrame(x: ["desktop", "visible"].contains(change) ? -600 : -1519, y: change == "sibling" ? 0 : -1692,
+          width: change == "width" ? 33 : 32, height: 24),
+        isOnscreen: ["visible", "staleMirror", "bothStale", "measured"].contains(change),
+        menuBarRow: change == "measured" ? .init(x: -1600, y: -1692, width: 3008, height: 24) : nil)
     ]
     if change == "single" { windows.removeLast() }
     if change == "missing" { windows.removeLast(2) }
@@ -88,7 +90,8 @@ enum TimeoutInventory {
 struct TimeoutInventoryTests {
   @Test("An unrelated hidden timeout can permit a dropdown check but never layout changes",
     arguments: ["single", "mirrored", "sibling", "visible", "width", "desktop", "missing", "duplicate", "unbound",
-      "wrongPID", "unknown", "expired", "denied", "mixed", "error", "budget", "selected", "differentDisplay"])
+      "wrongPID", "unknown", "expired", "denied", "mixed", "error", "budget", "selected", "differentDisplay",
+      "staleMirror", "bothStale", "measured"])
   @MainActor func hiddenDropdownTimeout(_ change: String) throws {
     let snapshot = TimeoutInventory.hiddenTimeout(change)
     let selected = try #require(change == "selected"
@@ -97,13 +100,15 @@ struct TimeoutInventoryTests {
     let displays = change == "differentDisplay" ? [TimeoutInventory.displays[0]] : TimeoutInventory.displays
     #expect(snapshot.layoutReadiness == .unavailable)
     #expect(NativeMenuBarController.coversDropdownTimeouts(snapshot, concealedSources: owners, displays: displays,
-      selecting: selected) == ["single", "mirrored"].contains(change))
+      selecting: selected) == ["single", "mirrored", "staleMirror", "bothStale"].contains(change))
   }
 
   @Test("All hidden copies must keep their native bindings across the activation scan",
-    arguments: ["stable", "before", "after", "visible", "owner", "shift", "boundary", "extra"])
+    arguments: ["stable", "before", "after", "visible", "owner", "shift", "boundary", "extra",
+      "staleMirror", "bothStale", "staleChanged"])
   @MainActor func hiddenTimeoutBindings(_ change: String) throws {
-    let snapshot = TimeoutInventory.hiddenTimeout()
+    let snapshot = TimeoutInventory.hiddenTimeout(change == "staleChanged" ? "bothStale" :
+      (["staleMirror", "bothStale"].contains(change) ? change : ""))
     var before: [NativeMenuBarController.StatusWindow] = try #require(snapshot.statusWindows).map {
       (.init(id: $0.windowIdentifier, pid: $0.processIdentifier,
         bundle: $0.processIdentifier == 102 ? "example.slow" : "example.hidden"), $0.frame, $0.isOnscreen)
@@ -114,6 +119,7 @@ struct TimeoutInventoryTests {
     case "before": before.removeLast()
     case "after": after.removeLast()
     case "visible": after[2].isOnscreen = true
+    case "staleChanged": after[2].isOnscreen = false
     case "owner": before[1].binding = .init(id: 102, pid: 102, bundle: "example.other")
     case "shift": after[2].frame = .init(x: -1518, y: -1692, width: 32, height: 24)
     case "boundary": boundary = .init(x: -2200, y: 0, width: 3026, height: 37)
@@ -121,7 +127,7 @@ struct TimeoutInventoryTests {
     default: before.reverse()
     }
     #expect(NativeMenuBarController.hiddenTimeoutsMatch(snapshot, boundary: boundary,
-      before: before, after: after) == (change == "stable"))
+      before: before, after: after) == ["stable", "staleMirror", "bothStale"].contains(change))
   }
 
   @Test("A clock rollback cannot make a complete inventory fresh")

@@ -29,6 +29,17 @@ windows can trigger temporary `geometryUnavailable` recovery after three
 scans. Two scans ending in unknown geometry trigger temporary recovery.
 If the entire row loses its boundary, scans within the first 500 ms count
 as one observation. A valid row clears that wait.
+
+After a menu closes, a visible neighbour can still report its old position
+while the separator has already moved back. TrayNook waits 200 ms and
+scans the row again if the two overlap, if the whole row loses its
+separator or if a window disappears between the scan and inspection.
+Only one replacement scan is allowed. A confirmed misplaced item or an
+identity change that requires a reveal still takes priority. Run
+`Scripts/test.sh --filter returningMenuNeighbour` to replay the positions.
+The serial AppKit test `missingWindowDuringReturn` also covers cancellation,
+permission loss and a window that stays missing.
+
 An explicit move to Menu Bar can wait behind the divider only while its
 original process, window, item and saved destination still match the request.
 
@@ -321,7 +332,9 @@ For a dropdown click, `protectedTimeouts: false` can still precede a successful
 `activation`. A hidden app that stops answering Accessibility has no visible
 placeholder. TrayNook checks that it already concealed that process, that each
 copy remains offscreen on a distinct row and that the active copy is behind
-the separator. The windows must match before and after the scan. These checks
+the separator. The windows must match before and after the scan, including
+any stale visibility flags. A measured visible row or an unknown owner
+prevents this exception. These checks
 can also refresh the dropdown after a display switch.
 
 At startup, a timed-out app may have a clipped icon on one display and a
@@ -333,18 +346,63 @@ answer and pass the usual identity, visibility and delivery checks. Run
 `dropdownDuringHiddenTimeout` and `dropdownDuringStartupTimeout` in the
 serial AppKit checks.
 
-For a hidden icon with an attached menu, TrayNook checks only the first
-entry. A primary press can invoke it if it is enabled, has no submenu and
-is titled exactly `Show <app name>` or `Open <app name>`. TrayNook rechecks
-the command before acting. This avoids opening a menu outside the display.
+A normal dropdown click makes the selected icon visible beside the launcher
+before asking the icon to open its own menu or panel. The same handoff
+applies to **Open Secondary Menu**. The app verifies the new position and
+original window ID, then returns the icon after dismissal.
 
-Otherwise a dropdown click asks the selected icon for `AXPress`, or
+Only **Open Without Showing Icon** can invoke the first entry of a hidden
+icon’s attached menu. That command must be enabled, support a press,
+have no submenu and be titled exactly `Show <app name>` or `Open <app name>`.
+TrayNook rechecks the command before acting. This avoids opening a menu
+outside the display. If the app doesn’t implement the optional menu attributes,
+TrayNook uses the icon’s advertised action. A timeout still stops the attempt.
+
+WindowServer can report a hidden icon as onscreen even when it is entirely
+outside every display. TrayNook checks that it concealed the selected icon
+for the same process, that both its Accessibility frame and native window
+are behind the divider and left of the active display, and that neither
+touches any display. TrayNook preserves the raw visibility flag for
+identity checks. It compares the app’s windows again after reading the menu.
+
+For apps with several icons, each Accessibility item must match a distinct
+native window in its own process. This includes apps with helper processes.
+A visible sibling can stay on the menu bar. A second display
+with a visible sibling must repeat the whole row, including the hidden slot.
+A visible copy of the selected icon or an ambiguous match blocks the action.
+TrayNook ignores a floating panel only when the scan excluded it from menu
+bar candidates and the panel stayed put. A temporary move also requires
+a fresh row check, a safe landing position and a verified return slot.
+
+After reconnecting a display, macOS can keep two hidden windows at one
+position with different menu bar heights. A dropdown action can use the
+one whose center matches the Accessibility item and whose height matches
+the measured row. Both windows must stay offscreen and unchanged until
+the first drag event or the in-place action. The handoff must verify that the
+same window landed onscreen before pressing it. This binding never assigns
+sibling ranks, changes saved placements or authorizes a mouse click.
+
+When macOS exchanges two windows of a single hidden icon between displays,
+an Accessibility action can follow the same icon at the same position. Both scans
+must identify the same process and the same two windows in exactly exchanged
+positions outside all displays. Extra copies must stay in their original
+slots on separate displays. On side-by-side displays, the two slots must
+match in width and distance from their respective right edges. A replacement
+window, a new sibling or a timeout for the selected app stops this handoff.
+Mouse commands cannot use it.
+
+The native log distinguishes a changed dropdown selection, a window change
+during scanning and an unverified placement. Check these messages alongside
+`activationRefusal: preparation` when all inventory scans completed.
+Run `Scripts/test.sh --filter 'staleOnscreenAction|staleSiblingAction|reconnectedHiddenIcon|optionalActionAttributes|visibleAndClippedActions|hiddenProxyAcrossDisplays|hiddenWindowExchange|cachedProxySelection|hiddenDropdownTimeout|hiddenTimeoutBindings'`
+to replay these checks with one to three displays.
+
+A normal dropdown click asks the visible icon for `AXPress`, or
 `AXShowMenu` if that is the only supported menu action. **Open Secondary
 Menu** requires `AXShowMenu`. TrayNook checks the same window, owner, frame,
-visibility and Accessibility element again just before dispatch. A hidden
-source stays hidden. There is no automatic mouse fallback, even if a menu
+visibility and Accessibility element again just before dispatch. There is no automatic mouse fallback, even if a menu
 holds the Accessibility call past its timeout. Run
-`Scripts/test.sh --filter 'openOwnerCommand|directActionSelection|hiddenActionBinding|recheckActionAfterWindowRead'`
+`Scripts/test.sh --filter 'nativeMenuHandoff|openOwnerCommand|directActionSelection|hiddenActionBinding|recheckActionAfterWindowRead'`
 to check routing and identity changes.
 
 If a poll expires, a previously identified Dropdown item can still request
@@ -414,7 +472,7 @@ TrayNook never automatically repeats a click. Run
 `TRAYNOOK_APPKIT_TESTS=1 Scripts/with-traynook-closed.swift Scripts/test.sh --no-parallel --filter deferredActivationStage`
 to check the recorded outcome without posting any input.
 
-After a mouse command, closing a popup can leave an editor in front. While the selected app is
+After a temporary move, closing a popup can leave an editor in front. While the selected app is
 frontmost and has a visible window or panel, TrayNook waits to return its
 icon. This includes windows that were open before activation. Closing the
 window or switching apps lets the return continue. TrayNook checks again

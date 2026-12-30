@@ -750,6 +750,105 @@ struct NativeGeometryTests {
     #expect(NativeMenuBarController.preservesProxySelection(original: next, current: next) == (scenario != "lost"))
   }
 
+  @Test("A display switch can follow an unchanged hidden copy despite a stale onscreen flag",
+    arguments: ["main", "upper", "reversed", "noSwitch", "noDisplays", "aligned", "intersects",
+      "visibleRow", "flagChanged", "mismatch", "clipped", "moved", "replaced", "swapped",
+      "thirdDisplay", "thirdUnknown", "thirdVisible", "thirdMoved", "sideBySide", "sideBySideShift"])
+  func hiddenProxyAcrossDisplays(_ change: String) {
+    let main = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+    let upper = CGRect(x: -700, y: -1692, width: 3008, height: 1692)
+    var displays = [main, upper]
+    let lowerFrame = ItemFrame(x: -1856, y: 0, width: 38, height: 37)
+    let adjacent = change.hasPrefix("sideBySide")
+    if adjacent { displays = [main, CGRect(x: 1728, y: 0, width: 1440, height: 900)] }
+    let upperFrame = ItemFrame(x: adjacent ? (change == "sideBySide" ? -416 : -415) : (change == "clipped" ? 800 : -1278),
+      y: adjacent ? 0 : -1692, width: 38, height: 24)
+    func copy(_ id: UInt32, _ frame: ItemFrame, _ visible: Bool) -> StatusWindowState {
+      .init(processIdentifier: 100, windowIdentifier: id, frame: frame, isOnscreen: visible,
+        menuBarRow: change == "visibleRow" && id == 10 ? ItemFrame(main) : nil)
+    }
+    let staleMain = change != "upper"
+    let lower = IdentityAssessor().classify([observation(bundle: "example.single", x: -1849, y: 6.5,
+      isOnscreen: staleMain, window: 10)])[0]
+    let higher = IdentityAssessor().classify([observation(bundle: "example.single", x: upperFrame.x + 7, y: upperFrame.y,
+      isOnscreen: !staleMain, window: 11)])[0]
+    var before = [copy(10, lowerFrame, staleMain), copy(11, upperFrame, !staleMain)]
+    if change.hasPrefix("third") {
+      if change != "thirdUnknown" { displays.append(CGRect(x: 0, y: 1117, width: 1440, height: 900)) }
+      before.append(copy(12, .init(x: change == "thirdVisible" ? 890 : -1600, y: 1117, width: 38, height: 24), true))
+    }
+    var after = before
+    switch change {
+    case "noDisplays": displays = []
+    case "aligned": displays.append(CGRect(x: 1728, y: 0, width: 1400, height: 900))
+    case "intersects": displays.append(CGRect(x: -1920, y: 1, width: 1920, height: 1080))
+    case "flagChanged": after[0] = copy(10, lowerFrame, false)
+    case "mismatch": after[1] = copy(11, upperFrame, true)
+    case "moved": after[0] = copy(10, .init(x: -1855, y: 0, width: 38, height: 37), true)
+    case "replaced": after[0] = copy(12, lowerFrame, true)
+    case "swapped": after = [copy(10, upperFrame, true), copy(11, lowerFrame, false)]
+    case "thirdMoved": after[2] = copy(12, .init(x: -1601, y: 1117, width: 38, height: 24), true)
+    default: break
+    }
+    let result = NativeMenuBarController.preservesProxySelection(
+      original: change == "reversed" ? higher : lower, current: change == "reversed" ? lower : higher,
+      beforeRowChange: change == "noSwitch" ? nil : before, afterRowChange: after, displays: displays)
+    #expect(result == ["main", "upper", "reversed", "clipped", "flagChanged", "aligned", "thirdDisplay",
+      "sideBySide"].contains(change))
+  }
+
+  @Test("A fresh Accessibility activation can follow two existing hidden windows exchanging exact slots",
+    arguments: ["exchanged", "bitMoved", "noBaseline", "incomplete", "newID", "extra", "duplicate", "newPID",
+      "sibling", "resized", "moved", "visible", "differentAX", "differentRow", "mouse", "secondary",
+      "thirdDisplay", "thirdChanged", "thirdSibling", "thirdVisible", "sideBySide", "sideBySideShift"])
+  func hiddenWindowExchange(_ change: String) {
+    var displays = [CGRect(x: 0, y: 0, width: 1728, height: 1117),
+      CGRect(x: -700, y: -1692, width: 3008, height: 1692)]
+    let main = ItemFrame(x: -1856, y: 0, width: 38, height: 37)
+    var upper = ItemFrame(x: change == "visible" ? 100 : -1278,
+      y: change == "sibling" ? 0 : -1692, width: 38, height: 24)
+    if change.hasPrefix("sideBySide") {
+      displays[1] = CGRect(x: 1728, y: 0, width: 1440, height: 900)
+      upper = ItemFrame(x: change == "sideBySide" ? -416 : -415, y: 0, width: 38, height: 24)
+    }
+    func copy(_ id: UInt32, _ frame: ItemFrame, _ visible: Bool) -> StatusWindowState {
+      .init(processIdentifier: 100, windowIdentifier: id, frame: frame, isOnscreen: visible)
+    }
+    var before = [copy(370, main, true), copy(371, upper, false)]
+    let selected: UInt32 = change == "newID" ? 372 : 371
+    let onscreen = change == "bitMoved"
+    var after = [copy(selected, main, onscreen), copy(370, upper, !onscreen)]
+    if change.hasPrefix("third") {
+      displays.append(CGRect(x: 0, y: 1117, width: 1440, height: 900))
+      let third = ItemFrame(x: change == "thirdVisible" ? 890 : -1600, y: change == "thirdSibling" ? 0 : 1117,
+        width: 38, height: 24)
+      before.append(copy(373, third, true))
+      after.append(copy(change == "thirdChanged" ? 374 : 373, third, true))
+    }
+    switch change {
+    case "extra": after.append(copy(372, upper, false))
+    case "duplicate": after.append(after[1])
+    case "resized": after[1] = copy(370, .init(x: -1278, y: -1692, width: 39, height: 24), true)
+    case "moved": after[1] = copy(370, .init(x: -1277, y: -1692, width: 38, height: 24), true)
+    default: break
+    }
+    let old = IdentityAssessor().classify([observation(bundle: "example.single", x: -1849, y: 6.5,
+      isOnscreen: true, window: 370)])[0]
+    let current = IdentityAssessor().classify([observation(bundle: "example.single", x: -1849,
+      y: change == "differentRow" ? -1692 : 6.5, isOnscreen: onscreen, window: selected,
+      identifier: change == "differentAX" ? "other" : nil, pid: change == "newPID" ? 101 : 100)])[0]
+    let snapshot = InventorySnapshot(capturedAt: Date(), permission: .granted,
+      completeness: change == "incomplete" ? .incomplete : .complete, items: [current],
+      statusWindows: after, warnings: [], metrics: .init(durationMilliseconds: 1,
+        inspectedApplicationCount: 1, sourceItemCount: 1))
+    let activation: NativeMenuBarController.Activation = change == "mouse" ? .mouse
+      : (change == "secondary" ? .secondary : .primary)
+    #expect(!NativeMenuBarController.preservesProxySelection(original: old, current: current))
+    let verified = (try? NativeMenuBarController.validateProxySelection(old, in: snapshot,
+      beforeWindowSwap: change == "noBaseline" ? nil : before, activation: activation, displays: displays)) != nil
+    #expect(verified == ["exchanged", "bitMoved", "thirdDisplay", "secondary", "sideBySide"].contains(change))
+  }
+
   @Test("Stable AX sibling keys survive window replacement but never process replacement")
   func preservesAXSiblingIdentity() throws {
     func sibling(window: UInt32, pid: Int32) throws -> ClassifiedSourceItem {

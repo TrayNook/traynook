@@ -76,6 +76,10 @@ public struct RawSourceItemObservation: Decodable, Equatable, Sendable {
   /// one window matches. Never persisted; its creation order discriminates
   /// sibling items of one application.
   public internal(set) var statusWindowIdentifier: UInt32?
+  /// A display reconnect can leave two hidden windows at one position.
+  /// Reserved for verified activation, never for sibling ranking or saved layout.
+  public internal(set) var overlappingWindowIdentifier: UInt32?
+  public var actionWindowIdentifier: UInt32? { statusWindowIdentifier ?? overlappingWindowIdentifier }
 
   public init(
     runtimeID: String,

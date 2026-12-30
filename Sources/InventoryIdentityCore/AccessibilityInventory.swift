@@ -135,6 +135,33 @@ private func activeDisplayFrames() -> [CGRect] {
 }
 
 extension RawSourceItemObservation {
+  /// When a display reconnects, WindowServer can retain the previous bar
+  /// height at exactly the same slot. A measured bar and the AX center must
+  /// agree on one copy. Keep the ordinary window binding ambiguous.
+  public func resolvingHiddenOverlap(in windows: [StatusWindowState]) -> Self {
+    var result = self
+    result.overlappingWindowIdentifier = nil
+    guard role == "AXMenuBarItem", processIdentifier > 0, statusWindowIdentifier == nil,
+      isOnscreen == false, let frame, frame.isUsable else { return result }
+    let matches = windows.filter {
+      $0.processIdentifier == processIdentifier && frame.overlapsStatusWindow($0.frame)
+    }
+    guard matches.count == 2, let first = matches.first, first.windowIdentifier != matches[1].windowIdentifier,
+      first.frame.height != matches[1].frame.height,
+      matches.allSatisfy({ !$0.isOnscreen && $0.menuBarRow == nil && $0.windowIdentifier > 0
+        && $0.frame.x == first.frame.x && $0.frame.y == first.frame.y && $0.frame.width == first.frame.width }),
+      let selected = matches.only(where: {
+        $0.frame.x + $0.frame.width / 2 == frame.x + frame.width / 2
+          && $0.frame.y + $0.frame.height / 2 == frame.y + frame.height / 2
+      }) else { return result }
+    let rows = windows.compactMap(\.menuBarRow).filter { $0.y == selected.frame.y }
+    guard let row = rows.first, row.isUsable, rows.allSatisfy({ $0 == row }),
+      row.height == selected.frame.height, selected.frame.x + selected.frame.width <= row.x,
+      frame.x + frame.width <= row.x else { return result }
+    result.overlappingWindowIdentifier = selected.windowIdentifier
+    return result
+  }
+
   /// Prefer the visible copy after a display change. A second peer on the
   /// same side proves visibility, but cannot identify a window for input.
   @inlinable public func matchingWindowIndex(in indices: Range<Int>,
@@ -402,6 +429,9 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
       orderedItems[index].observedOrder = index
       orderedItems[index].isOnscreen = match.isOnscreen
       orderedItems[index].statusWindowIdentifier = match.id
+      if match.isOnscreen == false, match.id == nil {
+        orderedItems[index] = orderedItems[index].resolvingHiddenOverlap(in: windowInventory.sources)
+      }
     }
     let classifiedItems = assessor.classify(orderedItems)
     if issueTracker.scanBudgetExceeded {

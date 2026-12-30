@@ -1,8 +1,11 @@
 # TrayNook 1.1.1
 
-- Dropdown clicks now use the icon’s Accessibility action in place, keeping the pointer still and hidden icons out of the menu bar. For apps that need a physical click, right-click the icon and choose **Open with Mouse**.
-- Apps such as Macs Fan Control can open their main window directly from the dropdown when their status menu would appear offscreen.
-- After **Open with Mouse**, TrayNook waits to hide the icon while you’re working in the app, so a pause before pressing Return won’t take focus away from the editor.
+- Clicking an app in the dropdown shows its icon beside TrayNook and opens its normal menu or panel. Other hidden icons stay hidden.
+- Fixed a brief reveal of all hidden icons when you opened and closed two app menus in quick succession.
+- Right-click an app and choose **Open Without Showing Icon** to use its action in place. If its menu starts with a verified Show or Open command for that app, this option opens the app window directly.
+- Fixed a recurring “Couldn’t verify this icon” error when macOS reports a hidden icon as visible, including apps with multiple icons and setups with multiple displays.
+- Fixed dropdown icons becoming disabled after reconnecting a display with a different menu bar height.
+- TrayNook waits to hide the icon while you’re working in the app, so a pause before pressing Return won’t take focus away from the editor.
 - An unresponsive app with a hidden or clipped menu bar icon no longer blocks dropdown clicks on other verified icons.
 - Fixed a layout retry that could leave hidden icons visible on a second display.
 - After Stop and Show All or Keep All Visible, icons stay visible while you edit placements, undo or redo changes, or open the dropdown. Choose Resume Layout or Apply Saved Layout to hide them again.

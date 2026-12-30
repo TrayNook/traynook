@@ -126,7 +126,8 @@ Scripts/with-traynook-closed.swift Scripts/test-native-placement.sh
 
 The `--clipped` check fails if macOS does not actually clip the fixture.
 For an offscreen fixture, it also attaches a menu with a Show command
-and verifies that a primary press invokes it once without opening the menu.
+and verifies that a normal click opens the menu without invoking Show.
+The explicit in-place action must invoke Show once without opening the menu.
 The `--reorder` check first moves one disposable source to the right and back
 with the other two fixed. It then reverses and restores the pair with the
 separator compact and expanded, including a cancellation while concealed.
@@ -165,7 +166,7 @@ your saved layout:
 ```sh
 Scripts/with-traynook-closed.swift Scripts/test-dropdown-ui.sh \
   --layout "$HOME/Library/Application Support/io.github.mahenzon.TrayNook.dev/layout.json" \
-  --invalid-positions --require-still-pointer "dist/TrayNook Dev.app"
+  --invalid-positions "dist/TrayNook Dev.app"
 ```
 
 The test copies placements into an isolated identity and adds disposable
@@ -183,12 +184,10 @@ toggles, Settings during handoff, and cleanup. Unit and smoke tests alone do not
 verify the native interaction. See the [release checklist](RELEASING.md#native-acceptance-checks)
 for what to record.
 
-With `--require-still-pointer`, either activation fails if the independent
-monitor samples a pointer displacement beyond two points. The selected
-fixture must keep the same hidden windows in the same positions, the other
-hidden icon must stay hidden, and the native menu must fit on a display.
-Brief motion can fall between samples. These checks cover dropdown clicks.
-The separate placement checks still use a Command-drag.
+The selected icon must be visible in the safe status area, its menu must
+fit onscreen, and the independent hidden icon must stay hidden. The optional
+`--require-still-pointer` flag also rejects sampled pointer displacement
+beyond two points. A temporary Command-drag may displace the hidden pointer.
 
 ## Local settings
 

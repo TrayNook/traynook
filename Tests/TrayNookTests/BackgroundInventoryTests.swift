@@ -81,6 +81,55 @@ struct BackgroundInventoryTests {
   private let unverifiedInventoryRevealMessage =
     L("Menu-bar inventory could not be verified. Items are revealed until a fresh scan completes.")
 
+  @Test("A missing menu bar window gets one complete rescan without publishing stale inventory",
+    arguments: ["settled", "persistent", "cancelled", "revoked"])
+  func missingWindowDuringReturn(_ scenario: String) async throws {
+    let fixture = try await InventoryFixture()
+    defer { fixture.close() }
+    let model = fixture.model
+    let saved = model.layout
+    let baseline = model.items
+    func missingWindow() -> InventorySnapshot {
+      let raw = RawSourceItemObservation(runtimeID: "missing", processIdentifier: 100,
+        bundleIdentifier: "example.baseline", applicationName: nil, role: "AXMenuBarItem",
+        frame: ItemFrame(x: -1897, y: 6.5, width: 24, height: 24), actions: ["AXPress"],
+        metadata: .init(), observedOrder: 0, isOnscreen: false, statusWindowIdentifier: UInt32.max - 1)
+      return InventorySnapshot(capturedAt: Date(), permission: .granted,
+        items: IdentityAssessor().classify([raw]), warnings: [],
+        metrics: .init(durationMilliseconds: 10, inspectedApplicationCount: 1, sourceItemCount: 1))
+    }
+    var rescans = 0
+    let pending = Task {
+      await model.acceptLatest(missingWindow()) {
+        rescans += 1
+        #expect(!model.canEdit && model.items == baseline && model.concealed)
+        if scenario == "cancelled" { model.reveal() }
+        if scenario == "revoked" { fixture.permission.granted = false }
+        return scenario == "persistent" ? missingWindow() : InventoryFixture.snapshot()
+      }
+    }
+    try await waitUntil { fixture.load.calls == 1 }
+    // The test uses compact controls. Simulate concealment after preparation
+    // synchronizes the model with the native controls on each scan.
+    model.concealed = true
+    fixture.load.release()
+    if scenario == "settled" || scenario == "persistent" {
+      try await waitUntil { fixture.load.calls == 2 }
+      model.concealed = true
+      fixture.load.release()
+    }
+    _ = await pending.value
+    #expect(rescans == 1)
+    #expect(model.layout == saved)
+    #expect(model.concealed == (scenario == "settled"))
+    #expect(model.permissionGranted == (scenario != "revoked"))
+    if scenario == "cancelled" { #expect(model.lastReveal?.reason == .userReveal) }
+    if scenario == "persistent" {
+      try await expectRevealCause(in: fixture, equals: "nativeInspectionUnavailable",
+        inspectionRefusal: "windowMissing")
+    }
+  }
+
   @Test("A transient horizontal relayout after a visibility mismatch needs fresh full-window proof",
     arguments: ["settled", "persistent", "visiblePeer", "changedOwner", "lostPermission", "newPoll", "cancelled",
       "shiftedControls", "shiftedWithVisiblePeer"])

@@ -10,6 +10,59 @@ struct AppModelInventoryTests {
   private let known: Set<String> = ["example.timer", "example.known", "example.bar"]
   private let hidden: Set<String> = ["example.timer", "example.known"]
 
+  @Test("A visible neighbour still sliding back after a menu closes needs a fresh inventory",
+    arguments: ["firstReturn", "secondReturn", "external", "settled", "otherRow", "missingID",
+      "offscreen", "noDivider", "misplaced", "newOwner", "protectedBehind", "missingInspection",
+      "lostRow", "missingWindow", "wrongOwner", "ambiguous", "metadataTimeout"])
+  func returningMenuNeighbour(_ event: String) {
+    typealias Controller = NativeMenuBarController
+    // Two consecutive handoffs moved the same neighbour 38 and 34 points.
+    let external = event == "external"
+    let y = external ? -1692.0 : 0.0
+    let edge = external ? 1778.0 : 1200.0
+    let width = event == "settled" ? 0.0 : event == "secondReturn" ? 34.0 : 38.0
+    let divider = ItemFrame(x: edge - 3010, y: y + (external ? 0 : 7.5), width: 3010, height: 22)
+    let row = ItemFrame(x: external ? -700 : 956, y: y - 1, width: external ? 3008 : 772,
+      height: external ? 26 : 39)
+    func peer(_ offset: Double, pid: Int32 = 11) -> RawSourceItemObservation {
+      .init(runtimeID: "peer", processIdentifier: pid, bundleIdentifier: "example.bar", applicationName: nil,
+        role: "AXMenuBarItem", frame: ItemFrame(x: edge + 7 - offset,
+          y: event == "otherRow" ? -1692 : y + (external ? 0 : 6.5), width: 36, height: 24),
+        actions: ["AXPress"], metadata: .init(), observedOrder: 1, isOnscreen: event != "offscreen",
+        statusWindowIdentifier: event == "missingID" ? nil : 106)
+    }
+    let previous = IdentityAssessor().classify([item(window: 101), peer(0)])
+    let neighbour = peer(width, pid: event == "newOwner" ? 12 : 11)
+    var observed = IdentityAssessor().classify([item(window: 101), neighbour])
+    if event == "protectedBehind" {
+      observed[0] = .init(observation: observed[0].observation, identity: observed[0].identity,
+        manageability: .protected)
+    }
+    let sample = AppModel.PreparedInventory(observed: observed, statusWindows: nil,
+      changes: AppModel.keyedChanges(from: previous, to: observed), known: known,
+      hidden: event == "misplaced" ? [] : hidden)
+    let side = Controller.observedHiddenSide(of: neighbour, boundary: divider, safeFrame: row, commandDrag: false)
+    var states: [String: Controller.ItemInspection] = [
+      "10:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
+      "peer": .init(behindBoundary: side, isClipped: false, isVerifiedVisible: side == false),
+    ]
+    if event == "missingInspection" { states.removeValue(forKey: "peer") }
+    if event == "lostRow" {
+      states = states.mapValues { _ in .init(behindBoundary: nil, isClipped: false, isVerifiedVisible: false) }
+    }
+    let inspection = Controller.Inspection(setupMessage: nil, items: states,
+      expandedBoundary: ["noDivider", "lostRow"].contains(event) ? nil : divider)
+    let result: InventoryService.Inspection = switch event {
+    case "missingWindow": .failure(.init(.windowMissing))
+    case "wrongOwner": .failure(.init(.ownerChanged))
+    case "ambiguous": .failure(.init(.windowAmbiguous))
+    case "metadataTimeout": .failure(.init(.metadataUnavailable))
+    default: .success(inspection)
+    }
+    #expect(sample.needsRowRescan(after: result)
+      == ["firstReturn", "secondReturn", "external", "lostRow", "missingWindow"].contains(event))
+  }
+
   private func reveals(_ changes: [AppModel.KeyedChange], known: Set<String>? = nil,
     hidden: Set<String>? = nil, visible: Set<String> = []) -> Bool {
     changes.contains {

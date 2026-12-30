@@ -584,16 +584,17 @@ struct ConcealmentRecoveryTests {
   }
 
   @Test("The dropdown can recover its active row while another hidden app is unresponsive",
-    arguments: ["unchanged", "switched", "unassigned", "unknownSide", "noDivider", "revoked"])
+    arguments: ["unchanged", "switched", "unassigned", "unknownSide", "noDivider", "revoked",
+      "staleMirror", "bothStale", "unassignedStale"])
   func dropdownDuringHiddenTimeout(_ change: String) throws {
     let fixture = Fixture(boundWindows: true)
     defer { fixture.close() }
     let model = fixture.model
-    if change != "unassigned" { model.layout.items.append(SavedItem(id: "example.slow", placement: .alwaysHidden)) }
+    if !change.hasPrefix("unassigned") { model.layout.items.append(SavedItem(id: "example.slow", placement: .alwaysHidden)) }
     let saved = model.layout
     let item = try #require(model.dropdownItems.first)
     if change != "unchanged" { model.native.onMenuBarRowChange?() }
-    let partial = TimeoutInventory.hiddenTimeout()
+    let partial = TimeoutInventory.hiddenTimeout(change == "unassignedStale" ? "bothStale" : change)
     #expect(!model.acceptScanStatus(partial))
     if change == "revoked" { model.permissionGranted = false }
     let source = try #require(partial.items.first)
@@ -603,7 +604,7 @@ struct ConcealmentRecoveryTests {
       expandedBoundary: change == "noDivider" ? nil : TimeoutInventory.boundary)
     try NativeMenuBarController.validateProxySelection(item, in: partial)
     let verified = model.verifyDropdownRow(partial, inspection: inspection)
-    #expect(verified == ["unchanged", "switched"].contains(change))
+    #expect(verified == ["unchanged", "switched", "staleMirror", "bothStale"].contains(change))
     if verified { #expect(model.canActivate(item)) }
     #expect(model.concealed && !model.canApplyLayout && !model.canEdit)
     #expect(model.layout == saved)
@@ -1777,7 +1778,7 @@ struct ConcealmentRecoveryTests {
       items: IdentityAssessor().classify([stale, peer]), statusWindows: windows, warnings: [],
       metrics: ScanMetrics(durationMilliseconds: 10, inspectedApplicationCount: 2, sourceItemCount: 2))
     let changed = model.native.noteInventory(snapshot, screens: screens)
-    #expect(changed == (scenario == "stale"))
+    #expect(changed == (scenario == "stale" || scenario == "aligned"))
     #expect(model.concealed && model.pendingPlacementKeys.isEmpty)
     #expect(model.canEdit == !changed)
   }
