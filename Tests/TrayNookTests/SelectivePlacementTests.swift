@@ -323,21 +323,24 @@ struct SelectivePlacementTests {
 
   @Test("A promoted icon and both controls must settle across consecutive polls",
     arguments: ["icon", "window", "boundary", "launcher"])
-  func promotionConfirmation(_ changed: String) throws {
-    func landing(_ offset: Double, y: Double = 0) -> NativeMenuBarController.PromotionLanding {
+  func promotionConfirmation(_ changed: String) {
+    func landing(_ offset: Double, y: Double = 0, width: Double = 24) -> NativeMenuBarController.PromotionLanding {
       func frame(_ part: String, _ x: Double) -> ItemFrame {
-        ItemFrame(x: part == changed ? x + offset : x, y: part == changed ? y : 0, width: 24, height: 24)
+        ItemFrame(x: part == changed ? x + offset : x, y: part == changed ? y : 0,
+          width: part == changed ? width : 24, height: 24)
       }
       return .init(icon: frame("icon", 1030), window: frame("window", 1030),
         boundary: frame("boundary", 910), launcher: frame("launcher", 1054))
     }
-    let sliding = landing(-5), final = landing(0)
-    #expect(try !sliding.confirms(nil))
-    #expect(try !final.confirms(sliding))
-    #expect(try final.confirms(final))
-    #expect(throws: NativeMenuActionError.inventoryUnavailable) {
-      try landing(0, y: 30).confirms(final)
+    let original = landing(-1900), sliding = landing(-5), final = landing(0)
+    #expect(!sliding.confirms(nil, from: original))
+    #expect(!final.confirms(sliding, from: original))
+    for transient in [landing(0, y: 30), landing(0, width: 26)] {
+      #expect(!transient.confirms(final, from: original))
+      #expect(!transient.confirms(transient, from: original))
+      #expect(!final.confirms(transient, from: original))
     }
+    #expect(final.confirms(final, from: original))
   }
 
   @Test("Showing one source reserves room without pushing the boundary behind the safe edge")

@@ -1643,7 +1643,7 @@ final class NativeMenuBarController: NSObject {
   }
 
   private enum VisibleDestination {
-    case promotion
+    case promotion(from: PromotionLanding)
     case placement(anchor: StatusWindowBinding, predecessor: StatusWindowBinding?)
   }
 
@@ -1659,18 +1659,21 @@ final class NativeMenuBarController: NSObject {
     return settled
   }
 
-  struct PromotionLanding {
+  struct PromotionLanding: Equatable {
     let icon: ItemFrame
     let window: ItemFrame
     let boundary: ItemFrame
     let launcher: ItemFrame
 
-    @MainActor
-    func confirms(_ previous: Self?) throws -> Bool {
-      guard let previous else { return false }
-      return try NativeMenuBarController.landingFramesSettled(
-        (previous.icon, icon), (previous.window, window),
-        (previous.boundary, boundary), (previous.launcher, launcher))
+    // A drag only moves the item horizontally. Ignore intermediate sizes
+    // and rows until the original geometry returns on the same display.
+    func matchesOriginalGeometry(_ original: Self) -> Bool {
+      icon.hasSameSizeAndRow(as: original.icon) && window.hasSameSizeAndRow(as: original.window)
+        && boundary.hasSameSizeAndRow(as: original.boundary) && launcher.hasSameSizeAndRow(as: original.launcher)
+    }
+
+    func confirms(_ previous: Self?, from original: Self) -> Bool {
+      self == previous && matchesOriginalGeometry(original)
     }
   }
 
@@ -1716,12 +1719,11 @@ final class NativeMenuBarController: NSObject {
         let after = try checkedEnvironment(allowingExpanded: true)
         guard after.sameControls(as: current) else { throw NativeMenuActionError.inventoryUnavailable }
         // Only repeat the reads. The drag was already delivered.
-        guard try Self.landingBindingsReady(bindings, current: Self.sortedBindings(verified)),
-          try Self.landingFramesSettled((windowFrame, statusWindowFrame(window, in: verified)),
-            (current.boundary, after.boundary), (current.launcher, after.launcher)) else {
+        guard try Self.landingBindingsReady(bindings, current: Self.sortedBindings(verified)) else {
           try await pause(0.02, token: token)
           continue
         }
+        let verifiedFrame = try statusWindowFrame(window, in: verified)
         let moved = RawSourceItemObservation(runtimeID: source.runtimeID,
           processIdentifier: source.processIdentifier, bundleIdentifier: source.bundleIdentifier,
           applicationName: source.applicationName, role: source.role,
@@ -1730,9 +1732,11 @@ final class NativeMenuBarController: NSObject {
         let landed: Bool
         switch destination {
         case .promotion:
-          landed = current.safeFrame.contains(frame)
+          landed = windowFrame == verifiedFrame && current == after && current.safeFrame.contains(frame)
         case .placement(let anchor, let predecessor):
-          landed = try Self.isVerifiedVisible(moved, boundary: current.boundary, safeFrame: current.safeFrame,
+          landed = try Self.landingFramesSettled((windowFrame, verifiedFrame),
+            (current.boundary, after.boundary), (current.launcher, after.launcher))
+            && Self.isVerifiedVisible(moved, boundary: current.boundary, safeFrame: current.safeFrame,
             displayFrame: current.displayFrame, occlusionFrame: current.occlusionFrame)
             && frame.maxX <= statusWindowFrame(anchor, in: verified).minX + 2
             && (predecessor.map { frame.minX >= (try statusWindowFrame($0, in: verified)).maxX - 2 } ?? true)
@@ -1741,10 +1745,10 @@ final class NativeMenuBarController: NSObject {
           // Both sides of a fast AX read can see the same animation frame.
           // Confirm on the next poll before preparing a click. A missed or
           // unstable poll breaks the pair. Never repeat the move.
-          if case .promotion = destination {
+          if case .promotion(let original) = destination {
             let sample = PromotionLanding(icon: frame, window: windowFrame,
               boundary: current.boundary, launcher: current.launcher)
-            guard try sample.confirms(previous) else {
+            guard sample.confirms(previous, from: original) else {
               candidate = sample
               try await pause(0.02, token: token)
               continue
@@ -2396,8 +2400,10 @@ final class NativeMenuBarController: NSObject {
             && Self.promotionSourceStillMatches(sourceWindow, item: selected,
               before: beforeScan, live: live, usingActionBinding: true)
         })
+      let original = PromotionLanding(icon: sourceFrame, window: sourceOuterFrame,
+        boundary: environment.boundary, launcher: environment.launcher)
       let moved = try await visibleLanding(of: prepared, window: sourceWindow, bindings: windowBindings,
-        token: token, destination: .promotion)
+        token: token, destination: .promotion(from: original))
       // An interrupted lift may still be hidden in the wrong slot. Only a
       // confirmed promotion can later be put away independently.
       if hidden { pendingActivation?.hiddenPromotion = (environment.display, targetedDragRevision) }

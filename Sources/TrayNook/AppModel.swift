@@ -152,6 +152,7 @@ final class AppModel: ObservableObject {
   private(set) var operationTask: Task<Void, Never>?
   private(set) var pendingMenuBarOrder: [ClassifiedSourceItem]?
   private var scanGeneration = 0
+  private var returnedIcon: (bundle: String, revision: UInt64, expires: ContinuousClock.Instant)?
   private var observationRevision = 0
   // Only one layout operation can run. While its scan is suspended, collect
   // lifecycle changes. A nil set means the owner could not be identified.
@@ -850,13 +851,24 @@ final class AppModel: ObservableObject {
     /// WindowServer, AX and the separator are read at different times.
     /// Retry a missing window, lost row or a visible neighbour still sliding
     /// over the separator. Never defer a known misplaced or re-keyed item.
-    @MainActor func needsRowRescan(after result: InventoryService.Inspection) -> Bool {
+    @MainActor func needsRowRescan(after result: InventoryService.Inspection, returnedBundle: String? = nil) -> Bool {
       guard !observed.isEmpty, !changes.contains(where: {
         $0.requiresReveal(known: known, hidden: hidden, verifiedVisible: [])
       }) else { return false }
       let inspection: NativeMenuBarController.Inspection
       switch result {
-      case .failure(let failure): return failure.refusal == .windowMissing
+      case .failure(let failure):
+        // The first scan after a return can straddle the controls sliding
+        // back or the hidden item's visibility bit clearing. Discard that
+        // scan. Only the replacement inventory can verify concealment.
+        if failure.refusal == .windowMissing { return true }
+        guard let returnedBundle,
+          let item = observed.only(where: { $0.observation.bundleIdentifier == returnedBundle }),
+          let key = item.identity.persistentKey, hidden.contains(key)
+        else { return false }
+        return failure.refusal == .environmentChanged
+          || (failure.bundleIdentifier == returnedBundle && failure.visibilityChange == .becameOffscreen
+            && item.observation.isOnscreen == true)
       case .success(let value): inspection = value
       }
       guard let boundary = inspection.expandedBoundary else {
@@ -924,6 +936,8 @@ final class AppModel: ObservableObject {
     rescan: (@MainActor () async -> InventorySnapshot?)? = nil) async -> Bool {
     observationRevision &+= 1
     guard !busy, !Task.isCancelled, !sessionSuspended else { return false }
+    let returned = returnedIcon
+    returnedIcon = nil
     guard snapshot.isFresh() else {
       invalidateRecoveryObservation()
       recordInventoryDiagnostic(snapshot, readiness: .unavailable)
@@ -1000,8 +1014,12 @@ final class AppModel: ObservableObject {
     // sample. Never count them as confirmation of an unsafe placement.
     // Pass no rescan to the replacement poll, so a persistent overlap
     // still reaches the normal concealment checks.
+    let returnedBundle = returned.flatMap {
+      $0.revision == native.targetedDragRevision && ContinuousClock.now < $0.expires ? $0.bundle : nil
+    }
     if let rescan, concealed, !waitingForDisplayInventory, pendingRefreshShowsProgress == nil,
-      snapshot.isFresh(), snapshot.layoutReadiness == .complete, prepared.needsRowRescan(after: result) {
+      snapshot.isFresh(), snapshot.layoutReadiness == .complete,
+      prepared.needsRowRescan(after: result, returnedBundle: returnedBundle) {
       scanComplete = false
       do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
       guard isCurrent(), concealed, pendingRefreshShowsProgress == nil else { return false }
@@ -3182,7 +3200,12 @@ final class AppModel: ObservableObject {
   }
 
   private func restoreActivation(_ trigger: NativeMenuBarController.ReturnReason = .explicit) async throws {
+    let bundle = native.pendingActivationBundleIdentifier
+    let revision = native.targetedDragRevision
     let restored = try await native.restoreActivation(trigger)
+    if !Task.isCancelled, restored != nil, let bundle, native.isConcealed, native.targetedDragRevision != revision {
+      returnedIcon = (bundle, native.targetedDragRevision, .now.advanced(by: .milliseconds(500)))
+    }
     if !Task.isCancelled, dropdownFailure != nil { dropdownFeedback.restored(restored) }
   }
 

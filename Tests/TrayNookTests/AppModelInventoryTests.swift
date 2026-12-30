@@ -13,7 +13,8 @@ struct AppModelInventoryTests {
   @Test("A visible neighbour still sliding back after a menu closes needs a fresh inventory",
     arguments: ["firstReturn", "secondReturn", "external", "settled", "otherRow", "missingID",
       "offscreen", "noDivider", "misplaced", "newOwner", "protectedBehind", "missingInspection",
-      "lostRow", "missingWindow", "wrongOwner", "ambiguous", "metadataTimeout"])
+      "lostRow", "missingWindow", "wrongOwner", "ambiguous", "metadataTimeout", "movingControls",
+      "returningHidden", "unexpectedlyVisible", "missingVisible"])
   func returningMenuNeighbour(_ event: String) {
     typealias Controller = NativeMenuBarController
     // Two consecutive handoffs moved the same neighbour 38 and 34 points.
@@ -38,9 +39,11 @@ struct AppModelInventoryTests {
       observed[0] = .init(observation: observed[0].observation, identity: observed[0].identity,
         manageability: .protected)
     }
+    let hiddenKeys = ["movingControls", "returningHidden", "unexpectedlyVisible"].contains(event)
+      ? hidden.union(["example.bar"]) : hidden
     let sample = AppModel.PreparedInventory(observed: observed, statusWindows: nil,
       changes: AppModel.keyedChanges(from: previous, to: observed), known: known,
-      hidden: event == "misplaced" ? [] : hidden)
+      hidden: event == "misplaced" ? [] : hiddenKeys)
     let side = Controller.observedHiddenSide(of: neighbour, boundary: divider, safeFrame: row, commandDrag: false)
     var states: [String: Controller.ItemInspection] = [
       "10:0": .init(behindBoundary: true, isClipped: false, isVerifiedVisible: false),
@@ -57,10 +60,20 @@ struct AppModelInventoryTests {
     case "wrongOwner": .failure(.init(.ownerChanged))
     case "ambiguous": .failure(.init(.windowAmbiguous))
     case "metadataTimeout": .failure(.init(.metadataUnavailable))
+    case "movingControls": .failure(.init(.environmentChanged))
+    case "returningHidden", "missingVisible":
+      .failure(.init(visibilityChange: .becameOffscreen, bundleIdentifier: "example.bar"))
+    case "unexpectedlyVisible":
+      .failure(.init(visibilityChange: .becameOnscreen, bundleIdentifier: "example.bar"))
     default: .success(inspection)
     }
-    #expect(sample.needsRowRescan(after: result)
-      == ["firstReturn", "secondReturn", "external", "lostRow", "missingWindow"].contains(event))
+    if ["movingControls", "returningHidden"].contains(event) {
+      #expect(!sample.needsRowRescan(after: result))
+      #expect(!sample.needsRowRescan(after: result, returnedBundle: "example.other"))
+    }
+    #expect(sample.needsRowRescan(after: result, returnedBundle: "example.bar")
+      == ["firstReturn", "secondReturn", "external", "lostRow", "missingWindow", "movingControls",
+        "returningHidden"].contains(event))
   }
 
   private func reveals(_ changes: [AppModel.KeyedChange], known: Set<String>? = nil,
