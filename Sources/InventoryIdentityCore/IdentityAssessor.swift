@@ -1,5 +1,11 @@
 import Foundation
 
+extension Sequence where Element: Hashable {
+  func occurrenceCounts() -> [Element: Int] {
+    reduce(into: [:]) { $0[$1, default: 0] += 1 }
+  }
+}
+
 /// Runtime grouping and classification must agree even on blank bundle IDs.
 func normalizedIdentifier(_ value: String?) -> String? {
   guard let value, !value.isEmpty else { return nil }
@@ -33,7 +39,7 @@ public struct IdentityAssessor: Sendable {
     var identities: [Int: IdentityAssessment] = [:]
     for (bundle, indices) in siblings where indices.count > 1 {
       let identifiers = indices.map { persistableIdentifier(observations[$0].metadata.identifierCandidate) }
-      let counts = identifiers.compactMap { $0 }.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+      let counts = identifiers.lazy.compactMap { $0 }.occurrenceCounts()
       let windows = indices.compactMap { observations[$0].statusWindowIdentifier }
       // Rank by window creation order only if the entire group is bound (ADR 0009).
       let ranks = windows.count == indices.count && Set(windows).count == windows.count

@@ -358,6 +358,11 @@ struct LayoutRecoveryTests {
           on: other, named: "independent", pid: changed && variation == "reused" ? 501 : 500,
           measured: !changed || variation != "missingRow")
         if changed && variation == "extra" { add(153, 100, on: other) }
+        if variation == "stable" {
+          let third = ItemFrame(x: -1600, y: 0, width: 1600, height: 36)
+          if step == 0 { add(250, 640, on: third) }
+          add(251, 200, on: third)
+        }
       }
       return InventorySnapshot(capturedAt: now.addingTimeInterval(Double(step - 5) / 10),
         permission: .granted, items: IdentityAssessor().classify(sources), statusWindows: windows, warnings: [],
@@ -365,8 +370,11 @@ struct LayoutRecoveryTests {
     }
     let first = snapshot(0)
     let windows = try #require(first.statusWindows)
+    let boundary = ItemFrame(x: 1000, y: 7, width: 2, height: 22)
     let obstacle = try #require(ConcealmentObstacle(first.items[0], windows: windows,
-      items: first.items, boundary: ItemFrame(x: 1000, y: 7, width: 2, height: 22), safeFrame: row))
+      items: first.items, boundary: boundary, safeFrame: row))
+    #expect(obstacle == ConcealmentObstacle(first.items[0], windows: windows.reversed(),
+      items: first.items, boundary: boundary, safeFrame: row))
     let start = LayoutRecovery.obstructed([obstacle], candidate: nil)
     let once = start.observing(snapshot(1), on: 1, hidden: hidden, now: now)
     #expect(once.deadline == nil)

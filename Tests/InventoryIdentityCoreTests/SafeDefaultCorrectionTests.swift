@@ -4,36 +4,38 @@ import Testing
 
 @Suite("Safe-default correction planning")
 struct SafeDefaultCorrectionTests {
-  private let planner = SafeDefaultCorrectionPlanner(dragStepCount: 4)
   private let identity = ProvisionalIdentityKey(bundleIdentifier: "example.target", discriminatorCandidate: "primary")
 
   private func item(x: Double, y: Double = 0, protected: Bool = false) -> ClassifiedSourceItem {
-    TestInventory.item(identity.bundleIdentifier, id: identity.discriminatorCandidate, x: x, y: y, protected: protected)
+    let source = RawSourceItemObservation(runtimeID: "100:0", processIdentifier: 100,
+      bundleIdentifier: identity.bundleIdentifier, applicationName: nil, role: "AXMenuBarItem",
+      frame: .init(x: x, y: y, width: 24, height: 24), actions: ["AXPress"],
+      metadata: .init(identifierCandidate: identity.discriminatorCandidate), observedOrder: 0)
+    let item = IdentityAssessor().classify([source])[0]
+    return protected ? ClassifiedSourceItem(observation: source, identity: item.identity, manageability: .protected) : item
   }
 
-  private func plan(_ items: [ClassifiedSourceItem], launcherX: Double = 924) throws -> SafeDefaultCorrectionDisposition {
-    try planner.plan(target: identity, in: items, boundaryFrame: .init(x: 900, y: 0, width: 24, height: 24),
+  private func plan(_ items: [ClassifiedSourceItem], launcherX: Double = 924) throws -> [PointerEventSpecification] {
+    try PointerEventSpecification.dragToMenuBar(target: identity, in: items,
+      boundaryFrame: .init(x: 900, y: 0, width: 24, height: 24),
       launcherFrame: .init(x: launcherX, y: 0, width: 24, height: 24),
-      safeMenuBarFrame: .init(x: 700, y: 0, width: 300, height: 24))
+      safeMenuBarFrame: .init(x: 700, y: 0, width: 300, height: 24), dragStepCount: 4)
   }
 
   @Test("Plans one Command-only drag with exactly one mouse-up")
   func plansCommandDrag() throws {
-    guard case .move(let move) = try plan([item(x: 800)]) else {
-      Issue.record("Expected a drag across the boundary")
-      return
-    }
-    #expect(move.events.map(\.kind) == [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseDragged,
+    let events = try plan([item(x: 800)])
+    #expect(events.map(\.kind) == [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseDragged,
       .leftMouseDragged, .leftMouseDragged, .leftMouseUp])
-    #expect(move.events.first?.commandOnly == false)
-    #expect(move.events.dropFirst().allSatisfy { $0.commandOnly })
-    let draggedX = move.events.filter { $0.kind == .leftMouseDragged }.map(\.location.x)
+    #expect(events.first?.commandOnly == false)
+    #expect(events.dropFirst().allSatisfy { $0.commandOnly })
+    let draggedX = events.filter { $0.kind == .leftMouseDragged }.map(\.location.x)
     #expect(draggedX == draggedX.sorted())
   }
 
   @Test("Does not move a target already on the safe side")
   func acceptsAlreadySafeTarget() throws {
-    #expect(try plan([item(x: 930)]) == .noMoveRequired)
+    #expect(try plan([item(x: 930)]).isEmpty)
   }
 
   @Test("Rejects ambiguous, protected, duplicate, and unsafe plans")

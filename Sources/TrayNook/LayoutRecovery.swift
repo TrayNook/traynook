@@ -174,8 +174,8 @@ enum LayoutRecovery: Equatable {
       for (a, b) in zip(windows, next.windows) where a != b {
         guard !shifted, a.windowIdentifier == b.windowIdentifier, a.processIdentifier == b.processIdentifier,
           let owner = visibleOwners[a.windowIdentifier], next.visibleOwners[b.windowIdentifier] == owner,
-          a.menuBarRow == b.menuBarRow, a.frame.y == b.frame.y, a.frame.width == b.frame.width,
-          a.frame.height == b.frame.height, abs(a.frame.x - b.frame.x) <= 1 else { return false }
+          a.menuBarRow == b.menuBarRow, a.frame.hasSameSizeAndRow(as: b.frame),
+          abs(a.frame.x - b.frame.x) <= 1 else { return false }
         shifted = true
       }
       return true
@@ -187,8 +187,7 @@ enum LayoutRecovery: Equatable {
     guard snapshot.layoutReadiness == .complete, !hidden.isEmpty,
       snapshot.isFresh(at: now),
       let windows = snapshot.statusWindows, !windows.isEmpty,
-      windows.allSatisfy({ $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable }),
-      Set(windows.map(\.windowIdentifier)).count == windows.count else { return nil }
+      windows.allSatisfy(\.isValid), windows.hasUniqueWindowIDs else { return nil }
     for obstacle in obstacles {
       let sources = snapshot.items.filter { $0.observation.bundleIdentifier == obstacle.owner
         || $0.observation.processIdentifier == obstacle.pid }

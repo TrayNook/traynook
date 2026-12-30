@@ -102,7 +102,7 @@ private func statusWindowSourceCandidates(in windows: [StatusWindowState],
   return windows.compactMap { window in
     let frame = window.frame
     guard frame.isUsable else { return window }
-    let bounds = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
+    let bounds = frame.rect
     let matching = geometry.filter { $0.display.intersects(bounds) }
     // Concealed windows can lie outside all displays; unknown rows remain possible sources.
     guard !matching.isEmpty, matching.allSatisfy({ $0.rowHeight != nil }) else { return window }
@@ -182,11 +182,12 @@ func unrepresentedStatusWindows(
   // from every covered window before deciding which unmatched copies to keep.
   var activeRow: ItemFrame?
   var conflictingRows = false
+  let byOwner = Dictionary(grouping: items, by: \.processIdentifier)
   let unmatched = windows.filter { window in
-    if items.contains(where: {
-      guard $0.processIdentifier == window.processIdentifier, let frame = $0.frame else { return false }
+    if byOwner[window.processIdentifier]?.contains(where: {
+      guard let frame = $0.frame else { return false }
       return frame.isUsable && frame.overlapsStatusWindow(window.frame)
-    }) {
+    }) == true {
       if let row = window.menuBarRow {
         if let activeRow, activeRow != row { conflictingRows = true }
         activeRow = row
@@ -202,7 +203,7 @@ func unrepresentedStatusWindows(
   // observations don't yet carry window IDs, so establish the binding here.
   func mirrorsClippedPrimary(_ mirror: StatusWindowState, on activeRow: ItemFrame) -> Bool {
     let owner = mirror.processIdentifier
-    guard let source = items.only(where: { $0.processIdentifier == owner }),
+    guard let sources = byOwner[owner], sources.count == 1, let source = sources.first,
       source.role == "AXMenuBarItem" else { return false }
     let owned = copies[owner] ?? []
     guard let id = statusWindowMatch(of: source, in: owned).id,
@@ -210,7 +211,7 @@ func unrepresentedStatusWindows(
       let primary = owned.first(where: { $0.windowIdentifier == id }),
       !primary.isOnscreen, activeRow.contains(primary.frame),
       primary.frame.y == activeRow.y, primary.frame.height == activeRow.height,
-      Set(owned.map(\.windowIdentifier)).count == owned.count else { return false }
+      owned.hasUniqueWindowIDs else { return false }
     return owned.allSatisfy { window in
       if window.windowIdentifier == id { return true }
       guard let row = window.menuBarRow, row != activeRow else { return false }
@@ -393,10 +394,11 @@ public struct AccessibilityInventoryScanner: InventoryScanning, Sendable {
       )
     }
 
+    let windowsByOwner = Dictionary(grouping: windowInventory.windows, by: \.processIdentifier)
     var orderedItems = physicallyOrdered(rawItems)
     for index in orderedItems.indices {
       let item = orderedItems[index]
-      let match = statusWindowMatch(of: item, in: windowInventory.windows)
+      let match = statusWindowMatch(of: item, in: windowsByOwner[item.processIdentifier] ?? [])
       orderedItems[index].observedOrder = index
       orderedItems[index].isOnscreen = match.isOnscreen
       orderedItems[index].statusWindowIdentifier = match.id

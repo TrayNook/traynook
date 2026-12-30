@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ItemFrame: Decodable, Equatable, Sendable {
+public struct ItemFrame: Decodable, Hashable, Sendable {
   public let x: Double
   public let y: Double
   public let width: Double
@@ -15,6 +15,22 @@ public struct ItemFrame: Decodable, Equatable, Sendable {
 
   public init(_ rect: CGRect) {
     self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+  }
+
+  public var minX: Double { x }
+  public var maxX: Double { x + width }
+  public var maxY: Double { y + height }
+  public var midX: Double { x + width / 2 }
+  public var midY: Double { y + height / 2 }
+  public var center: CGPoint { CGPoint(x: midX, y: midY) }
+  public var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+
+  public func contains(_ other: ItemFrame) -> Bool {
+    other.minX >= minX && other.maxX <= maxX && other.y >= y && other.maxY <= maxY
+  }
+
+  public func hasSameSizeAndRow(as other: ItemFrame) -> Bool {
+    y == other.y && width == other.width && height == other.height
   }
 
   public var isUsable: Bool {
@@ -234,7 +250,7 @@ public struct ScanMetrics: Codable, Equatable, Sendable {
   }
 }
 
-public struct StatusWindowState: Equatable, Sendable {
+public struct StatusWindowState: Hashable, Sendable {
   public let processIdentifier: Int32
   public let windowIdentifier: UInt32
   public let frame: ItemFrame

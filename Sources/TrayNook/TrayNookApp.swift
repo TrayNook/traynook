@@ -84,10 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     popover.delegate = self
     popover.animates = false
     NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(environmentChanged), name: NSWorkspace.willSleepNotification, object: nil)
-    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(environmentChanged), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
-    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(environmentChanged), name: NSWorkspace.didWakeNotification, object: nil)
-    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(environmentChanged), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+    for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
+      NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+      NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(environmentChanged), name: name, object: nil)
+    }
     if smokeTest {
       model.selectedTab = 1
       openSettings()
@@ -174,19 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let request = dropdownRequest
     guard let button = launcher.button else { return }
     if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
-      let menu = NSMenu()
-      menu.autoenablesItems = false
-      addMenuItem(menu, L("Open Settings"), #selector(openSettings), key: ",")
-      addMenuItem(menu, updates.hasReminder ? L("Update Available…") : L("Check for Updates…"), #selector(checkForUpdates))
-      menu.items.last?.isEnabled = updates.canCheckForUpdates
-      if let action = model.visibilityAction {
-        addMenuItem(menu, action.title, #selector(performVisibilityAction(_:)))
-        menu.items.last?.representedObject = action
-        menu.items.last?.isEnabled = action != .resume || model.canApplyLayout
-      }
-      menu.addItem(.separator())
-      addMenuItem(menu, L("Quit TrayNook"), #selector(quit), key: "q")
-      launcher.menu = menu
+      launcher.menu = applicationMenu(forLauncher: true)
       button.performClick(nil)
       launcher.menu = nil
       return
@@ -317,12 +305,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
   private func installMainMenu() {
     let menu = NSMenu()
-    let application = NSMenu()
-    addMenuItem(application, L("Open Settings"), #selector(openSettings), key: ",")
-    addMenuItem(application, L("Check for Updates…"), #selector(checkForUpdates))
-    application.addItem(.separator())
-    addMenuItem(application, L("Quit TrayNook"), #selector(quit), key: "q")
-    let appItem = NSMenuItem(); appItem.submenu = application; menu.addItem(appItem)
+    let appItem = NSMenuItem()
+    appItem.submenu = applicationMenu(forLauncher: false)
+    menu.addItem(appItem)
     let edit = NSMenu(title: L("Edit"))
     edit.addItem(withTitle: L("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
     let redo = edit.addItem(withTitle: L("Redo"), action: Selector(("redo:")), keyEquivalent: "z")
@@ -335,10 +320,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     NSApp.mainMenu = menu
   }
 
-  private func addMenuItem(_ menu: NSMenu, _ title: String, _ action: Selector, key: String = "") {
-    let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-    item.target = self
-    menu.addItem(item)
+  private func applicationMenu(forLauncher: Bool) -> NSMenu {
+    let menu = NSMenu()
+    menu.autoenablesItems = !forLauncher
+    @discardableResult func add(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+      let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+      item.target = self
+      return item
+    }
+    add(L("Open Settings"), #selector(openSettings), key: ",")
+    let title = forLauncher && updates.hasReminder ? L("Update Available…") : L("Check for Updates…")
+    add(title, #selector(checkForUpdates)).isEnabled = updates.canCheckForUpdates
+    if forLauncher, let action = model.visibilityAction {
+      let item = add(action.title, #selector(performVisibilityAction(_:)))
+      item.representedObject = action
+      item.isEnabled = action != .resume || model.canApplyLayout
+    }
+    menu.addItem(.separator())
+    add(L("Quit TrayNook"), #selector(quit), key: "q")
+    return menu
   }
 }
 

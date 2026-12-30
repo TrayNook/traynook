@@ -750,8 +750,7 @@ final class AppModel: ObservableObject {
     if changes.contains(where: { $0.windowIdentifier != $1.windowIdentifier
       || $0.processIdentifier != $1.processIdentifier || $0.isOnscreen != $1.isOnscreen }) {
       change = .identityOrVisibility
-    } else if changes.contains(where: { $0.menuBarRow != $1.menuBarRow || $0.frame.y != $1.frame.y
-      || $0.frame.height != $1.frame.height || $0.frame.width != $1.frame.width }) {
+    } else if changes.contains(where: { $0.menuBarRow != $1.menuBarRow || !$0.frame.hasSameSizeAndRow(as: $1.frame) }) {
       change = .otherGeometry
     } else {
       change = .horizontal
@@ -769,9 +768,7 @@ final class AppModel: ObservableObject {
     guard unsafeScans == 0 else { return .unsafeGeometry }
     guard let lastVerified, !lastVerified.isEmpty else { return .baselineUnavailable }
     guard let current, !current.isEmpty else { return .sourcesUnavailable }
-    guard Set(current.map(\.windowIdentifier)).count == current.count,
-      current.allSatisfy({ $0.processIdentifier > 0 && $0.windowIdentifier > 0 && $0.frame.isUsable })
-    else { return .invalidSources }
+    guard current.hasUniqueWindowIDs, current.allSatisfy(\.isValid) else { return .invalidSources }
     guard current.count == lastVerified.count else { return .windowSetChanged }
     var toleratedShift = false
     for (old, new) in zip(lastVerified, current) where old != new {
@@ -781,8 +778,8 @@ final class AppModel: ObservableObject {
       // Control Center may round a hidden status window's horizontal position
       // while changing extras. Keep the original baseline and check every peer.
       guard !toleratedShift, !old.isOnscreen, old.menuBarRow == nil, new.menuBarRow == nil,
-        old.frame.isUsable, abs(old.frame.x - new.frame.x) <= 1, old.frame.y == new.frame.y,
-        old.frame.width == new.frame.width, old.frame.height == new.frame.height else { return .geometryChanged }
+        old.frame.isUsable, abs(old.frame.x - new.frame.x) <= 1,
+        old.frame.hasSameSizeAndRow(as: new.frame) else { return .geometryChanged }
       guard let item = sources.only(where: { $0.observation.statusWindowIdentifier == old.windowIdentifier }),
         item.manageability == .protected, item.observation.bundleIdentifier == "com.apple.controlcenter",
         item.observation.processIdentifier == old.processIdentifier, item.observation.role == "AXMenuBarItem",
@@ -796,8 +793,7 @@ final class AppModel: ObservableObject {
   private func canRetainConcealmentDuringAXTimeout(_ snapshot: InventorySnapshot) -> Bool {
     guard unsafeScans == 0, let lastVerified = lastCompleteStatusWindows, !lastVerified.isEmpty,
       let current = snapshot.statusWindows, !current.isEmpty, let failures = snapshot.timedOutOwners,
-      Set(lastVerified.map(\.windowIdentifier)).count == lastVerified.count,
-      Set(current.map(\.windowIdentifier)).count == current.count else { return false }
+      let previousByID = lastVerified.indexedByWindowID() else { return false }
     func isAllowedVisibleChange(_ window: StatusWindowState, in sources: [ClassifiedSourceItem]) -> Bool {
       guard window.isOnscreen else { return false }
       if let failure = failures.first(where: { $0.processIdentifier == window.processIdentifier }) {
@@ -819,14 +815,13 @@ final class AppModel: ObservableObject {
       return !layout.items.contains { $0.placement != .menuBar && Self.bundle(ofKey: $0.id) == bundle }
     }
 
-    let previousByID = Dictionary(uniqueKeysWithValues: lastVerified.map { ($0.windowIdentifier, $0) })
-    let currentIDs = Set(current.map(\.windowIdentifier))
-    guard lastVerified.allSatisfy({ currentIDs.contains($0.windowIdentifier) || isAllowedVisibleChange($0, in: items) })
+    let currentIDs = Set(current.lazy.map(\.windowIdentifier))
+    guard currentIDs.count == current.count, lastVerified.allSatisfy({ currentIDs.contains($0.windowIdentifier) || isAllowedVisibleChange($0, in: items) })
     else { return false }
     // Visible icons can shift the row during an AX timeout. Offscreen windows
     // must keep their size and ownership and may only move farther left.
     return current.allSatisfy { window in
-      guard window.processIdentifier > 0, window.windowIdentifier > 0, window.frame.isUsable else { return false }
+      guard window.isValid else { return false }
       guard let original = previousByID[window.windowIdentifier] else {
         return isAllowedVisibleChange(window, in: snapshot.items)
       }
@@ -1012,14 +1007,13 @@ final class AppModel: ObservableObject {
 
   static func controlCenterRelayout(from old: InventorySnapshot, to new: InventorySnapshot) -> Bool {
     guard let before = old.statusWindows, let after = new.statusWindows, before.count == after.count,
-      Set(before.map(\.windowIdentifier)).count == before.count else { return false }
+      before.hasUniqueWindowIDs else { return false }
     let controls = Set(old.items.filter { $0.observation.bundleIdentifier == "com.apple.controlcenter" }
       .map(\.observation.processIdentifier))
     var changed = false
     for (a, b) in zip(before, after) {
       guard a.windowIdentifier == b.windowIdentifier, a.processIdentifier == b.processIdentifier,
-        a.frame.isUsable, b.frame.isUsable, a.frame.y == b.frame.y,
-        a.frame.height == b.frame.height, a.frame.width == b.frame.width else { return false }
+        a.frame.isUsable, b.frame.isUsable, a.frame.hasSameSizeAndRow(as: b.frame) else { return false }
       if a.isOnscreen != b.isOnscreen {
         guard controls.contains(a.processIdentifier) else { return false }
         changed = true
@@ -1906,10 +1900,9 @@ final class AppModel: ObservableObject {
       guard source.isOnscreen == true, source.role == "AXMenuBarItem", item.manageability != .protected,
         let bundle = source.bundleIdentifier, item.identity.persistentKey == bundle, !bundle.hasPrefix("com.apple."),
         let frame = source.frame, frame.isUsable, let id = source.statusWindowIdentifier,
-        Set(windows.map(\.windowIdentifier)).count == windows.count,
+        windows.hasUniqueWindowIDs,
         let primary = windows.first(where: { $0.windowIdentifier == id }), primary.processIdentifier == pid,
-        primary.isOnscreen, let row = primary.menuBarRow, row.isUsable, row.contains(primary.frame),
-        primary.frame.contains(frame), primary.frame.height == row.height,
+        let row = primary.measuredRow, primary.frame.contains(frame),
         NativeMenuBarController.hiddenSide(primary.frame, boundary: boundary) == false,
         row.minX < boundary.maxX, boundary.maxX <= row.maxX else { return [] }
       return Set(windows.compactMap { copy in

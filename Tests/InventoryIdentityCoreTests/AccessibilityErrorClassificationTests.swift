@@ -6,6 +6,18 @@ import Testing
 
 @Suite("Accessibility scan error classification")
 struct AccessibilityErrorClassificationTests {
+  @Test("A repeated native window ID invalidates the index even across different owners")
+  func repeatedWindowIDs() {
+    let frame = ItemFrame(x: 0, y: 0, width: 24, height: 24)
+    let first = StatusWindowState(processIdentifier: 1, windowIdentifier: 10, frame: frame, isOnscreen: true)
+    let other = StatusWindowState(processIdentifier: 2, windowIdentifier: 10, frame: frame, isOnscreen: false)
+    #expect([first].indexedByWindowID()?[10] == first)
+    for duplicate in [first, other] {
+      #expect(![first, duplicate].hasUniqueWindowIDs)
+      #expect([first, duplicate].indexedByWindowID() == nil)
+    }
+  }
+
   @Test("Batch reads keep attribute positions across unsupported and empty values")
   func batchValues() throws {
     let tracker = AccessibilityScanIssueTracker()

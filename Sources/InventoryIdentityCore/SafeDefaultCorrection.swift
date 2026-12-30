@@ -12,17 +12,6 @@ public struct PointerEventSpecification: Equatable, Sendable {
   }
 }
 
-public struct SafeDefaultCorrectionPlan: Equatable, Sendable {
-  public let identity: ProvisionalIdentityKey
-  public let processIdentifier: Int32
-  public let events: [PointerEventSpecification]
-}
-
-public enum SafeDefaultCorrectionDisposition: Equatable, Sendable {
-  case noMoveRequired
-  case move(SafeDefaultCorrectionPlan)
-}
-
 public enum SafeDefaultCorrectionPlanningError: String, Error, Sendable {
   case targetNotUnique
   case targetAmbiguous
@@ -35,19 +24,12 @@ public enum SafeDefaultCorrectionPlanningError: String, Error, Sendable {
   case unsafeMenuBarGeometry
 }
 
-public struct SafeDefaultCorrectionPlanner: Sendable {
-  public static let defaultDragStepCount = 8
-
-  private let dragStepCount: Int
-
-  public init(dragStepCount: Int = defaultDragStepCount) {
+extension PointerEventSpecification {
+  /// An empty sequence means the source is already on the visible side.
+  public static func dragToMenuBar(target identity: ProvisionalIdentityKey, in items: [ClassifiedSourceItem],
+    boundaryFrame boundary: ItemFrame, launcherFrame launcher: ItemFrame, safeMenuBarFrame safe: ItemFrame,
+    dragStepCount: Int = 8) throws -> [Self] {
     precondition(dragStepCount > 0)
-    self.dragStepCount = dragStepCount
-  }
-
-  public func plan(target identity: ProvisionalIdentityKey, in items: [ClassifiedSourceItem],
-    boundaryFrame boundary: ItemFrame, launcherFrame launcher: ItemFrame, safeMenuBarFrame safe: ItemFrame
-  ) throws -> SafeDefaultCorrectionDisposition {
     typealias Failure = SafeDefaultCorrectionPlanningError
     guard boundary.isUsable else { throw Failure.boundaryGeometryUnavailable }
     guard launcher.isUsable else { throw Failure.launcherGeometryUnavailable }
@@ -64,9 +46,9 @@ public struct SafeDefaultCorrectionPlanner: Sendable {
     guard frame.y < boundary.maxY, frame.maxY > boundary.y,
       launcher.y < boundary.maxY, launcher.maxY > boundary.y, safe.contains(frame)
     else { throw Failure.targetOutsideBoundaryRow }
-    guard frame.midX < boundary.maxX else { return .noMoveRequired }
+    guard frame.midX < boundary.maxX else { return [] }
 
-    let source = CGPoint(x: frame.midX, y: frame.midY)
+    let source = frame.center
     let destination = CGPoint(x: launcher.minX + 1, y: launcher.midY)
     var events: [PointerEventSpecification] = []
     events.reserveCapacity(dragStepCount + 3)
@@ -79,21 +61,6 @@ public struct SafeDefaultCorrectionPlanner: Sendable {
       events.append(.init(.leftMouseDragged, point, commandOnly: true))
     }
     events.append(.init(.leftMouseUp, destination, commandOnly: true))
-    return .move(.init(identity: identity, processIdentifier: target.observation.processIdentifier, events: events))
-  }
-}
-
-extension ItemFrame {
-  public var minX: Double { x }
-  public var maxX: Double { x + width }
-  public var maxY: Double { y + height }
-  public var midX: Double { x + (width / 2) }
-  public var midY: Double { y + (height / 2) }
-
-  public func contains(_ other: ItemFrame) -> Bool {
-    other.minX >= minX
-      && other.maxX <= maxX
-      && other.y >= y
-      && other.maxY <= maxY
+    return events
   }
 }

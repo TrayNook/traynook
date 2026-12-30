@@ -3,7 +3,7 @@ import Testing
 
 @testable import InventoryIdentityCore
 
-@Suite("Gate A identity and inventory logic")
+@Suite("Identity and inventory logic")
 struct IdentityAssessorTests {
   private let assessor = IdentityAssessor()
   private let differ = SnapshotDiffer()
@@ -53,6 +53,15 @@ struct IdentityAssessorTests {
     #expect(items.count == 2)
     #expect(items.allSatisfy { $0.identity.status == .ambiguous })
     #expect(items.allSatisfy { $0.identity.provisionalKey == nil })
+  }
+
+  @Test("Ambiguous groups ignore order but count every occurrence of a runtime ID")
+  func repeatedRuntimeIDs() {
+    let pair = assessor.classify(Self.ambiguousDuplicates)
+    let before = pair + [pair[0]]
+    #expect(differ.changes(from: before, to: [pair[0]] + pair).isEmpty)
+    let changes = differ.changes(from: before, to: pair + [pair[1]])
+    #expect(changes.map(\.kind) == [.ambiguousInventoryChanged])
   }
 
   @Test("A newly observed bundle is reported as a created Source Item")
@@ -306,7 +315,7 @@ struct IdentityAssessorTests {
 
     #expect(items.first?.manageability == .protected)
     #expect(throws: SafeDefaultCorrectionPlanningError.targetProtected) {
-      try SafeDefaultCorrectionPlanner().plan(
+      try PointerEventSpecification.dragToMenuBar(
         target: identity,
         in: items,
         boundaryFrame: ItemFrame(x: 900, y: 0, width: 24, height: 24),

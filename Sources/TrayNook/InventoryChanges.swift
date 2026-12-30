@@ -242,7 +242,7 @@ extension AppModel {
   func rankedDisplayBindings(_ prepared: PreparedInventory, review: [KeyedChange],
     inspection: NativeMenuBarController.Inspection) -> RankedDisplayBindings? {
     guard let boundary = inspection.expandedBoundary, let windows = prepared.statusWindows,
-      Set(windows.map(\.windowIdentifier)).count == windows.count,
+      let windowsByID = windows.indexedByWindowID(),
       prepared.observed.allSatisfy({ inspection.items[$0.observation.runtimeID]?.behindBoundary != nil })
     else { return nil }
     let owners = Set(review.compactMap { $0.change.identity?.bundleIdentifier })
@@ -267,7 +267,7 @@ extension AppModel {
         newSiblings.contains(where: { $0.observation.bundleIdentifier == source.bundleIdentifier
           && $0.observation.processIdentifier == source.processIdentifier }),
         inspection.items[source.runtimeID]?.isVerifiedVisible == true, let frame = source.frame,
-        let window = windows.first(where: { $0.windowIdentifier == id }),
+        let window = windowsByID[id],
         window.isOnscreen, window.processIdentifier == source.processIdentifier,
         window.frame.x == frame.x, window.frame.width == frame.width, window.frame.contains(frame),
         NativeMenuBarController.hiddenSide(frame, boundary: boundary) == false else { return nil }
@@ -280,7 +280,7 @@ extension AppModel {
         source.processIdentifier > 0, source.role == "AXMenuBarItem", old.role == source.role,
         source.runtimeID == old.runtimeID, old.metadata.identifierCandidate == source.metadata.identifierCandidate,
         let id = source.statusWindowIdentifier, id > 0, !oldIDs.contains(id),
-        let window = windows.first(where: { $0.windowIdentifier == id }),
+        let window = windowsByID[id],
         window.processIdentifier == source.processIdentifier, let frame = source.frame,
         NativeMenuBarController.selectedReturnFrameMatches(frame, window: window.frame),
         let state = inspection.items[source.runtimeID] else { return nil }
@@ -291,7 +291,7 @@ extension AppModel {
         NativeMenuBarController.hiddenSide(window.frame, boundary: boundary) == hidden,
         bindings.updateValue(window, forKey: key) == nil else { return nil }
     }
-    guard !bindings.isEmpty, Set(bindings.values.map(\.windowIdentifier)).count == bindings.count else { return nil }
+    guard !bindings.isEmpty, bindings.values.hasUniqueWindowIDs else { return nil }
     return RankedDisplayBindings(boundary: boundary, windows: bindings)
   }
 }

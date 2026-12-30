@@ -32,13 +32,13 @@ extension InventorySnapshot {
   /// This alone establishes neither the placement nor the identity of an icon.
   public var measuredTimeouts: [AccessibilityScanFailure]? {
     guard let failures = timedOutOwners, let windows = statusWindows, !windows.isEmpty,
-      Set(windows.map(\.windowIdentifier)).count == windows.count,
-      Set(windows.map(\.processIdentifier)).count == metrics.inspectedApplicationCount,
-      items.count == metrics.sourceItemCount,
-      windows.allSatisfy({ $0.windowIdentifier > 0 && $0.processIdentifier > 0 && $0.frame.isUsable
-        && statusWindowRuntimeIDs.contains($0.windowIdentifier) }),
+      windows.hasUniqueWindowIDs, items.count == metrics.sourceItemCount,
+      windows.allSatisfy({ $0.isValid && statusWindowRuntimeIDs.contains($0.windowIdentifier) })
+    else { return nil }
+    let owners = Set(windows.lazy.map(\.processIdentifier))
+    guard owners.count == metrics.inspectedApplicationCount,
       failures.allSatisfy({ failure in
-        failure.bundleIdentifier?.isEmpty == false && windows.contains { $0.processIdentifier == failure.processIdentifier }
+        failure.bundleIdentifier?.isEmpty == false && owners.contains(failure.processIdentifier)
       }) else { return nil }
     return failures
   }
@@ -61,22 +61,9 @@ extension InventorySnapshot {
         item.observation.role == "UnverifiedStatusWindow", item.observation.isOnscreen == true,
         item.observation.processIdentifier == failure.processIdentifier, item.observation.bundleIdentifier == bundle,
         let window = owned.first(where: { $0.windowIdentifier == item.observation.statusWindowIdentifier }),
-        window.isOnscreen, owned.count == 1 || Self.areVisibleMirrors(owned),
+        window.isOnscreen, owned.count == 1 || owned.areVisibleCopies(width: window.frame.width),
         let frame = item.observation.frame, frame.isUsable, frame.x == window.frame.x,
         frame.width == window.frame.width, window.frame.contains(frame) else { return false }
-    }
-    return true
-  }
-
-  /// AX reports one row, while WindowServer lists the same icon on every display.
-  /// An unknown row, hidden window or second window on one display could be a sibling.
-  private static func areVisibleMirrors(_ windows: [StatusWindowState]) -> Bool {
-    var rows: [ItemFrame] = []
-    for window in windows {
-      guard window.isOnscreen, let row = window.menuBarRow, row.isUsable,
-        row.contains(window.frame), window.frame.height == row.height,
-        window.frame.width == windows.first?.frame.width, !rows.contains(row) else { return false }
-      rows.append(row)
     }
     return true
   }

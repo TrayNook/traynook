@@ -63,8 +63,10 @@ public struct SnapshotDiffer: Sendable {
     changes.sort { $0.identity!.diagnosticDescription < $1.identity!.diagnosticDescription }
     for group in ambiguous.sorted(by: { $0.diagnosticDescription < $1.diagnosticDescription }) {
       let before = old.groups[group] ?? [], after = new.groups[group] ?? []
+      // Runtime IDs can repeat. Compare multiplicities without treating a reorder as a change.
       if before.count == after.count,
-        Set(before.lazy.map { previous[$0].observation.runtimeID }) == Set(after.lazy.map { current[$0].observation.runtimeID }) {
+        before.lazy.map({ previous[$0].observation.runtimeID }).occurrenceCounts()
+          == after.lazy.map({ current[$0].observation.runtimeID }).occurrenceCounts() {
         continue
       }
       changes.append(.init(kind: .ambiguousInventoryChanged, runtimeGroup: group,
