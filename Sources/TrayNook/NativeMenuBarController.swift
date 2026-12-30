@@ -1659,6 +1659,21 @@ final class NativeMenuBarController: NSObject {
     return settled
   }
 
+  struct PromotionLanding {
+    let icon: ItemFrame
+    let window: ItemFrame
+    let boundary: ItemFrame
+    let launcher: ItemFrame
+
+    @MainActor
+    func confirms(_ previous: Self?) throws -> Bool {
+      guard let previous else { return false }
+      return try NativeMenuBarController.landingFramesSettled(
+        (previous.icon, icon), (previous.window, window),
+        (previous.boundary, boundary), (previous.launcher, launcher))
+    }
+  }
+
   // A missing bundle lookup is inconclusive only while every window and PID
   // is still present. A later sample must match the original bindings exactly.
   static func landingBindingsReady(_ expected: [StatusWindowBinding], current: [StatusWindowBinding]) throws -> Bool {
@@ -1675,8 +1690,11 @@ final class NativeMenuBarController: NSObject {
     bindings: [StatusWindowBinding], token: Int, destination: VisibleDestination) async throws -> ClassifiedSourceItem {
     let source = target.item.observation
     let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+    var candidate: PromotionLanding?
     while ContinuousClock.now < deadline {
       try checkOperation(token)
+      let previous = candidate
+      candidate = nil
       let current = try checkedEnvironment(allowingExpanded: true)
       let beforeAX = statusWindows()
       let stable: Bool
@@ -1720,6 +1738,18 @@ final class NativeMenuBarController: NSObject {
             && (predecessor.map { frame.minX >= (try statusWindowFrame($0, in: verified)).maxX - 2 } ?? true)
         }
         if landed, (try? statusWindow(for: moved, requiringOnscreen: true, in: verified)) == window {
+          // Both sides of a fast AX read can see the same animation frame.
+          // Confirm on the next poll before preparing a click. A missed or
+          // unstable poll breaks the pair. Never repeat the move.
+          if case .promotion = destination {
+            let sample = PromotionLanding(icon: frame, window: windowFrame,
+              boundary: current.boundary, launcher: current.launcher)
+            guard try sample.confirms(previous) else {
+              candidate = sample
+              try await pause(0.02, token: token)
+              continue
+            }
+          }
           return ClassifiedSourceItem(observation: moved, identity: target.item.identity,
             manageability: target.item.manageability)
         }

@@ -321,6 +321,25 @@ struct SelectivePlacementTests {
     }
   }
 
+  @Test("A promoted icon and both controls must settle across consecutive polls",
+    arguments: ["icon", "window", "boundary", "launcher"])
+  func promotionConfirmation(_ changed: String) throws {
+    func landing(_ offset: Double, y: Double = 0) -> NativeMenuBarController.PromotionLanding {
+      func frame(_ part: String, _ x: Double) -> ItemFrame {
+        ItemFrame(x: part == changed ? x + offset : x, y: part == changed ? y : 0, width: 24, height: 24)
+      }
+      return .init(icon: frame("icon", 1030), window: frame("window", 1030),
+        boundary: frame("boundary", 910), launcher: frame("launcher", 1054))
+    }
+    let sliding = landing(-5), final = landing(0)
+    #expect(try !sliding.confirms(nil))
+    #expect(try !final.confirms(sliding))
+    #expect(try final.confirms(final))
+    #expect(throws: NativeMenuActionError.inventoryUnavailable) {
+      try landing(0, y: 30).confirms(final)
+    }
+  }
+
   @Test("Showing one source reserves room without pushing the boundary behind the safe edge")
   func checksCapacity() {
     let anchor = ItemFrame(x: 1050, y: 0, width: 24, height: 24)
