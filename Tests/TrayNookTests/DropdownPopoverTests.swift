@@ -109,6 +109,24 @@ struct DropdownPopoverTests {
     #expect(session.handle(try keyEvent(.keyUp), ownsKeyboard: true) == .consume)
   }
 
+  @Test("Holding Escape across a focus change cannot close the next dropdown",
+    arguments: ["opened", "reopened", "refocused"])
+  func inheritedEscapeRepeat(_ transition: String) throws {
+    var session = DropdownEscapeSession()
+    if transition != "opened" {
+      #expect(session.handle(try keyEvent(.keyDown), ownsKeyboard: true) == .consume)
+      if transition == "reopened" {
+        session.reset()
+      } else {
+        #expect(session.handle(try keyEvent(.keyDown, repeats: true), ownsKeyboard: false) == .pass)
+      }
+    }
+    #expect(session.handle(try keyEvent(.keyDown, repeats: true), ownsKeyboard: true) == .consume)
+    #expect(session.handle(try keyEvent(.keyUp), ownsKeyboard: true) == .consume)
+    #expect(session.handle(try keyEvent(.keyDown), ownsKeyboard: true) == .consume)
+    #expect(session.handle(try keyEvent(.keyUp), ownsKeyboard: true) == .dismiss)
+  }
+
   @Test("Dropdown stays onscreen when its content changes on reopen",
     .enabled(if: ProcessInfo.processInfo.environment["TRAYNOOK_DROPDOWN_GEOMETRY"] == "1"))
   func staysInsideScreenEdges() async throws {

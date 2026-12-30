@@ -203,8 +203,16 @@ final class NativeMenuInteraction {
     guard ItemFrame(frame).isUsable else { return false }
     guard layer == Int(CGWindowLevelForKey(.statusWindow)) else { return true }
     guard !menuBarRows.isEmpty else { return false }
-    return !menuBarRows.contains {
-      frame.minY < $0.maxY && frame.maxY > $0.minY && frame.height <= 2 * $0.height
+    // A compact panel can overlap the bottom of the bar or line up with
+    // another display's row. Check the center on its own display. A hidden
+    // copy beyond all display edges still has a meaningful vertical position.
+    func spansCenter(_ row: CGRect) -> Bool {
+      frame.midX >= row.minX && frame.midX < row.maxX
+    }
+    let beyondDisplays = !menuBarRows.contains(where: spansCenter)
+    return !menuBarRows.contains { row in
+      (beyondDisplays || spansCenter(row)) && frame.height <= 2 * row.height
+        && frame.midY >= row.minY && frame.midY < row.maxY
     }
   }
 

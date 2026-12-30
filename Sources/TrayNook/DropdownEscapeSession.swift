@@ -10,7 +10,9 @@ struct DropdownEscapeSession {
     guard event.keyCode == 53 else { return .pass }
     switch event.type {
     case .keyDown:
-      escapePressed = true
+      // A held key can start repeating in a newly opened dropdown.
+      // Only a press that began here may dismiss it on release.
+      if !event.isARepeat { escapePressed = true }
       return .consume
     case .keyUp:
       let dismiss = escapePressed

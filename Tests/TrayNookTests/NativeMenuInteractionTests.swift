@@ -133,6 +133,40 @@ struct NativeMenuInteractionTests {
       frame: CGRect(x: 1100, y: 0, width: 38, height: 37), layer: layer, menuBarRows: []))
   }
 
+  @Test("A short status-level panel blocks return even when it overlaps a menu bar on either display",
+    arguments: [CGRect(x: 900, y: 35, width: 280, height: 48),
+      CGRect(x: 2350, y: -334, width: 220, height: 34),
+      CGRect(x: 2350, y: 0, width: 220, height: 37)])
+  func shortPanelKeepsFocus(_ frame: CGRect) async throws {
+    let rows = [CGRect(x: 0, y: 0, width: 1728, height: 37),
+      CGRect(x: 1728, y: -356, width: 1920, height: 24)]
+    func snapshot(_ frames: [CGRect]) throws -> NativeMenuInteraction.WindowSnapshot {
+      let windows: [NSDictionary] = frames.enumerated().map { index, rect in
+        [kCGWindowOwnerPID as String: 100, kCGWindowNumber as String: index + 1,
+          kCGWindowLayer as String: CGWindowLevelForKey(.statusWindow),
+          kCGWindowBounds as String: rect.dictionaryRepresentation] as NSDictionary
+      }
+      return try #require(NativeMenuInteraction.windowSnapshot(in: windows, owner: 100, menuBarRows: rows))
+    }
+    let icons = [CGRect(x: 1100, y: 0, width: 38, height: 37),
+      CGRect(x: 2300, y: -356, width: 38, height: 24),
+      CGRect(x: -1000, y: 0, width: 38, height: 37)]
+    let before = try snapshot(icons)
+    #expect(before.hasOnlyStatusItems)
+    let open = try snapshot(icons + [frame])
+    #expect(open.panelIDs == [4])
+    let ready = await NativeMenuInteraction.allowsAutomaticReturn(of: 100, foreground: 100, read: { _ in open })
+    let press = NativeMenuInteraction.allowsReturnPress(of: 100, foreground: 100, read: { _ in open })
+    #expect(!ready && !press)
+    var state = NativeMenuInteraction.DismissalState(windowsBefore: before.visibleIDs)
+    let start = ContinuousClock.now
+    let initial = state.dismissed(currentWindows: open.visibleIDs, candidatePanels: open.panelIDs, at: start)
+    #expect(!initial && state.observedInterface)
+    let closing = state.dismissed(currentWindows: before.visibleIDs, at: start.advanced(by: .seconds(1)))
+    let closed = state.dismissed(currentWindows: before.visibleIDs, at: start.advanced(by: .seconds(2)))
+    #expect(!closing && closed)
+  }
+
   @Test("A long-lived menu retains its dismissal state after the foreground timeout")
   func longMenuStillCloses() {
     let started = ContinuousClock.now
