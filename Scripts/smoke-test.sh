@@ -54,6 +54,11 @@ pid=$!
 watchdog=$!
 if ! wait "$pid"; then
     cat "$log" >&2
+    # Surface only the app's fixed smoke markers and boolean states in
+    # Actions annotations. Leave arbitrary macOS log messages in the job log.
+    if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+        awk '/^TRAYNOOK_[A-Z_]+( [a-zA-Z]+=(true|false))*$/ { print "::error::" $0 }' "$log"
+    fi
     echo "TrayNook smoke test failed or timed out." >&2
     exit 1
 fi

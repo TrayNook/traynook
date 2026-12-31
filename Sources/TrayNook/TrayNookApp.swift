@@ -211,6 +211,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         })
       guard self.dropdownRequest == request else { return }
       guard ownsKeyboard, self.popover.isShown else {
+        if self.smokeTest {
+          let window = self.popover.contentViewController?.view.window
+          fputs("TRAYNOOK_FOCUS_FAILED current=\(shouldPresent()) shown=\(self.popover.isShown) active=\(NSApp.isActive) key=\(window?.isKeyWindow == true) canKey=\(window?.canBecomeKey == true)\n", stderr)
+        }
         self.dismissDropdown(restoringFocus: shouldPresent())
         return
       }
@@ -363,8 +367,11 @@ extension NSPopover {
     now: () -> ContinuousClock.Instant = { .now },
     pause: () async throws -> Void = { try await Task.sleep(for: .milliseconds(10)) }) async -> Bool {
     let deadline = now().advanced(by: .seconds(1))
-    while now() < deadline && !Task.isCancelled && shouldPresent() {
+    while !Task.isCancelled && shouldPresent() {
+      // Activation and the timer can be delivered on the same busy turn.
+      // The deadline limits further waiting, not observing an already-key window.
       if ownsKeyboard() { return true }
+      guard now() < deadline else { return false }
       do { try await pause() } catch { return false }
     }
     return false
@@ -373,11 +380,6 @@ extension NSPopover {
   @discardableResult
   func showDropdown<Content: View>(content: Content, relativeTo view: NSView, activating: Bool = false,
     shouldPresent: () -> Bool = { true }, onAbandon: () -> Void = {}) async -> Bool {
-    guard shouldPresent(), !Task.isCancelled else { return false }
-    // After a background launch AppKit may not grant activation until
-    // the status item's popover is visible. Request it once, then show
-    // the popover and wait for that exact window to become key.
-    if activating { NSApp.activate(ignoringOtherApps: true) }
     guard shouldPresent(), !Task.isCancelled else { return false }
     let host = NSHostingController(rootView: content)
     contentViewController = host
@@ -390,13 +392,20 @@ extension NSPopover {
       show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
     }, focus: {
       guard isShown, let window = host.view.window else { return false }
+      @MainActor func current() -> Bool {
+        isShown && contentViewController === host && host.view.window === window && shouldPresent()
+      }
+      // A background accessory app may have no window to activate until
+      // show() returns. Request activation once for the visible popover.
+      if activating {
+        NSApp.activate(ignoringOtherApps: true)
+        guard !Task.isCancelled, current() else { return false }
+      }
       window.makeKey()
       guard activating else { return isShown && window.isKeyWindow }
       return await Self.waitForDropdownFocus(ownsKeyboard: {
         NSApp.isActive && window.isKeyWindow
-      }, shouldPresent: {
-        isShown && contentViewController === host && host.view.window === window && shouldPresent()
-      })
+      }, shouldPresent: current)
     })
     if !presented, contentViewController === host {
       // A host discarded before show has no popoverDidClose notification.

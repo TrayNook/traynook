@@ -55,6 +55,24 @@ struct DropdownPopoverTests {
     #expect(elapsed == (reason == "expired" ? .seconds(1) : .milliseconds(10)))
   }
 
+  @Test("A delayed main loop checks the current window's focus before timing out",
+    arguments: ["focused", "unfocused", "superseded"])
+  func delayedFocusObservation(_ outcome: String) async {
+    let start = ContinuousClock.now
+    var elapsed = Duration.zero
+    let focused = await NSPopover.waitForDropdownFocus(ownsKeyboard: {
+      elapsed > .zero && outcome != "unfocused"
+    }, shouldPresent: {
+      elapsed == .zero || outcome != "superseded"
+    }, now: { start.advanced(by: elapsed) }, pause: {
+      // The first event-loop turn after showing a cold SwiftUI view can
+      // deliver activation and run past the deadline before the poll resumes.
+      elapsed += .milliseconds(1200)
+    })
+    #expect(focused == (outcome == "focused"))
+    #expect(elapsed == .milliseconds(1200))
+  }
+
   @Test("A closed dropdown cannot claim a replacement window's delayed focus")
   func replacedWhileWaitingForKeyWindow() async {
     var presentation = 1
