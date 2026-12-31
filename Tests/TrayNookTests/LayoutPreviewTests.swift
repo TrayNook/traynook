@@ -96,17 +96,17 @@ struct LayoutPreviewTests {
       SavedItem(id: applications[3].id, placement: .dropdown),
     ])
     model.items = IdentityAssessor().classify([
-      item(applications[3].id, name: applications[3].name),
-      item(applications[1].id, name: applications[1].name),
+      item(applications[3].id, name: applications[3].name, windowID: 4),
+      item(applications[1].id, name: applications[1].name, windowID: 2),
       item("example.timer", name: "Timer"),
       item("com.apple.controlcenter", name: "System"),
-      item(applications[0].id, name: applications[0].name),
+      item(applications[0].id, name: applications[0].name, windowID: 1),
       item("example.multiple", name: "Multiple", index: 0),
       item("example.multiple", name: "Multiple", index: 1),
       item("example.hidden", name: "Hidden"),
       item("example.hidden2", name: "Hidden 2"),
       item("example.hidden3", name: "Hidden 3"),
-      item(applications[2].id, name: applications[2].name),
+      item(applications[2].id, name: applications[2].name, windowID: 3),
       item("example.weather", name: "Weather"),
     ])
     let preview = LayoutPreviewView(model: model)
@@ -177,15 +177,23 @@ struct LayoutPreviewTests {
     let dark = URL(fileURLWithPath: output.deletingPathExtension().path + "-settings-dark.png")
     try snapshot(SettingsView(model: model).preferredColorScheme(.dark), size: NSSize(width: 760, height: 650),
       to: dark, checkScrolling: true, expectedPreview: true)
-    for capacity in [1, 30] {
-      model.layout.rowCapacity = capacity
-      #expect(DropdownView.columnCount(rowCapacity: capacity, controlCount: 5, maximumWidth: 700)
-        == (capacity == 1 ? 1 : 5))
-      let edgeOutput = URL(fileURLWithPath:
-        output.deletingPathExtension().path + "-settings-capacity-\(capacity).png")
-      try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 590),
-        to: edgeOutput, checkScrolling: true, expectedPreview: true)
+    let compact = URL(fileURLWithPath: output.deletingPathExtension().path + "-settings-compact.png")
+    try snapshot(SettingsView(model: model), size: NSSize(width: 760, height: 590),
+      to: compact, checkScrolling: true, expectedPreview: true)
+
+    // Row capacity changes the actual dropdown, not the list in Settings.
+    // Settings plus four apps should form one column or one row without scrolling.
+    try #require(model.dropdownGuidance == nil)
+    try #require(model.dropdownSelections.count == 4)
+    #expect(model.dropdownSelections.allSatisfy { model.canActivate($0) })
+    for (capacity, size) in [(1, NSSize(width: 64, height: 230)), (30, NSSize(width: 240, height: 62))] {
+      model.setRowCapacity(capacity)
+      let dropdownOutput = URL(fileURLWithPath:
+        output.deletingPathExtension().path + "-dropdown-capacity-\(capacity).png")
+      try snapshot(DropdownView(model: model, maximumWidth: 700)
+        .background(Color(nsColor: .windowBackgroundColor)), to: dropdownOutput, expectedDropdownSize: size)
     }
+    model.setRowCapacity(originalLayout.rowCapacity)
     let names = ["Music", "Calendar", "A Long Application Name With Several Words", "Focus",
       "Clock", "Sound", "Bluetooth", "Battery"]
     let extra = names.enumerated().map { item("example.menu\($0.offset)", name: $0.element) }
@@ -224,13 +232,19 @@ struct LayoutPreviewTests {
 
   private func snapshot<Content: View>(_ content: Content, size requestedSize: NSSize? = nil,
     to output: URL, checkScrolling: Bool = false, minimumScrollDistance: CGFloat = 0,
-    expectedPreview: Bool? = nil) throws {
+    expectedPreview: Bool? = nil, expectedDropdownSize: NSSize? = nil) throws {
     let host = NSHostingView(rootView: content)
     let size = requestedSize ?? host.fittingSize
-    try #require(size.width.isFinite && size.height.isFinite && size.width >= 650 && size.height > 100)
+    try #require(size.width.isFinite && size.height.isFinite)
+    if let expectedDropdownSize {
+      try #require(size == expectedDropdownSize)
+    } else {
+      try #require(size.width >= 650 && size.height > 100)
+    }
     let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    window.ignoresMouseEvents = true
     window.contentView = host
     defer { window.close() }
     window.orderFront(nil)
@@ -242,7 +256,7 @@ struct LayoutPreviewTests {
       #expect(previewSurfaces(in: host).count == (expectedPreview ? 1 : 0),
         "The interactive layout preview belongs only to the Layout tab.")
     }
-    if checkScrolling {
+    if checkScrolling || expectedDropdownSize != nil {
       if expectedPreview == true {
         #expect(scrollViews(in: host).allSatisfy { !$0.hasHorizontalScroller })
       }
@@ -251,8 +265,12 @@ struct LayoutPreviewTests {
       })
       let document = try #require(scroll.documentView)
       try #require(document.bounds.width <= scroll.contentView.bounds.width + 1,
-        "Settings content must fit horizontally at the minimum window width.")
+        "Preview content must fit horizontally.")
       let overflow = max(0, document.bounds.height - scroll.contentView.bounds.height)
+      if let expectedDropdownSize {
+        #expect(host.bounds.size == expectedDropdownSize)
+        try #require(overflow <= 1, "All five controls must fit without scrolling.")
+      }
       try #require(overflow >= minimumScrollDistance)
       if overflow > 1 {
         let initial = scroll.contentView.bounds.origin
@@ -269,7 +287,7 @@ struct LayoutPreviewTests {
     let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: bitmap)
     let png = try #require(bitmap.representation(using: .png, properties: [:]))
-    try #require(bitmap.pixelsWide >= 650 && bitmap.pixelsHigh > 100 && png.count > 1_000)
+    try #require(bitmap.pixelsWide >= Int(size.width) && bitmap.pixelsHigh >= Int(size.height) && png.count > 1_000)
     try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
     try png.write(to: output, options: .atomic)
     print("Preview snapshot: \(output.path)")
@@ -281,11 +299,11 @@ struct LayoutPreviewTests {
   }
 
   private func item(_ bundle: String, name: String, index: Int = 0, x: Double = 1200, y: Double = 0,
-    isOnscreen: Bool? = nil) -> RawSourceItemObservation {
+    isOnscreen: Bool? = nil, windowID: UInt32? = nil) -> RawSourceItemObservation {
     RawSourceItemObservation(runtimeID: "\(bundle):\(index)", processIdentifier: 100,
       bundleIdentifier: bundle, applicationName: name, role: "AXMenuBarItem",
       frame: ItemFrame(x: x, y: y, width: 24, height: 24), actions: ["AXPress"],
       metadata: LiveAccessibilityMetadata(identifierCandidate: index == 0 ? "fixture" : nil), observedOrder: index,
-      isOnscreen: isOnscreen)
+      isOnscreen: isOnscreen, statusWindowIdentifier: windowID)
   }
 }
