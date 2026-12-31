@@ -92,14 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       Task { @MainActor in
         // Opening Settings first would activate the app and mask failures
         // on the first launcher action after a background launch.
-        self.launcherClicked()
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(1500))
-        while !self.model.dropdownShown && ContinuousClock.now < deadline {
-          try? await Task.sleep(for: .milliseconds(10))
-        }
-        guard self.popover.isShown, !self.model.canEdit, NSApp.isActive,
+        // Cold SwiftUI layout can take longer than the focus timeout, which
+        // starts only after the popover appears. Await the actual request.
+        await self.handleLauncherClick()?.value
+        guard self.model.dropdownShown, self.popover.isShown, !self.model.canEdit, NSApp.isActive,
           self.popover.contentViewController?.view.window?.isKeyWindow == true else {
-          fputs("TRAYNOOK_PERMISSION_BLOCKED_DROPDOWN shown=\(self.popover.isShown) editable=\(self.model.canEdit) active=\(NSApp.isActive) key=\(self.popover.contentViewController?.view.window?.isKeyWindow == true)\n", stderr); exit(1)
+          fputs("TRAYNOOK_PERMISSION_BLOCKED_DROPDOWN opened=\(self.model.dropdownShown) shown=\(self.popover.isShown) editable=\(self.model.canEdit) active=\(NSApp.isActive) key=\(self.popover.contentViewController?.view.window?.isKeyWindow == true)\n", stderr); exit(1)
         }
         self.popover.performClose(nil)
         self.model.selectedTab = 1
@@ -175,21 +173,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   }
 
   @objc private func launcherClicked() {
+    _ = handleLauncherClick()
+  }
+
+  private func handleLauncherClick() -> Task<Void, Never>? {
     dropdownRequest += 1
     let request = dropdownRequest
-    guard let button = launcher.button else { return }
+    guard let button = launcher.button else { return nil }
     if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
       launcher.menu = applicationMenu(forLauncher: true)
       button.performClick(nil)
       launcher.menu = nil
-      return
+      return nil
     }
-    if popover.isShown { dismissDropdown(restoringFocus: true); return }
+    if popover.isShown { dismissDropdown(restoringFocus: true); return nil }
     let keyboardEntry = Self.focusesDropdownSettings(for: NSApp.currentEvent?.type,
       voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
     let previousApplication = NSWorkspace.shared.frontmostApplication
     modelLog.notice("tray click: busy=\(self.model.busy) pending=\(self.model.native.hasPendingActivation) concealed=\(self.model.concealed)")
-    Task { @MainActor [weak self] in
+    return Task { @MainActor [weak self] in
       guard let self, self.dropdownRequest == request, let button = self.launcher.button else { return }
       // Activation may take several run-loop turns. An intervening switch
       // to another app supersedes the request just like another tray click.
